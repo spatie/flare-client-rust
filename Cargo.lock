@@ -265,8 +265,10 @@ version = "0.1.0"
 dependencies = [
  "flareapp-backtrace",
  "flareapp-core",
+ "flareapp-log",
  "flareapp-otlp",
  "flareapp-panic",
+ "flareapp-tracing",
  "serde_json",
  "ureq",
 ]
@@ -293,6 +295,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "flareapp-log"
+version = "0.1.0"
+dependencies = [
+ "flareapp-core",
+ "flareapp-otlp",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "flareapp-otlp"
 version = "0.1.0"
 dependencies = [
@@ -310,6 +322,17 @@ dependencies = [
  "flareapp-backtrace",
  "flareapp-core",
  "serde_json",
+]
+
+[[package]]
+name = "flareapp-tracing"
+version = "0.1.0"
+dependencies = [
+ "flareapp-core",
+ "flareapp-otlp",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
