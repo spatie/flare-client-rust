@@ -245,6 +245,8 @@ Severity mapping uses the lowest number of each OTLP range:
 
 The `log` crate (the older logging standard) gets a small bridge with the same mapping. That is feature `log`.
 
+**Docs requirement:** the crate docs of `flareapp-log` (and the README) explain why Rust has both `log` and `tracing`, and when to use which integration: apps on `tracing` use `flareapp-tracing`, which also gets `log` lines through the `tracing-log` bridge; only `log`-only apps need `flareapp-log`.
+
 ## 8. Traces
 
 - **IDs**: random 16-byte trace ids and 8-byte span ids, never all zero.
