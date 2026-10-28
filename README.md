@@ -10,10 +10,8 @@ Report errors, logs and traces from Rust applications to [Flare](https://flareap
 use flareapp::{Level, User};
 use serde_json::json;
 
-fn main() {
-    // Reads the API key from the `FLARE_KEY` environment variable.
-    let _flare = flareapp::init(flareapp::config!().environment("production"));
-
+#[flareapp::main]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     flareapp::configure_scope(|scope| scope.set_user(User::new("42").email("ada@example.com")));
     flareapp::glow("cart updated", Level::Info, json!({ "items": 3 }));
 
@@ -21,11 +19,41 @@ fn main() {
         flareapp::report_error(&error);
     }
 
-    // Panics are reported too.
+    // Panics are reported, and so is an error that `main` returns.
+    Ok(())
 }
 ```
 
-Keep the guard in a named variable like `_flare`. `let _ = flareapp::init(…)` drops it right away and stops Flare.
+`#[flareapp::main]` starts Flare and keeps it running until `main` ends. It works together with `#[tokio::main]`.
+
+### Configuration
+
+Flare reads these environment variables, so a `.env` file or your deployment can configure it:
+
+| Variable | Meaning |
+|---|---|
+| `FLARE_KEY` | the API key of your project; without it, Flare is disabled |
+| `FLARE_ENVIRONMENT` | like `production` or `staging` |
+| `FLARE_TRACES_SAMPLE_RATE` | the share of traces to send, like `0.1`; tracing is off without it |
+| `FLARE_ENDPOINT` | where to send data, if not to Flare |
+| `FLARE_DEBUG` | `true` prints what Flare does |
+
+Settings in code win over these variables:
+
+```rust
+fn flare_config() -> flareapp::Config {
+    flareapp::config!().before_send(|report| report.exception_class() != "my_app::NotFound")
+}
+
+#[flareapp::main(config = flare_config, environment = "production", traces_sample_rate = 0.1)]
+fn main() {}
+```
+
+Without the macro, start Flare yourself and keep the guard in a named variable. `let _ = flareapp::init(…)` drops it right away and stops Flare:
+
+```rust
+let _flare = flareapp::init(flareapp::config!());
+```
 
 ### Release builds
 

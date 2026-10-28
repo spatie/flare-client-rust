@@ -188,7 +188,7 @@ fn main() {
 - **`config!()`** is a macro. It reads `CARGO_PKG_NAME` and `CARGO_PKG_VERSION` of the *app*, not of our crate.
 - **Hooks**: `before_send(|record| Option<record>)` can change or drop a record. This is the same idea as `filterReportsUsing` / `beforeSubmit`.
 
-### 5.1 `#[flareapp::main]` (phase 6, planned)
+### 5.1 `#[flareapp::main]` (phase 6)
 
 A shortcut on top of `init`, for the "Laravel-simple" path:
 
@@ -205,12 +205,12 @@ It expands to roughly:
 ```rust
 fn main() -> Result<(), Box<dyn Error>> {
     let _flare = flareapp::init(flareapp::config!());
-    let result = (move || -> Result<(), Box<dyn Error>> {
+    let result: Result<(), Box<dyn Error>> = (move || -> Result<(), Box<dyn Error>> {
         run_app()?;
         Ok(())
     })();
     if let Err(error) = &result {
-        flareapp::__private::report_main_error(error);
+        flareapp::__report_main_error!(error);
     }
     result
 }
@@ -218,18 +218,20 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 - **Crate**: `flareapp-macros`, a proc-macro crate (Rust requires attribute macros to live in their own crate), built on `syn` 3, `quote` and `proc-macro2`, the same versions `tokio-macros` uses. `flareapp` re-exports it as `flareapp::main` behind feature `macros`.
 - **Async**: works on `async fn main` together with `#[tokio::main]`, in either order. Listed first, it puts `init` at the start of the async body; listed second, `tokio` keeps it on the generated sync `main` ("outer attributes are simply streamed as-is"), so `init` runs before the runtime starts.
-- **Errors returned from `main`** are reported before the program exits. Rust only promises `Debug` for that error type, so the report uses the `Error` details when the type has them (`std` errors, `Box<dyn Error>`, `anyhow::Error`) and the `Debug` text otherwise. The error is still returned, so Rust prints it and exits with code 1. The guard is dropped first, so the report is sent before the process ends.
+- **The body runs in a closure** (an async closure for `async fn`), so `return` and `?` keep working. Not in an inner function, because lints like `clippy::unnecessary_wraps` would check that function as if the app had written it. Generated names use macro hygiene (`Span::mixed_site`), so they can't clash with the app's.
+- **Errors returned from `main`** are reported before the program exits. Rust only promises `Debug` for that error type, so the report uses the `Error` details when the type has them (`std` errors, `Box<dyn Error>`, `anyhow::Error`) and the `Debug` text otherwise. One trait, `ReportMainError`, is implemented for `&&MainError` (boxed and `anyhow` errors), `&MainError` (types that implement `Error`) and `MainError` (everything else); Rust's method lookup picks the most specific one ("autoref specialization"). The call lives in the `__report_main_error!` macro of `flareapp`, so the app's code gets no lint warnings from it. The error is still returned, so Rust prints it and exits with code 1. The guard is dropped first, so the report is sent before the process ends.
 - **Panics** in `main` are already covered by the panic hook that `init` installs.
 - **Configuration**, from least to most specific:
   1. `Config::new()` defaults, filled from environment variables: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`, `FLARE_ENDPOINT`, `FLARE_DEBUG`. Invalid values are ignored, with a debug message.
   2. `config!()`: the crate's name, version and application path.
   3. Attribute arguments: `#[flareapp::main(environment = "production", traces_sample_rate = 0.1, debug = true)]`.
-  4. `config = my_config`: a function `fn my_config(config: Config) -> Config` for anything that needs code, like `before_send` or a custom transport.
+  4. `config = my_config`: a function `fn my_config() -> Config` that returns the starting config, instead of `config!()`. Use it for anything that needs code, like `before_send`, and to load a `.env` file first: the environment variables are read when the `Config` is created. Start it with `flareapp::config!()`. The attribute arguments still apply on top.
 
   Code wins over environment variables, the same rule as Sentry: an environment variable only fills in what the code didn't set.
 - **Compile-time checks**: unknown arguments and wrong value types are compile errors that point at the argument, with the list of valid ones.
 - **Crate path**: macro output refers to `::flareapp`. Apps that rename the dependency pass `crate = "path"`, like `serde`'s `#[serde(crate = "…")]`.
-- **Optional `tracing = true`**: installs a `tracing` subscriber with a console layer and the Flare layer, for apps that have no logging setup yet. Off by default, because installing a subscriber is the app's choice.
+- **No `tracing` option**: installing a `tracing` subscriber stays the app's choice.
+- **Tests**: `trybuild` checks that correct uses compile and run (also with `#[tokio::main]` before and after), and that mistakes give the expected error messages. Tests in `flareapp` run functions marked with the macro against a fake transport.
 - **Laravel Omega** apps probably won't use the macro: like `laravel-flare`'s service provider, a `flareapp-omega` crate would start Flare in the application bootstrap. They share the same `FLARE_*` environment variables.
 
 ## 6. Capturing errors
@@ -383,6 +385,7 @@ crates/
   flareapp-core/        Config, Client, global init/flush/Guard, the worker thread
                         (batcher, exporter, retry), Transport trait, resource
                         detection. No HTTP client.
+  flareapp-macros/      the #[flareapp::main] attribute                   (phase 6)
   flareapp/             What users install. Re-exports what applications need,
                         sets the default ureq transport, and turns on
                         integrations with features.
@@ -567,7 +570,7 @@ cargo doc --workspace --no-deps --all-features
 3. **Logs via `tracing`** (`flareapp-tracing`, `flareapp-log`): log records and breadcrumbs. The `log` bridge. Playground: `/log`. **Done.** Decisions: log sending is off until `send_logs(level)` (like PHP and JS); `error!` lines become reports only with `report_errors(true)`; the target is sent as `tracing.target` or `log.target`. Until the tower layer (phase 5) gives each request its own scope, breadcrumbs of all requests share the app-wide scope.
 4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`. **Done.** Decisions: tracing is off until `traces_sample_rate`; Rust span types and `rust_log` / `rust_exception` span events; logs inside sent spans become span events.
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`, `flareapp-reqwest`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`, `/anyhow`. **Done.** Decisions: the handler type is `axum_route`; reqwest support is its own crate on `reqwest-middleware`; `anyhow` reports send the whole context chain as the message. Axum is detected automatically. Request bodies and the client IP are not captured yet.
-6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. Planned.
+6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
 7. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding, raw-address frames once Flare has a debug-file upload (see "Parked").
 
 ## 16. Open questions for the Flare backend
