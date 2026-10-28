@@ -322,11 +322,11 @@ All of this happens on the worker thread.
 
 ## 11. Scope: per-request state
 
-A `Scope` holds the user, context, breadcrumbs and entry point.
+A `Scope` holds the user, context, glows, log breadcrumbs, attributes (like request data) and the entry point.
 
+- **App-wide**: `configure_scope` outside any other scope changes the scope every report gets.
 - **Sync code**: a thread-local stack. `with_scope(|scope| …, || work())` pushes a scope for one unit of work.
-- **Async code**: a future wrapper, `future.bind_scope(scope)`, that installs the scope on every poll. It works with any runtime, without depending on tokio.
-- **With `tracing`**: the scope is stored on the request span, so it follows the request across `.await` points.
+- **Async code**: `future.with_flare_scope(scope)` (`ScopeFutureExt`) installs the scope on the current thread for every poll and takes it back after, so it follows the request across `.await` points and threads. It works with any runtime. The tower middleware uses it for every request.
 
 ## 12. Crate layout
 
@@ -349,7 +349,8 @@ crates/
   flareapp-tracing/     the tracing layer: logs, spans, breadcrumbs       (phase 3, 4)
   flareapp-log/         the log crate bridge                              (phase 3)
   flareapp-anyhow/      anyhow support                                    (phase 5)
-  flareapp-tower/       tower / axum layer                                (phase 5)
+  flareapp-tower/       tower / axum middleware                           (phase 5)
+  flareapp-reqwest/     traceparent for outgoing reqwest calls            (phase 5)
 playgrounds/axum/       test app, publish = false
 ```
 
@@ -368,8 +369,21 @@ flareapp ──► flareapp-core ──► flareapp-otlp
 **Shared settings.** The root `Cargo.toml` holds `[workspace.package]` (version, edition, MSRV, license), `[workspace.dependencies]` (every dependency version, once) and `[workspace.lints]`. Each crate takes them over with `workspace = true`. All crates share one version number.
 
 **Features of `flareapp`:**
-- today: `ureq` (default)
-- later: `panic` and `backtrace` (default), `tracing`, `log`, `anyhow`, `tower`, `gzip`
+- default: `ureq`, `backtrace`, `panic`
+- optional: `tracing`, `log`, `tower`, `axum` (`tower` plus the route name), `reqwest`, `anyhow`
+- later: `gzip`
+
+### Framework detection
+
+The tower middleware recognizes axum from the Rust type of the service it wraps (under `Router::layer`, an `axum::…` type) and adds `flare.framework.name: axum` to each request's scope and root span. No feature is needed. A running program can't know the axum version, and logs don't get the framework, because their resource is fixed at `init`. Framework integrations can set both with `Config::framework(name, version)`.
+
+### Laravel Omega
+
+The Flare team builds this client with Laravel Omega in mind: Taylor Otwell's Laravel for Rust, teased in October 2026 and not released yet. Its HTTP stack and job system aren't public, so nothing here assumes them. What keeps the door open:
+
+- A future `flareapp-omega` crate can build on core, the way `laravel-flare` builds on `flare-client-php`. Core's building blocks are public: `ScopeFutureExt` for per-request and per-job scopes, `EntryPoint` (`web`, `cli`, `queue`, with a handler type like `omega_controller`), `Scope::set_attribute`, `Config::framework`, `set_report_listener`, and the `rust_job` and `rust_command` span types.
+- If Omega is built on tower or hyper, the tower middleware works with it as it is.
+- The public API uses Flare's PHP names (`glow`, `report_error`, `report_message`, context), so it feels familiar to Laravel developers.
 
 ### Playground app
 
@@ -508,7 +522,7 @@ cargo doc --workspace --no-deps --all-features
 2. **Errors and panics** (`flareapp-core`, `flareapp-backtrace`, `flareapp-panic`): `report_error`, `report_message`, scope, glows, panic hook, stack traces, Flare error encoder. Playground: `/error`, `/panic`, `/message`. **Done.**
 3. **Logs via `tracing`** (`flareapp-tracing`, `flareapp-log`): log records and breadcrumbs. The `log` bridge. Playground: `/log`. **Done.** Decisions: log sending is off until `send_logs(level)` (like PHP and JS); `error!` lines become reports only with `report_errors(true)`; the target is sent as `tracing.target` or `log.target`. Until the tower layer (phase 5) gives each request its own scope, breadcrumbs of all requests share the app-wide scope.
 4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`. **Done.** Decisions: tracing is off until `traces_sample_rate`; Rust span types and `rust_log` / `rust_exception` span events; logs inside sent spans become span events.
-5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`.
+5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`, `flareapp-reqwest`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`, `/anyhow`. **Done.** Decisions: the handler type is `axum_route`; reqwest support is its own crate on `reqwest-middleware`; `anyhow` reports send the whole context chain as the message. Axum is detected automatically. Request bodies and the client IP are not captured yet.
 6. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding, raw-address frames once Flare has a debug-file upload (see "Parked").
 
 ## 16. Open questions for the Flare backend

@@ -76,6 +76,32 @@ Both integrations work the same way:
 - **Logs** (off by default): `send_logs(level)` sends log lines to Flare. Logs use your Flare log quota.
 - **Error reports** (off by default): `report_errors(true)` also reports every `error!` line as an error.
 
+## Web apps (`tower`, `axum`, `reqwest`)
+
+```rust
+let app = Router::new()
+    .route("/users/{id}", get(show_user))
+    .layer(flareapp::tower::layer());
+```
+
+The middleware (feature `tower`, or `axum` to also get route names like `GET /users/{id}`) gives each request:
+
+- **Its own scope**: the user, context and breadcrumbs of one request stay with that request, and error reports get the request data. Sensitive headers are redacted.
+- **A `web` entry point**, and `flare.framework.name: axum` when it runs inside axum.
+- **A root span** when tracing is on, which continues an incoming `traceparent`.
+
+Outgoing reqwest calls continue the trace with `reqwest-middleware` (feature `reqwest`):
+
+```rust
+let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
+    .with(flareapp::reqwest::TracePropagation)
+    .build();
+```
+
+## `anyhow` errors
+
+`anyhow::Error` doesn't implement `std::error::Error`, so use `flareapp::anyhow::report(&error)` (feature `anyhow`). It sends the whole context chain as the message, and the stack trace `anyhow` captured, when `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` is set.
+
 ## Development
 
 ```sh
