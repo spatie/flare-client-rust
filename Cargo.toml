@@ -13,9 +13,12 @@ keywords = ["flare", "error-reporting", "opentelemetry", "logging", "tracing"]
 categories = ["development-tools::debugging"]
 
 [workspace.dependencies]
+flareapp-backtrace = { path = "crates/flareapp-backtrace", version = "0.1.0" }
 flareapp-core = { path = "crates/flareapp-core", version = "0.1.0" }
 flareapp-otlp = { path = "crates/flareapp-otlp", version = "0.1.0" }
+flareapp-panic = { path = "crates/flareapp-panic", version = "0.1.0" }
 
+backtrace = "0.3.77"
 fastrand = "2.5.0"
 gethostname = "1.1.0"
 httpdate = "1.0.3"

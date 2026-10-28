@@ -3,8 +3,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::report::Report;
 use crate::transport::Transport;
 use crate::worker::RetryPolicy;
+
+/// A function that runs before a report is sent. See [`Config::before_send`].
+pub(crate) type BeforeSend = Arc<dyn Fn(&mut Report) -> bool + Send + Sync>;
 
 const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
 
@@ -34,6 +38,9 @@ pub struct Config {
     pub(crate) batch_interval: Duration,
     pub(crate) transport: Option<Arc<dyn Transport>>,
     pub(crate) retry: RetryPolicy,
+    pub(crate) before_send: Option<BeforeSend>,
+    pub(crate) app_crates: Vec<String>,
+    pub(crate) application_path: Option<String>,
 }
 
 impl Config {
@@ -55,6 +62,9 @@ impl Config {
             batch_interval: Duration::from_secs(5),
             transport: None,
             retry: RetryPolicy::default(),
+            before_send: None,
+            app_crates: Vec::new(),
+            application_path: None,
         }
     }
 
@@ -149,6 +159,37 @@ impl Config {
         self
     }
 
+    /// Runs `hook` before each report is sent. Return `false` to drop the report.
+    ///
+    /// Use it to remove sensitive data, or to skip errors you don't care about.
+    ///
+    /// ```
+    /// let config = flareapp_core::Config::new().before_send(|report| {
+    ///     report.exception_class() != "my_app::NotFound"
+    /// });
+    /// ```
+    pub fn before_send<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&mut Report) -> bool + Send + Sync + 'static,
+    {
+        self.before_send = Some(Arc::new(hook));
+        self
+    }
+
+    /// Marks the frames of a crate as application code. Use the crate name with
+    /// underscores, like `my_app`. `flareapp::config!` adds your own crate.
+    pub fn app_crate<S: Into<String>>(mut self, name: S) -> Self {
+        self.app_crates.push(name.into());
+        self
+    }
+
+    /// Sets the root folder of your application. Flare uses it to show shorter file
+    /// paths. `flareapp::config!` sets it to the folder of your `Cargo.toml`.
+    pub fn application_path<S: Into<String>>(mut self, path: S) -> Self {
+        self.application_path = Some(path.into());
+        self
+    }
+
     /// Sets the transport that `make` creates, but only when no transport is set.
     ///
     /// `make` gets the request timeout from [`Config::timeout`]. The `flareapp`
@@ -197,6 +238,9 @@ impl fmt::Debug for Config {
             .field("batch_size", &self.batch_size)
             .field("batch_interval", &self.batch_interval)
             .field("transport", &self.transport)
+            .field("before_send", &self.before_send.is_some())
+            .field("app_crates", &self.app_crates)
+            .field("application_path", &self.application_path)
             .finish_non_exhaustive()
     }
 }

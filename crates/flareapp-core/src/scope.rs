@@ -1,0 +1,387 @@
+//! The scope: the user, context and glows that every report includes.
+//!
+//! There is one app-wide scope, changed with [`configure_scope`]. [`with_scope`]
+//! adds a scope for one piece of work on the current thread. A report merges the
+//! app-wide scope with the scopes of its thread.
+//!
+//! User code never runs while a lock is held, so calling Flare from inside a
+//! closure can't deadlock.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::mem;
+use std::sync::{PoisonError, RwLock};
+
+use flareapp_otlp::now_unix_nanos;
+use serde_json::Value;
+
+use crate::level::Level;
+
+/// The most glows a scope keeps. Older glows are dropped first.
+const MAX_GLOWS: usize = 30;
+
+static GLOBAL: RwLock<Scope> = RwLock::new(Scope::empty());
+
+thread_local! {
+    /// The scopes that [`with_scope`] added on this thread, innermost last.
+    static LAYERS: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The user that was logged in when an error happened.
+///
+/// Flare uses `id` to count affected users, and shows `email` or `name` as the
+/// label.
+#[derive(Debug, Clone, PartialEq)]
+#[must_use]
+pub struct User {
+    id: String,
+    email: Option<String>,
+    name: Option<String>,
+    attributes: BTreeMap<String, Value>,
+}
+
+impl User {
+    /// Creates a user with the id from your application.
+    pub fn new<S: Into<String>>(id: S) -> Self {
+        Self {
+            id: id.into(),
+            email: None,
+            name: None,
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// Sets the email address.
+    pub fn email<S: Into<String>>(mut self, email: S) -> Self {
+        self.email = Some(email.into());
+        self
+    }
+
+    /// Sets the full name.
+    pub fn name<S: Into<String>>(mut self, name: S) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Adds an extra detail about the user, like their plan.
+    pub fn attribute<K: Into<String>, V: Into<Value>>(mut self, key: K, value: V) -> Self {
+        self.attributes.insert(key.into(), value.into());
+        self
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn email_address(&self) -> Option<&str> {
+        self.email.as_deref()
+    }
+
+    pub(crate) fn full_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub(crate) fn attributes(&self) -> &BTreeMap<String, Value> {
+        &self.attributes
+    }
+}
+
+/// A breadcrumb that you add with [`glow`], shown on the timeline of a report.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Glow {
+    pub(crate) name: String,
+    pub(crate) level: Level,
+    pub(crate) context: Value,
+    /// When the glow was added, in nanoseconds since the Unix epoch.
+    pub(crate) time_unix_nano: u64,
+}
+
+/// The user, context and glows that reports include.
+///
+/// Change it with [`configure_scope`] or [`with_scope`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scope {
+    user: Option<User>,
+    context: BTreeMap<String, Value>,
+    glows: VecDeque<Glow>,
+}
+
+impl Scope {
+    const fn empty() -> Self {
+        Self {
+            user: None,
+            context: BTreeMap::new(),
+            glows: VecDeque::new(),
+        }
+    }
+
+    /// Sets the user that reports belong to.
+    pub fn set_user(&mut self, user: User) {
+        self.user = Some(user);
+    }
+
+    /// Removes the user, for example after a logout.
+    pub fn remove_user(&mut self) {
+        self.user = None;
+    }
+
+    /// Adds a piece of context, shown under "custom context" in Flare.
+    ///
+    /// ```
+    /// flareapp_core::configure_scope(|scope| {
+    ///     scope.set_context("order", serde_json::json!({ "id": 7 }));
+    /// });
+    /// ```
+    pub fn set_context<K: Into<String>, V: Into<Value>>(&mut self, key: K, value: V) {
+        self.context.insert(key.into(), value.into());
+    }
+
+    /// Removes a piece of context.
+    pub fn remove_context(&mut self, key: &str) {
+        self.context.remove(key);
+    }
+
+    pub(crate) fn user(&self) -> Option<&User> {
+        self.user.as_ref()
+    }
+
+    pub(crate) fn context(&self) -> &BTreeMap<String, Value> {
+        &self.context
+    }
+
+    pub(crate) fn glows(&self) -> impl Iterator<Item = &Glow> {
+        self.glows.iter()
+    }
+
+    fn add_glow(&mut self, glow: Glow) {
+        if self.glows.len() >= MAX_GLOWS {
+            self.glows.pop_front();
+        }
+        self.glows.push_back(glow);
+    }
+
+    /// Puts `layer` on top of this scope. Values in `layer` win.
+    fn merge(&mut self, layer: &Scope) {
+        if let Some(user) = &layer.user {
+            self.user = Some(user.clone());
+        }
+        self.context.extend(
+            layer
+                .context
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        for glow in &layer.glows {
+            self.add_glow(glow.clone());
+        }
+    }
+}
+
+/// Changes the current scope.
+///
+/// Outside [`with_scope`], this changes the app-wide scope. Inside `with_scope`,
+/// it changes the scope of that piece of work.
+///
+/// ```
+/// use flareapp_core::User;
+///
+/// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
+/// ```
+pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
+    // The layer is taken out while `configure` runs, so no borrow or lock is held.
+    if let Some(mut layer) = with_layers(|layers| layers.last_mut().map(mem::take)).flatten() {
+        configure(&mut layer);
+        with_layers(|layers| {
+            if let Some(slot) = layers.last_mut() {
+                *slot = layer;
+            }
+        });
+        return;
+    }
+
+    let mut scope = GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    configure(&mut scope);
+    *GLOBAL.write().unwrap_or_else(PoisonError::into_inner) = scope;
+}
+
+/// Runs `work` with an extra scope on the current thread, and removes that scope
+/// afterwards, also when `work` panics.
+///
+/// ```
+/// use flareapp_core::User;
+///
+/// let total = flareapp_core::with_scope(
+///     |scope| scope.set_user(User::new("42")),
+///     || 1 + 1,
+/// );
+/// ```
+pub fn with_scope<C, W, R>(configure: C, work: W) -> R
+where
+    C: FnOnce(&mut Scope),
+    W: FnOnce() -> R,
+{
+    let mut layer = Scope::default();
+    configure(&mut layer);
+    with_layers(|layers| layers.push(layer));
+
+    let _pop = PopLayerOnDrop;
+    work()
+}
+
+/// Adds a glow: a breadcrumb that shows up on the timeline of the next reports.
+///
+/// ```
+/// use flareapp_core::Level;
+///
+/// flareapp_core::glow("cart updated", Level::Info, serde_json::json!({ "items": 3 }));
+/// ```
+pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) {
+    let glow = Glow {
+        name: name.into(),
+        level,
+        context: context.into(),
+        time_unix_nano: now_unix_nanos(),
+    };
+
+    let mut glow = Some(glow);
+    with_layers(|layers| {
+        if let Some(layer) = layers.last_mut()
+            && let Some(glow) = glow.take()
+        {
+            layer.add_glow(glow);
+        }
+    });
+
+    if let Some(glow) = glow {
+        GLOBAL
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add_glow(glow);
+    }
+}
+
+/// Returns the scope a report on this thread gets: the app-wide scope with the
+/// scopes of this thread on top.
+pub(crate) fn current_scope() -> Scope {
+    let mut scope = GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    with_layers(|layers| {
+        for layer in layers.iter() {
+            scope.merge(layer);
+        }
+    });
+    scope
+}
+
+/// Runs `f` with the scopes of this thread. Returns `None` when the thread is
+/// shutting down and its scopes are already gone.
+fn with_layers<R, F: FnOnce(&mut Vec<Scope>) -> R>(f: F) -> Option<R> {
+    LAYERS
+        .try_with(|layers| {
+            layers
+                .try_borrow_mut()
+                .ok()
+                .map(|mut layers| f(&mut layers))
+        })
+        .ok()
+        .flatten()
+}
+
+/// Removes the innermost scope of this thread when it goes out of scope.
+struct PopLayerOnDrop;
+
+impl Drop for PopLayerOnDrop {
+    fn drop(&mut self) {
+        with_layers(Vec::pop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn glow_names(scope: &Scope) -> Vec<&str> {
+        scope.glows().map(|glow| glow.name.as_str()).collect()
+    }
+
+    #[test]
+    fn keeps_the_last_thirty_glows() {
+        let mut scope = Scope::default();
+
+        for index in 0..35 {
+            scope.add_glow(Glow {
+                name: index.to_string(),
+                level: Level::Info,
+                context: Value::Null,
+                time_unix_nano: 0,
+            });
+        }
+
+        assert_eq!(scope.glows.len(), 30);
+        assert_eq!(
+            scope.glows.front().map(|glow| glow.name.as_str()),
+            Some("5")
+        );
+    }
+
+    #[test]
+    fn with_scope_adds_a_layer_for_the_work_only() {
+        let inside = with_scope(
+            |scope| {
+                scope.set_user(User::new("42"));
+                scope.set_context("order", json!({ "id": 7 }));
+            },
+            current_scope,
+        );
+
+        assert_eq!(inside.user().map(User::id), Some("42"));
+        assert_eq!(inside.context().get("order"), Some(&json!({ "id": 7 })));
+        assert!(current_scope().context().get("order").is_none());
+    }
+
+    #[test]
+    fn configure_scope_inside_with_scope_changes_that_layer() {
+        let inside = with_scope(
+            |_| {},
+            || {
+                configure_scope(|scope| scope.set_context("step", "checkout"));
+                glow("paid", Level::Info, Value::Null);
+                current_scope()
+            },
+        );
+
+        assert_eq!(inside.context().get("step"), Some(&json!("checkout")));
+        assert_eq!(glow_names(&inside), ["paid"]);
+        assert!(current_scope().context().get("step").is_none());
+    }
+
+    #[test]
+    fn the_layer_is_removed_when_the_work_panics() {
+        let result = std::panic::catch_unwind(|| {
+            with_scope(|scope| scope.set_context("doomed", true), || panic!("boom"));
+        });
+
+        assert!(result.is_err());
+        assert!(current_scope().context().get("doomed").is_none());
+    }
+
+    #[test]
+    fn calling_flare_inside_configure_scope_does_not_deadlock() {
+        with_scope(
+            |_| {},
+            || {
+                configure_scope(|scope| {
+                    glow("nested", Level::Debug, Value::Null);
+                    scope.set_context("nested", true);
+                });
+            },
+        );
+    }
+}

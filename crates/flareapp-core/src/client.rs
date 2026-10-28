@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::config::Config;
+use crate::config::{BeforeSend, Config};
 use crate::debug::flare_debug;
+use crate::report::{Report, ReportId};
+use crate::scope;
 use crate::time::later;
 use crate::worker::{Message, Worker};
 use flareapp_otlp::{LogRecord, Span};
@@ -17,6 +19,9 @@ use flareapp_otlp::{LogRecord, Span};
 /// and when Flare is disabled.
 static CLIENT: RwLock<Option<Arc<Client>>> = RwLock::new(None);
 
+/// The name of the worker thread.
+const WORKER_THREAD_NAME: &str = "flare-worker";
+
 /// Hands telemetry to the worker thread and controls the thread's lifetime.
 ///
 /// The client puts records on a queue. The worker thread takes them off the
@@ -24,11 +29,13 @@ static CLIENT: RwLock<Option<Arc<Client>>> = RwLock::new(None);
 ///
 /// Applications use [`init`], which creates the global client. Integrations get
 /// it with [`current`].
-#[derive(Debug)]
 pub struct Client {
     sender: SyncSender<Message>,
     debug: bool,
     shutdown_timeout: Duration,
+    before_send: Option<BeforeSend>,
+    app_crates: Vec<String>,
+    application_path: Option<String>,
     worker: Mutex<Option<WorkerThread>>,
 }
 
@@ -61,7 +68,7 @@ impl Client {
         let (stop_signal, stopped) = mpsc::sync_channel(1);
 
         let spawned = thread::Builder::new()
-            .name("flare-worker".to_owned())
+            .name(WORKER_THREAD_NAME.to_owned())
             .spawn(move || {
                 worker.run(&messages);
                 let _ = stop_signal.send(());
@@ -72,6 +79,9 @@ impl Client {
                 sender,
                 debug: config.debug,
                 shutdown_timeout: config.shutdown_timeout,
+                before_send: config.before_send,
+                app_crates: config.app_crates,
+                application_path: config.application_path,
                 worker: Mutex::new(Some(WorkerThread { handle, stopped })),
             }),
             Err(error) => {
@@ -89,6 +99,45 @@ impl Client {
     /// Queues a finished span for sending. Returns right away.
     pub fn send_span(&self, span: Span) {
         self.send(Message::Span(span));
+    }
+
+    /// Queues an error report for sending. Returns right away.
+    ///
+    /// Adds the current scope first, then runs the `before_send` hook. Returns the
+    /// tracking id, or `None` when the hook dropped the report.
+    pub fn send_report(&self, mut report: Report) -> Option<ReportId> {
+        report.attach(scope::current_scope(), self.application_path.clone());
+
+        if let Some(before_send) = &self.before_send
+            && !before_send(&mut report)
+        {
+            return None;
+        }
+
+        let id = report.id();
+        self.send(Message::Report(Box::new(report)));
+        Some(id)
+    }
+
+    /// Queues an error report and waits until it is sent, or until the shutdown
+    /// timeout has passed.
+    ///
+    /// The panic integration uses this: after a panic, the process may end right
+    /// away.
+    pub fn send_report_and_wait(&self, report: Report) -> Option<ReportId> {
+        let id = self.send_report(report)?;
+        self.flush(self.shutdown_timeout);
+        Some(id)
+    }
+
+    /// Returns the crates whose frames count as application code.
+    pub fn app_crates(&self) -> &[String] {
+        &self.app_crates
+    }
+
+    /// Returns the root folder of the application, when it is known.
+    pub fn application_path(&self) -> Option<&str> {
+        self.application_path.as_deref()
     }
 
     /// Puts a message on the queue without waiting.
@@ -160,6 +209,12 @@ impl Client {
             }
         }
     }
+}
+
+/// Returns `true` on the worker thread. Integrations use this to skip their work
+/// there: waiting on the worker from the worker itself would hang.
+pub fn is_worker_thread() -> bool {
+    thread::current().name() == Some(WORKER_THREAD_NAME)
 }
 
 /// Returns the global client, or `None` when Flare isn't running.
@@ -234,6 +289,18 @@ impl Drop for Guard {
         }
 
         client.close();
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("debug", &self.debug)
+            .field("shutdown_timeout", &self.shutdown_timeout)
+            .field("before_send", &self.before_send.is_some())
+            .field("app_crates", &self.app_crates)
+            .field("application_path", &self.application_path)
+            .finish_non_exhaustive()
     }
 }
 

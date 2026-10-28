@@ -18,10 +18,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Instant;
 
+use flareapp_otlp::{LogRecord, Span};
+
 use crate::config::Config;
 use crate::debug::flare_debug;
+use crate::report::Report;
 use crate::transport::Transport;
-use flareapp_otlp::{LogRecord, Span};
 
 use self::batcher::Batcher;
 use self::exporter::Exporter;
@@ -33,6 +35,8 @@ pub(crate) enum Message {
     Log(LogRecord),
     /// A finished span to send.
     Span(Span),
+    /// An error report to send. The worker resolves its stack trace first.
+    Report(Box<Report>),
     /// Asks the worker to send everything now. The worker sends `()` on `done` when
     /// nothing is left to send, or gives up when `deadline` has passed.
     Flush {
@@ -55,6 +59,7 @@ pub(crate) struct Worker {
     exporter: Exporter,
     logs: Batcher<LogRecord>,
     spans: Batcher<Span>,
+    reports: Batcher<Report>,
     flush_waiters: Vec<FlushWaiter>,
     debug: bool,
 }
@@ -65,6 +70,7 @@ impl Worker {
             exporter: Exporter::new(config, transport, api_key),
             logs: Batcher::new(config),
             spans: Batcher::new(config),
+            reports: Batcher::new(config),
             flush_waiters: Vec::new(),
             debug: config.debug,
         }
@@ -101,6 +107,12 @@ impl Worker {
                         flare_debug!(self.debug, "span buffer full, dropped the oldest span");
                     }
                 }
+                Some(Message::Report(mut report)) => {
+                    report.resolve_frames();
+                    if !self.reports.push(*report, now) {
+                        flare_debug!(self.debug, "report buffer full, dropped the oldest report");
+                    }
+                }
                 Some(Message::Flush { done, deadline }) => {
                     self.flush_waiters.push(FlushWaiter { done, deadline });
                 }
@@ -111,6 +123,7 @@ impl Worker {
             let flushing = !self.flush_waiters.is_empty();
             self.exporter.send_due(&mut self.logs, now, flushing);
             self.exporter.send_due(&mut self.spans, now, flushing);
+            self.exporter.send_due(&mut self.reports, now, flushing);
             self.answer_flush_waiters(now);
         }
     }
@@ -123,6 +136,7 @@ impl Worker {
         [
             self.logs.next_send_at(flushing),
             self.spans.next_send_at(flushing),
+            self.reports.next_send_at(flushing),
             self.flush_waiters
                 .iter()
                 .map(|waiter| waiter.deadline)
@@ -136,7 +150,7 @@ impl Worker {
     /// Tells the flush callers when everything is sent. Callers whose deadline has
     /// passed are forgotten.
     fn answer_flush_waiters(&mut self, now: Instant) {
-        if self.logs.is_empty() && self.spans.is_empty() {
+        if self.logs.is_empty() && self.spans.is_empty() && self.reports.is_empty() {
             for waiter in self.flush_waiters.drain(..) {
                 // The caller may have stopped waiting already. That is fine.
                 let _ = waiter.done.try_send(());

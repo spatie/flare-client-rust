@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::retry::RetryPolicy;
 use crate::config::Config;
+use crate::report::{Report, encode_report};
 use crate::time::later;
 use crate::transport::Signal;
 use flareapp_otlp::{InstrumentationScope, LogRecord, Resource, Span, encode_logs, encode_traces};
@@ -16,6 +17,13 @@ pub(super) trait Batchable: Sized {
 
     /// The shortest time between two requests for this kind of record.
     const MIN_INTERVAL: Duration;
+
+    /// How many records go in one request. `None` uses [`Config::batch_size`].
+    const BATCH_SIZE: Option<usize> = None;
+
+    /// How long records wait before they are sent. `None` uses
+    /// [`Config::batch_interval`].
+    const INTERVAL: Option<Duration> = None;
 
     /// Turns records into the JSON body of one request.
     fn encode(
@@ -35,6 +43,24 @@ impl Batchable for LogRecord {
         records: &[Self],
     ) -> serde_json::Result<Vec<u8>> {
         encode_logs(resource, scope, records)
+    }
+}
+
+// Error reports go out right away, one per request.
+impl Batchable for Report {
+    const SIGNAL: Signal = Signal::Errors;
+    const MIN_INTERVAL: Duration = Duration::ZERO;
+    const BATCH_SIZE: Option<usize> = Some(1);
+    const INTERVAL: Option<Duration> = Some(Duration::ZERO);
+
+    fn encode(
+        resource: &Resource,
+        _scope: &InstrumentationScope,
+        records: &[Self],
+    ) -> serde_json::Result<Vec<u8>> {
+        records
+            .first()
+            .map_or_else(|| Ok(Vec::new()), |report| encode_report(report, resource))
     }
 }
 
@@ -81,8 +107,8 @@ impl<T: Batchable> Batcher<T> {
         Self {
             records: VecDeque::new(),
             capacity: config.queue_capacity,
-            batch_size: config.batch_size,
-            interval: config.batch_interval,
+            batch_size: T::BATCH_SIZE.unwrap_or(config.batch_size),
+            interval: T::INTERVAL.unwrap_or(config.batch_interval),
             min_interval: T::MIN_INTERVAL,
             oldest: None,
             last_sent: None,
