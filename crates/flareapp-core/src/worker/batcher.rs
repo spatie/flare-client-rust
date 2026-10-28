@@ -1,0 +1,324 @@
+//! Holds the records that wait to be sent, and decides when the next batch is due.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use super::retry::RetryPolicy;
+use crate::config::Config;
+use crate::time::later;
+use crate::transport::Signal;
+use flareapp_otlp::{InstrumentationScope, LogRecord, Resource, Span, encode_logs, encode_traces};
+
+/// A kind of record that the worker thread sends in batches: log records or spans.
+pub(super) trait Batchable: Sized {
+    /// The kind of data. It decides which endpoint the batch goes to.
+    const SIGNAL: Signal;
+
+    /// The shortest time between two requests for this kind of record.
+    const MIN_INTERVAL: Duration;
+
+    /// Turns records into the JSON body of one request.
+    fn encode(
+        resource: &Resource,
+        scope: &InstrumentationScope,
+        records: &[Self],
+    ) -> serde_json::Result<Vec<u8>>;
+}
+
+impl Batchable for LogRecord {
+    const SIGNAL: Signal = Signal::Logs;
+    const MIN_INTERVAL: Duration = Duration::ZERO;
+
+    fn encode(
+        resource: &Resource,
+        scope: &InstrumentationScope,
+        records: &[Self],
+    ) -> serde_json::Result<Vec<u8>> {
+        encode_logs(resource, scope, records)
+    }
+}
+
+impl Batchable for Span {
+    const SIGNAL: Signal = Signal::Traces;
+    // Flare accepts 15 trace requests per minute for each API key.
+    const MIN_INTERVAL: Duration = Duration::from_secs(5);
+
+    fn encode(
+        resource: &Resource,
+        scope: &InstrumentationScope,
+        records: &[Self],
+    ) -> serde_json::Result<Vec<u8>> {
+        encode_traces(resource, scope, records)
+    }
+}
+
+/// The records of one kind that wait to be sent, and the timing information that
+/// decides when the next batch goes out.
+pub(super) struct Batcher<T> {
+    records: VecDeque<T>,
+    capacity: usize,
+    batch_size: usize,
+    interval: Duration,
+    min_interval: Duration,
+    /// When the oldest waiting record arrived. `None` when nothing waits.
+    oldest: Option<Instant>,
+    /// When the last request was sent.
+    last_sent: Option<Instant>,
+    /// Set when the current batch failed and has to be tried again later.
+    retry: Option<Retry>,
+}
+
+/// A planned new try of the current batch.
+struct Retry {
+    /// How many retries happened before this one.
+    attempt: u32,
+    /// The batch may not be sent before this time.
+    not_before: Instant,
+}
+
+impl<T: Batchable> Batcher<T> {
+    pub(super) fn new(config: &Config) -> Self {
+        Self {
+            records: VecDeque::new(),
+            capacity: config.queue_capacity,
+            batch_size: config.batch_size,
+            interval: config.batch_interval,
+            min_interval: T::MIN_INTERVAL,
+            oldest: None,
+            last_sent: None,
+            retry: None,
+        }
+    }
+}
+
+impl<T> Batcher<T> {
+    /// Adds a record to the end of the batcher.
+    ///
+    /// When the batcher is full, the oldest record is dropped to make room, and
+    /// this returns `false`.
+    pub(super) fn push(&mut self, record: T, now: Instant) -> bool {
+        let dropped = self.records.len() >= self.capacity && self.records.pop_front().is_some();
+
+        if self.records.is_empty() {
+            self.oldest = Some(now);
+        }
+        self.records.push_back(record);
+
+        !dropped
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// Returns when the next batch may be sent, or `None` when nothing waits.
+    ///
+    /// When `flushing` is `true`, waiting records may be sent right away, unless a
+    /// retry is planned.
+    pub(super) fn next_send_at(&self, flushing: bool) -> Option<Instant> {
+        let oldest = self.oldest?;
+
+        if let Some(retry) = &self.retry {
+            return Some(retry.not_before);
+        }
+
+        if flushing {
+            return Some(oldest);
+        }
+
+        let ready_at = if self.records.len() >= self.batch_size {
+            oldest
+        } else {
+            later(oldest, self.interval)
+        };
+
+        let allowed_at = self
+            .last_sent
+            .map_or(ready_at, |sent| later(sent, self.min_interval));
+
+        Some(ready_at.max(allowed_at))
+    }
+
+    /// Returns the records for the next request: at most `batch_size` of the oldest ones.
+    pub(super) fn batch(&mut self) -> &[T] {
+        let size = self.records.len().min(self.batch_size);
+
+        self.records
+            .make_contiguous()
+            .get(..size)
+            .unwrap_or_default()
+    }
+
+    /// Removes the first `count` records after a request, whether the request
+    /// succeeded or not, and clears the planned retry.
+    pub(super) fn remove(&mut self, count: usize, now: Instant) {
+        self.records.drain(..count.min(self.records.len()));
+        self.retry = None;
+        self.last_sent = Some(now);
+        self.oldest = if self.records.is_empty() {
+            None
+        } else {
+            Some(now)
+        };
+    }
+
+    /// Plans a new try of the current batch.
+    ///
+    /// Returns `false` when all retries are used up. The caller then drops the batch.
+    pub(super) fn schedule_retry(
+        &mut self,
+        now: Instant,
+        retry_after: Option<Duration>,
+        policy: &RetryPolicy,
+    ) -> bool {
+        let attempt = self.retry.as_ref().map_or(0, |retry| retry.attempt + 1);
+
+        if attempt >= policy.max_retries {
+            return false;
+        }
+
+        self.retry = Some(Retry {
+            attempt,
+            not_before: later(now, policy.delay(attempt, retry_after)),
+        });
+
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flareapp_otlp::Severity;
+
+    fn config() -> Config {
+        Config::new()
+            .batch_size(3)
+            .batch_interval(Duration::from_secs(5))
+            .queue_capacity(5)
+    }
+
+    fn log(body: &str) -> LogRecord {
+        LogRecord::new(Severity::Info, body.to_owned())
+    }
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn an_empty_batcher_has_nothing_to_send() {
+        let batcher = Batcher::<LogRecord>::new(&config());
+
+        assert_eq!(batcher.next_send_at(false), None);
+        assert_eq!(batcher.next_send_at(true), None);
+    }
+
+    #[test]
+    fn sends_after_the_interval() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+
+        batcher.push(log("one"), now);
+
+        assert_eq!(batcher.next_send_at(false), Some(now + secs(5)));
+    }
+
+    #[test]
+    fn sends_right_away_when_a_batch_is_full() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+
+        for body in ["one", "two", "three"] {
+            batcher.push(log(body), now);
+        }
+
+        assert_eq!(batcher.next_send_at(false), Some(now));
+    }
+
+    #[test]
+    fn sends_right_away_when_flushing() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+
+        batcher.push(log("one"), now);
+
+        assert_eq!(batcher.next_send_at(true), Some(now));
+    }
+
+    #[test]
+    fn waits_between_trace_requests() {
+        let now = Instant::now();
+        let mut batcher = Batcher::<Span>::new(&config().batch_size(1));
+        batcher.last_sent = Some(now);
+        batcher.oldest = Some(now);
+        batcher.records.push_back(crate::test_support::span());
+
+        assert_eq!(batcher.next_send_at(false), Some(now + Span::MIN_INTERVAL));
+    }
+
+    #[test]
+    fn drops_the_oldest_record_when_full() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+
+        for index in 0..5 {
+            assert!(batcher.push(log(&index.to_string()), now));
+        }
+
+        assert!(!batcher.push(log("5"), now));
+        assert_eq!(batcher.records.len(), 5);
+        assert_eq!(batcher.records.front().map(|r| &r.body), Some(&"1".into()));
+    }
+
+    #[test]
+    fn a_batch_holds_at_most_batch_size_records() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+
+        for index in 0..5 {
+            batcher.push(log(&index.to_string()), now);
+        }
+
+        assert_eq!(batcher.batch().len(), 3);
+    }
+
+    #[test]
+    fn removing_records_resets_the_retry() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+        batcher.push(log("one"), now);
+        batcher.schedule_retry(now, None, &RetryPolicy::default());
+
+        batcher.remove(1, now);
+
+        assert!(batcher.is_empty());
+        assert!(batcher.retry.is_none());
+        assert_eq!(batcher.next_send_at(false), None);
+    }
+
+    #[test]
+    fn retries_wait_until_the_retry_time() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+        batcher.push(log("one"), now);
+
+        assert!(batcher.schedule_retry(now, Some(secs(60)), &RetryPolicy::default()));
+
+        assert_eq!(batcher.next_send_at(true), Some(now + secs(60)));
+    }
+
+    #[test]
+    fn gives_up_after_the_last_retry() {
+        let now = Instant::now();
+        let policy = RetryPolicy::default();
+        let mut batcher = Batcher::new(&config());
+        batcher.push(log("one"), now);
+
+        for _ in 0..policy.max_retries {
+            assert!(batcher.schedule_retry(now, None, &policy));
+        }
+
+        assert!(!batcher.schedule_retry(now, None, &policy));
+    }
+}

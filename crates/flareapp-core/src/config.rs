@@ -1,0 +1,202 @@
+use std::env;
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::transport::Transport;
+use crate::worker::RetryPolicy;
+
+const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
+
+/// Settings for the Flare client.
+///
+/// Applications usually start with the `flareapp::config!` macro, which also sets
+/// the name and version of the application.
+///
+/// ```
+/// let config = flareapp_core::Config::new()
+///     .api_key("your-api-key")
+///     .environment("production");
+/// ```
+#[derive(Clone)]
+#[must_use]
+pub struct Config {
+    pub(crate) api_key: Option<String>,
+    pub(crate) endpoint: String,
+    pub(crate) service_name: Option<String>,
+    pub(crate) service_version: Option<String>,
+    pub(crate) environment: Option<String>,
+    pub(crate) debug: bool,
+    pub(crate) timeout: Duration,
+    pub(crate) shutdown_timeout: Duration,
+    pub(crate) queue_capacity: usize,
+    pub(crate) batch_size: usize,
+    pub(crate) batch_interval: Duration,
+    pub(crate) transport: Option<Arc<dyn Transport>>,
+    pub(crate) retry: RetryPolicy,
+}
+
+impl Config {
+    /// Creates a config with the default settings.
+    ///
+    /// Reads the API key from the `FLARE_KEY` environment variable, when it is set.
+    pub fn new() -> Self {
+        Self {
+            api_key: env::var("FLARE_KEY").ok(),
+            endpoint: DEFAULT_ENDPOINT.to_owned(),
+            service_name: None,
+            service_version: None,
+            environment: None,
+            debug: false,
+            timeout: Duration::from_secs(10),
+            shutdown_timeout: Duration::from_secs(2),
+            queue_capacity: 1024,
+            batch_size: 100,
+            batch_interval: Duration::from_secs(5),
+            transport: None,
+            retry: RetryPolicy::default(),
+        }
+    }
+
+    /// Sets the API key of your Flare project. An empty key disables Flare.
+    ///
+    /// Logs and traces need the private API key of your project.
+    pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Sets the URL that data is sent to. The default is `https://ingress.flareapp.io`.
+    ///
+    /// Logs and traces can go to any server that accepts OTLP over HTTP, for
+    /// example a local OpenTelemetry Collector on `http://localhost:4318`. A slash
+    /// at the end of the URL is removed.
+    pub fn endpoint<S: Into<String>>(mut self, endpoint: S) -> Self {
+        let mut endpoint = endpoint.into();
+        endpoint.truncate(endpoint.trim_end_matches('/').len());
+        self.endpoint = endpoint;
+        self
+    }
+
+    /// Sets the name of your application, sent as `service.name`.
+    ///
+    /// Without a name, Flare receives `unknown_service:<name of the executable>`.
+    pub fn service_name<S: Into<String>>(mut self, name: S) -> Self {
+        self.service_name = Some(name.into());
+        self
+    }
+
+    /// Sets the version of your application, sent as `service.version`.
+    pub fn service_version<S: Into<String>>(mut self, version: S) -> Self {
+        self.service_version = Some(version.into());
+        self
+    }
+
+    /// Sets the environment your application runs in, like `production` or `staging`.
+    pub fn environment<S: Into<String>>(mut self, environment: S) -> Self {
+        self.environment = Some(environment.into());
+        self
+    }
+
+    /// Prints what Flare does to stderr, like sent requests and errors. Turn this on
+    /// while you set up Flare.
+    pub fn debug(mut self, debug: bool) -> Self {
+        self.debug = debug;
+        self
+    }
+
+    /// Sets how long one HTTP request to Flare may take. The default is 10 seconds.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Sets how long the [`Guard`](crate::Guard) waits for queued data to be sent
+    /// when it is dropped. The default is 2 seconds.
+    pub fn shutdown_timeout(mut self, timeout: Duration) -> Self {
+        self.shutdown_timeout = timeout;
+        self
+    }
+
+    /// Sets how many records can wait in the queue. The default is 1024.
+    ///
+    /// When the queue is full, new records are dropped, so your application never
+    /// waits for Flare.
+    pub fn queue_capacity(mut self, capacity: usize) -> Self {
+        self.queue_capacity = capacity.max(1);
+        self
+    }
+
+    /// Sets the maximum number of logs or spans sent in one request. The default is 100.
+    pub fn batch_size(mut self, size: usize) -> Self {
+        self.batch_size = size.max(1);
+        self
+    }
+
+    /// Sets how long logs and spans wait before they are sent, so they can be sent
+    /// together in one request. The default is 5 seconds.
+    pub fn batch_interval(mut self, interval: Duration) -> Self {
+        self.batch_interval = interval;
+        self
+    }
+
+    /// Replaces the HTTP client that sends data to Flare.
+    ///
+    /// Use this to send data with your own HTTP client, or to capture requests in
+    /// tests. See [`Transport`](crate::Transport).
+    pub fn transport<T: Transport>(mut self, transport: T) -> Self {
+        self.transport = Some(Arc::new(transport));
+        self
+    }
+
+    /// Sets the transport that `make` creates, but only when no transport is set.
+    ///
+    /// `make` gets the request timeout from [`Config::timeout`]. The `flareapp`
+    /// crate uses this to set its default HTTP client.
+    pub fn default_transport<T, F>(mut self, make: F) -> Self
+    where
+        T: Transport,
+        F: FnOnce(Duration) -> T,
+    {
+        if self.transport.is_none() {
+            self.transport = Some(Arc::new(make(self.timeout)));
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retry(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Returns the API key, or `None` when it is missing or empty.
+    pub(crate) fn api_key_if_set(&self) -> Option<&str> {
+        self.api_key.as_deref().filter(|key| !key.is_empty())
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("api_key", &self.api_key.as_ref().map(|_| "<hidden>"))
+            .field("endpoint", &self.endpoint)
+            .field("service_name", &self.service_name)
+            .field("service_version", &self.service_version)
+            .field("environment", &self.environment)
+            .field("debug", &self.debug)
+            .field("timeout", &self.timeout)
+            .field("shutdown_timeout", &self.shutdown_timeout)
+            .field("queue_capacity", &self.queue_capacity)
+            .field("batch_size", &self.batch_size)
+            .field("batch_interval", &self.batch_interval)
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
+}
