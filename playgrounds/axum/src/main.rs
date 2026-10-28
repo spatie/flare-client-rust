@@ -7,7 +7,9 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
+use anyhow::Context;
 use axum::Router;
+use axum::extract::Path;
 use axum::routing::get;
 use flareapp::{Level, User};
 use serde_json::json;
@@ -41,21 +43,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         tracing::warn!("FLARE_KEY is not set, Flare is disabled");
     }
 
-    flareapp::configure_scope(|scope| {
-        scope.set_user(
-            User::new("42")
-                .email("ada@example.com")
-                .name("Ada Lovelace"),
-        );
-    });
-
     let app = Router::new()
         .route("/", get(|| async { "ok" }))
         .route("/error", get(error))
         .route("/panic", get(panic))
         .route("/message", get(message))
         .route("/log", get(log))
-        .route("/slow", get(slow));
+        .route("/slow", get(slow))
+        .route("/users/{id}", get(show_user))
+        .route("/outgoing", get(outgoing))
+        .route("/anyhow", get(anyhow_error))
+        .layer(flareapp::tower::layer());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     tracing::info!("listening on http://127.0.0.1:3000");
@@ -152,6 +150,48 @@ async fn save_order(order_id: u32) {
         .instrument(query)
         .await;
     tracing::info!(order_id, "order saved");
+}
+
+/// Sets the user and context for this request only, then reports an error. The
+/// report shows the route `GET /users/{id}` as its entry point.
+async fn show_user(Path(id): Path<u32>) -> String {
+    flareapp::configure_scope(|scope| {
+        scope.set_user(
+            User::new(id.to_string())
+                .email("ada@example.com")
+                .name("Ada Lovelace"),
+        );
+        scope.set_context("profile", json!({ "tab": "orders" }));
+    });
+
+    let error = PaymentFailed { order_id: id };
+    let id = flareapp::report_error(&error);
+    format!("reported {error}, id: {}", display_id(id))
+}
+
+/// Calls `/slow` on this app through reqwest. Both requests end up in one trace.
+async fn outgoing() -> String {
+    let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
+        .with(flareapp::reqwest::TracePropagation)
+        .build();
+
+    match client.get("http://127.0.0.1:3000/slow").send().await {
+        Ok(response) => format!("called /slow: {}", response.status()),
+        Err(error) => format!("call failed: {error}"),
+    }
+}
+
+/// Reports an `anyhow` error with context.
+async fn anyhow_error() -> String {
+    let result = std::fs::read_to_string("/does/not/exist.toml").context("loading config");
+
+    match result {
+        Ok(_) => "loaded".to_owned(),
+        Err(error) => {
+            let id = flareapp::anyhow::report(&error);
+            format!("reported {error:#}, id: {}", display_id(id))
+        }
+    }
 }
 
 fn display_id(id: Option<flareapp::ReportId>) -> String {
