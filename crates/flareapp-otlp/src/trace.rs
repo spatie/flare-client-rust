@@ -1,0 +1,207 @@
+use std::borrow::Cow;
+
+use serde::{Serialize, Serializer};
+
+use super::{InstrumentationScope, KeyValue, Resource, SpanId, TraceId};
+
+/// What role a span plays, like handling an incoming request (`Server`) or making
+/// an outgoing call (`Client`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SpanKind {
+    /// Work inside the application, like rendering a view.
+    Internal = 1,
+    /// Handling an incoming request.
+    Server = 2,
+    /// Making an outgoing call, like a database query or an HTTP request.
+    Client = 3,
+    /// Putting a message on a queue.
+    Producer = 4,
+    /// Handling a message from a queue.
+    Consumer = 5,
+}
+
+impl Serialize for SpanKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(*self as u8)
+    }
+}
+
+/// Whether the operation of a span succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum StatusCode {
+    /// Nobody marked the span. This is the default.
+    Unset = 0,
+    /// The operation succeeded.
+    Ok = 1,
+    /// The operation failed.
+    Error = 2,
+}
+
+impl Serialize for StatusCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(*self as u8)
+    }
+}
+
+/// The status of a span, with an optional message that explains an error.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Status {
+    /// Explains what went wrong. Only used with [`StatusCode::Error`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Whether the operation succeeded.
+    pub code: StatusCode,
+}
+
+/// Something that happened at one moment inside a span, like a cache hit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    /// When it happened, in nanoseconds since the Unix epoch.
+    pub time_unix_nano: u64,
+    /// A short description, like `Cache hit - user:42`.
+    pub name: Cow<'static, str>,
+    /// Extra details about the event.
+    pub attributes: Vec<KeyValue>,
+    /// How many attributes were left out because of limits.
+    pub dropped_attributes_count: u32,
+}
+
+/// A reference from one span to a span in another trace, like from a queued job to
+/// the request that queued it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Link {
+    /// The trace of the span this link points to.
+    pub trace_id: TraceId,
+    /// The span this link points to.
+    pub span_id: SpanId,
+    /// The W3C `tracestate` of the linked span. Usually empty.
+    pub trace_state: String,
+    /// Extra details about the link.
+    pub attributes: Vec<KeyValue>,
+    /// How many attributes were left out because of limits.
+    pub dropped_attributes_count: u32,
+    /// W3C trace flags of the linked span.
+    pub flags: u32,
+}
+
+/// One timed operation in a trace, like handling a request or running a query.
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror the OTLP proto"
+)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    /// The trace this span belongs to.
+    pub trace_id: TraceId,
+    /// The id of this span.
+    pub span_id: SpanId,
+    /// The W3C `tracestate` from an incoming request. Usually empty.
+    pub trace_state: String,
+    /// The span that this span is part of. `None` for the first span of a trace.
+    /// Written as `null`, because Flare requires the field.
+    pub parent_span_id: Option<SpanId>,
+    /// W3C trace flags. `1` means the trace is sampled.
+    pub flags: u32,
+    /// A short description, like `GET /users/{id}`.
+    pub name: Cow<'static, str>,
+    /// What role the span plays.
+    pub kind: SpanKind,
+    /// When the operation started, in nanoseconds since the Unix epoch.
+    pub start_time_unix_nano: u64,
+    /// When the operation ended, in nanoseconds since the Unix epoch.
+    pub end_time_unix_nano: u64,
+    /// Extra details about the operation, like `http.request.method`.
+    pub attributes: Vec<KeyValue>,
+    /// How many attributes were left out because of limits.
+    pub dropped_attributes_count: u32,
+    /// Things that happened during the operation.
+    pub events: Vec<Event>,
+    /// How many events were left out because of limits.
+    pub dropped_events_count: u32,
+    /// References to spans in other traces.
+    pub links: Vec<Link>,
+    /// How many links were left out because of limits.
+    pub dropped_links_count: u32,
+    /// Whether the operation succeeded.
+    pub status: Status,
+}
+
+impl Span {
+    /// Creates a span with no attributes, events or links, and an unset status.
+    pub fn new<N: Into<Cow<'static, str>>>(
+        trace_id: TraceId,
+        span_id: SpanId,
+        parent_span_id: Option<SpanId>,
+        name: N,
+        kind: SpanKind,
+        start_time_unix_nano: u64,
+        end_time_unix_nano: u64,
+    ) -> Self {
+        Self {
+            trace_id,
+            span_id,
+            trace_state: String::new(),
+            parent_span_id,
+            flags: 0,
+            name: name.into(),
+            kind,
+            start_time_unix_nano,
+            end_time_unix_nano,
+            attributes: Vec::new(),
+            dropped_attributes_count: 0,
+            events: Vec::new(),
+            dropped_events_count: 0,
+            links: Vec::new(),
+            dropped_links_count: 0,
+            status: Status {
+                message: None,
+                code: StatusCode::Unset,
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportTraceServiceRequest<'a> {
+    resource_spans: [ResourceSpans<'a>; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceSpans<'a> {
+    resource: &'a Resource,
+    scope_spans: [ScopeSpans<'a>; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopeSpans<'a> {
+    scope: &'a InstrumentationScope,
+    spans: &'a [Span],
+}
+
+/// Encodes spans as the JSON body for `/v1/traces`. All spans share one resource
+/// and one scope.
+///
+/// # Errors
+///
+/// Returns an error when the spans can't be turned into JSON. With these types
+/// that doesn't happen in practice.
+pub fn encode_traces(
+    resource: &Resource,
+    scope: &InstrumentationScope,
+    spans: &[Span],
+) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(&ExportTraceServiceRequest {
+        resource_spans: [ResourceSpans {
+            resource,
+            scope_spans: [ScopeSpans { scope, spans }],
+        }],
+    })
+}

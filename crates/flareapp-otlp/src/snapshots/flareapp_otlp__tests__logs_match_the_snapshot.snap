@@ -1,0 +1,73 @@
+---
+source: crates/flareapp-otlp/src/tests.rs
+expression: value
+---
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "shop"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "rust"
+            }
+          }
+        ],
+        "droppedAttributesCount": 0
+      },
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "attributes": [
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "42"
+                  }
+                }
+              ],
+              "body": {
+                "stringValue": "User logged in"
+              },
+              "droppedAttributesCount": 0,
+              "flags": 1,
+              "observedTimeUnixNano": 1761645600000000000,
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "spanId": "051a2b3c4d5e6f70",
+              "timeUnixNano": 1761645600000000000,
+              "traceId": "5b8efaf69a4d3c2b1e0f6a7b8c9daebf"
+            },
+            {
+              "attributes": [],
+              "body": {
+                "stringValue": "Payment failed"
+              },
+              "droppedAttributesCount": 0,
+              "eventName": "payment.failed",
+              "flags": 0,
+              "observedTimeUnixNano": 1761645600000000001,
+              "severityNumber": 17,
+              "severityText": "ERROR",
+              "timeUnixNano": 1761645600000000001
+            }
+          ],
+          "scope": {
+            "attributes": [],
+            "droppedAttributesCount": 0,
+            "name": "flareapp",
+            "version": "0.1.0"
+          }
+        }
+      ]
+    }
+  ]
+}

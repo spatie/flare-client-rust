@@ -1,0 +1,159 @@
+---
+source: crates/flareapp-otlp/src/tests.rs
+expression: value
+---
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "shop"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "rust"
+            }
+          }
+        ],
+        "droppedAttributesCount": 0
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "attributes": [],
+            "droppedAttributesCount": 0,
+            "name": "flareapp",
+            "version": "0.1.0"
+          },
+          "spans": [
+            {
+              "attributes": [
+                {
+                  "key": "flare.span_type",
+                  "value": {
+                    "stringValue": "php_request"
+                  }
+                },
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": 200
+                  }
+                }
+              ],
+              "droppedAttributesCount": 0,
+              "droppedEventsCount": 0,
+              "droppedLinksCount": 0,
+              "endTimeUnixNano": 1761645600025000000,
+              "events": [
+                {
+                  "attributes": [
+                    {
+                      "key": "cache.result",
+                      "value": {
+                        "stringValue": "hit"
+                      }
+                    }
+                  ],
+                  "droppedAttributesCount": 0,
+                  "name": "Cache hit - user:42",
+                  "timeUnixNano": 1761645600001000000
+                }
+              ],
+              "flags": 1,
+              "kind": 2,
+              "links": [],
+              "name": "GET /users/{id}",
+              "parentSpanId": null,
+              "spanId": "051a2b3c4d5e6f70",
+              "startTimeUnixNano": 1761645600000000000,
+              "status": {
+                "code": 0
+              },
+              "traceId": "5b8efaf69a4d3c2b1e0f6a7b8c9daebf",
+              "traceState": ""
+            },
+            {
+              "attributes": [
+                {
+                  "key": "flare.span_type",
+                  "value": {
+                    "stringValue": "php_query"
+                  }
+                },
+                {
+                  "key": "db.statement",
+                  "value": {
+                    "stringValue": "select * from users where id = ?"
+                  }
+                },
+                {
+                  "key": "db.sql.bindings",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "intValue": 42
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "db.duration_ms",
+                  "value": {
+                    "doubleValue": 2.5
+                  }
+                },
+                {
+                  "key": "db.cached",
+                  "value": {
+                    "boolValue": false
+                  }
+                }
+              ],
+              "droppedAttributesCount": 0,
+              "droppedEventsCount": 0,
+              "droppedLinksCount": 0,
+              "endTimeUnixNano": 1761645600004000000,
+              "events": [],
+              "flags": 1,
+              "kind": 3,
+              "links": [
+                {
+                  "attributes": [],
+                  "droppedAttributesCount": 0,
+                  "flags": 1,
+                  "spanId": "051a2b3c4d5e6f70",
+                  "traceId": "5b8efaf69a4d3c2b1e0f6a7b8c9daebf",
+                  "traceState": ""
+                }
+              ],
+              "name": "Query - select * from users where id = ?",
+              "parentSpanId": "051a2b3c4d5e6f70",
+              "spanId": "a1b2c3d4e5f60718",
+              "startTimeUnixNano": 1761645600002000000,
+              "status": {
+                "code": 2,
+                "message": "deadlock"
+              },
+              "traceId": "5b8efaf69a4d3c2b1e0f6a7b8c9daebf",
+              "traceState": ""
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
