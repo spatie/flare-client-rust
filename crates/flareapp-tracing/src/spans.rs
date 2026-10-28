@@ -1,0 +1,419 @@
+//! What the layer stores on each `tracing` span, and how a closed span becomes an
+//! OTLP span.
+
+use std::borrow::Cow;
+use std::env;
+use std::mem;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use flareapp_core::{LogLine, Report};
+use flareapp_otlp::{
+    AnyValue, Event, KeyValue, KeyValueList, Span, SpanId, SpanKind, Status, StatusCode, TraceId,
+    now_unix_nanos,
+};
+use tracing::span::{Attributes, Record};
+
+use crate::fields::Fields;
+use crate::propagation::RemoteParent;
+
+/// The most spans a trace keeps, the same as the PHP and JS clients.
+const MAX_SPANS_PER_TRACE: usize = 1024;
+
+/// The most attributes a span keeps.
+const MAX_ATTRIBUTES: usize = 128;
+
+/// The most events a span keeps.
+const MAX_EVENTS: usize = 128;
+
+/// The finished spans of one trace in this process. They wait here until the
+/// local root closes, and then go out together.
+#[derive(Debug, Default)]
+pub(crate) struct TraceBuffer {
+    spans: Mutex<Vec<Span>>,
+    /// How many spans of this trace were started, including the root.
+    started: AtomicUsize,
+}
+
+impl TraceBuffer {
+    fn push(&self, span: Span) {
+        self.spans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(span);
+    }
+
+    pub(crate) fn take(&self) -> Vec<Span> {
+        mem::take(&mut *self.spans.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// What the layer keeps on each span.
+#[derive(Debug)]
+pub(crate) struct SpanData {
+    pub(crate) trace_id: TraceId,
+    pub(crate) span_id: SpanId,
+    pub(crate) parent_span_id: Option<SpanId>,
+    pub(crate) sampled: bool,
+    /// The first span of the trace in this process. Closing it sends the trace.
+    pub(crate) is_local_root: bool,
+    pub(crate) trace: Arc<TraceBuffer>,
+    /// The details that become the OTLP span. `None` when the span isn't sent.
+    recording: Option<Recording>,
+}
+
+#[derive(Debug)]
+struct Recording {
+    name: Cow<'static, str>,
+    kind: SpanKind,
+    start_time_unix_nano: u64,
+    attributes: Vec<KeyValue>,
+    dropped_attributes_count: u32,
+    events: Vec<Event>,
+    dropped_events_count: u32,
+    status: Status,
+    /// Set by `otel.status_code`. An explicit status isn't overwritten by errors.
+    status_is_explicit: bool,
+}
+
+impl SpanData {
+    /// Starts a trace. A root span always records its details, so a remote parent
+    /// that arrives later can still turn sampling on.
+    pub(crate) fn root(attributes: &Attributes<'_>, sample_rate: f64) -> Self {
+        let trace = Arc::new(TraceBuffer::default());
+        trace.started.fetch_add(1, Ordering::Relaxed);
+
+        Self {
+            trace_id: TraceId::random(),
+            span_id: SpanId::random(),
+            parent_span_id: None,
+            sampled: fastrand::f64() < sample_rate,
+            is_local_root: true,
+            trace,
+            recording: Some(Recording::new(attributes)),
+        }
+    }
+
+    /// Starts a child span. It shares the trace and the sampling decision of its
+    /// parent.
+    pub(crate) fn child(parent: &SpanData, attributes: &Attributes<'_>) -> Self {
+        let started = parent.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
+        let records = parent.sampled && started <= MAX_SPANS_PER_TRACE;
+
+        Self {
+            trace_id: parent.trace_id,
+            span_id: SpanId::random(),
+            parent_span_id: Some(parent.span_id),
+            sampled: parent.sampled,
+            is_local_root: false,
+            trace: Arc::clone(&parent.trace),
+            recording: records.then(|| Recording::new(attributes)),
+        }
+    }
+
+    /// Adds fields that were recorded after the span was created.
+    pub(crate) fn record(&mut self, values: &Record<'_>) {
+        if let Some(recording) = &mut self.recording {
+            let mut fields = Fields::default();
+            values.record(&mut fields);
+            recording.add_fields(fields.values);
+        }
+    }
+
+    /// Adds a log line as a `rust_log` span event.
+    pub(crate) fn add_log_event(&mut self, line: &LogLine) {
+        let Some(recording) = self.recording.as_mut().filter(|_| self.sampled) else {
+            return;
+        };
+
+        recording.add_event(
+            "Log entry",
+            vec![
+                KeyValue::new("flare.span_event_type", "rust_log"),
+                KeyValue::new("log.message", line.message.clone()),
+                KeyValue::new("log.level", line.level.as_str()),
+                KeyValue::new(
+                    "log.context",
+                    AnyValue::Kvlist(KeyValueList {
+                        values: line.fields.clone(),
+                    }),
+                ),
+            ],
+        );
+    }
+
+    /// Adds a report as a `rust_exception` span event. A panic also marks the span
+    /// as failed.
+    pub(crate) fn add_exception(&mut self, report: &Report) {
+        let Some(recording) = self.recording.as_mut().filter(|_| self.sampled) else {
+            return;
+        };
+
+        recording.add_event(
+            format!("Exception - {}", report.exception_class()),
+            vec![
+                KeyValue::new("flare.span_event_type", "rust_exception"),
+                KeyValue::new("exception.type", report.exception_class().to_owned()),
+                KeyValue::new("exception.message", report.message().to_owned()),
+                KeyValue::new("exception.handled", report.handled()),
+                KeyValue::new("exception.id", report.id().to_string()),
+            ],
+        );
+
+        if !report.handled() {
+            recording.mark_error(report.message());
+        }
+    }
+
+    /// Marks the span as failed, for example after an `error!` event.
+    pub(crate) fn mark_error(&mut self, message: &str) {
+        if let Some(recording) = &mut self.recording {
+            recording.mark_error(message);
+        }
+    }
+
+    /// Makes an incoming request's span the parent of this root span. Only works
+    /// before the root has children. The caller's sampling decision wins.
+    pub(crate) fn set_remote_parent(&mut self, parent: &RemoteParent) -> bool {
+        if !self.is_local_root || self.trace.started.load(Ordering::Relaxed) > 1 {
+            return false;
+        }
+
+        self.trace_id = parent.trace_id;
+        self.parent_span_id = Some(parent.span_id);
+        self.sampled = parent.sampled;
+        true
+    }
+
+    /// Turns the closed span into an OTLP span, when it is sent.
+    pub(crate) fn finish(&mut self) -> Option<Span> {
+        if !self.sampled {
+            return None;
+        }
+
+        let mut recording = self.recording.take()?;
+        let span_type = recording.span_type(self.is_local_root);
+        if let Some(span_type) = &span_type {
+            recording.set_attribute("flare.span_type", span_type.clone());
+        }
+        if self.is_local_root {
+            recording.add_entry_point(span_type.as_deref());
+        }
+
+        let mut span = Span::new(
+            self.trace_id,
+            self.span_id,
+            self.parent_span_id,
+            recording.name,
+            recording.kind,
+            recording.start_time_unix_nano,
+            now_unix_nanos(),
+        );
+        span.flags = 1;
+        span.attributes = recording.attributes;
+        span.dropped_attributes_count = recording.dropped_attributes_count;
+        span.events = recording.events;
+        span.dropped_events_count = recording.dropped_events_count;
+        span.status = recording.status;
+        Some(span)
+    }
+
+    /// Puts a finished span in the trace's buffer.
+    pub(crate) fn keep(&self, span: Span) {
+        self.trace.push(span);
+    }
+}
+
+impl Recording {
+    fn new(attributes: &Attributes<'_>) -> Self {
+        let metadata = attributes.metadata();
+        let mut recording = Self {
+            name: Cow::Borrowed(metadata.name()),
+            kind: SpanKind::Internal,
+            start_time_unix_nano: now_unix_nanos(),
+            attributes: Vec::new(),
+            dropped_attributes_count: 0,
+            events: Vec::new(),
+            dropped_events_count: 0,
+            status: Status {
+                message: None,
+                code: StatusCode::Unset,
+            },
+            status_is_explicit: false,
+        };
+
+        let mut fields = Fields::default();
+        attributes.record(&mut fields);
+        recording.add_fields(fields.values);
+
+        recording.set_attribute("tracing.target", metadata.target().to_owned());
+        if let Some(file) = metadata.file() {
+            recording.set_attribute("code.file.path", file.to_owned());
+        }
+        if let Some(line) = metadata.line() {
+            recording.set_attribute("code.line.number", i64::from(line));
+        }
+
+        recording
+    }
+
+    /// Adds fields as attributes. The special `otel.*` fields of
+    /// `tracing-opentelemetry` set the name, kind and status instead.
+    fn add_fields(&mut self, fields: Vec<KeyValue>) {
+        for field in fields {
+            let text = match &field.value {
+                AnyValue::String(text) => Some(text.as_str()),
+                _ => None,
+            };
+
+            match (field.key.as_ref(), text) {
+                ("otel.name", Some(name)) => self.name = Cow::Owned(name.to_owned()),
+                ("otel.kind", Some(kind)) => self.kind = parse_kind(kind).unwrap_or(self.kind),
+                ("otel.status_code", Some(code)) => {
+                    if let Some(code) = parse_status_code(code) {
+                        self.status.code = code;
+                        self.status_is_explicit = true;
+                    }
+                }
+                ("otel.status_description", Some(message)) => {
+                    self.status.message = Some(message.to_owned());
+                }
+                _ => self.set_attribute(field.key, field.value),
+            }
+        }
+    }
+
+    /// Sets an attribute, or replaces it when the span already has one with that
+    /// key. Above the limit, new attributes are dropped and counted.
+    fn set_attribute<K: Into<Cow<'static, str>>, V: Into<AnyValue>>(&mut self, key: K, value: V) {
+        let attribute = KeyValue::new(key, value);
+
+        if let Some(existing) = self
+            .attributes
+            .iter_mut()
+            .find(|existing| existing.key == attribute.key)
+        {
+            existing.value = attribute.value;
+        } else if self.attributes.len() < MAX_ATTRIBUTES {
+            self.attributes.push(attribute);
+        } else {
+            self.dropped_attributes_count += 1;
+        }
+    }
+
+    fn add_event<N: Into<Cow<'static, str>>>(&mut self, name: N, attributes: Vec<KeyValue>) {
+        if self.events.len() >= MAX_EVENTS {
+            self.dropped_events_count += 1;
+            return;
+        }
+
+        self.events.push(Event {
+            time_unix_nano: now_unix_nanos(),
+            name: name.into(),
+            attributes,
+            dropped_attributes_count: 0,
+        });
+    }
+
+    fn mark_error(&mut self, message: &str) {
+        if self.status_is_explicit || self.status.code == StatusCode::Error {
+            return;
+        }
+
+        self.status = Status {
+            message: Some(message.to_owned()),
+            code: StatusCode::Error,
+        };
+    }
+
+    fn has_attribute(&self, key: &str) -> bool {
+        self.attributes.iter().any(|attribute| attribute.key == key)
+    }
+
+    /// Picks the Flare span type. A `flare.span_type` field wins. Root spans that
+    /// match nothing become `rust_command`, so Flare treats them as a container.
+    fn span_type(&self, is_local_root: bool) -> Option<String> {
+        let explicit = self
+            .attributes
+            .iter()
+            .find_map(|attribute| match &attribute.value {
+                AnyValue::String(span_type) if attribute.key == "flare.span_type" => {
+                    Some(span_type)
+                }
+                _ => None,
+            });
+
+        explicit
+            .cloned()
+            .or_else(|| self.mapped_span_type(is_local_root).map(str::to_owned))
+    }
+
+    fn mapped_span_type(&self, is_local_root: bool) -> Option<&'static str> {
+        if self.kind == SpanKind::Server && self.has_attribute("http.request.method") {
+            Some("rust_request")
+        } else if self.has_attribute("db.statement") || self.has_attribute("db.query.text") {
+            Some("rust_query")
+        } else if self.kind == SpanKind::Client && self.has_attribute("url.full") {
+            Some("rust_http_request")
+        } else if is_local_root {
+            Some("rust_command")
+        } else {
+            None
+        }
+    }
+
+    /// Adds the entry point that Flare reads from the root span of a trace.
+    fn add_entry_point(&mut self, span_type: Option<&str>) {
+        let command_line = env::args().collect::<Vec<_>>().join(" ");
+        let entry_point_type = if span_type == Some("rust_request") {
+            "web"
+        } else {
+            "cli"
+        };
+
+        self.set_attribute("flare.entry_point.type", entry_point_type);
+        if !self.has_attribute("flare.entry_point.value") {
+            self.set_attribute("flare.entry_point.value", command_line);
+        }
+
+        if span_type == Some("rust_command") && !self.has_attribute("process.command") {
+            let command = env::args().next().unwrap_or_default();
+            self.set_attribute("process.command", command);
+        }
+    }
+}
+
+fn parse_kind(kind: &str) -> Option<SpanKind> {
+    match kind.to_ascii_lowercase().as_str() {
+        "internal" => Some(SpanKind::Internal),
+        "server" => Some(SpanKind::Server),
+        "client" => Some(SpanKind::Client),
+        "producer" => Some(SpanKind::Producer),
+        "consumer" => Some(SpanKind::Consumer),
+        _ => None,
+    }
+}
+
+fn parse_status_code(code: &str) -> Option<StatusCode> {
+    match code.to_ascii_lowercase().as_str() {
+        "unset" => Some(StatusCode::Unset),
+        "ok" => Some(StatusCode::Ok),
+        "error" => Some(StatusCode::Error),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_otel_kinds_and_status_codes() {
+        assert_eq!(parse_kind("server"), Some(SpanKind::Server));
+        assert_eq!(parse_kind("CLIENT"), Some(SpanKind::Client));
+        assert_eq!(parse_kind("sideways"), None);
+        assert_eq!(parse_status_code("Error"), Some(StatusCode::Error));
+        assert_eq!(parse_status_code("ok"), Some(StatusCode::Ok));
+        assert_eq!(parse_status_code("maybe"), None);
+    }
+}

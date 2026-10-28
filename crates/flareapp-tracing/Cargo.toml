@@ -11,14 +11,14 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+fastrand.workspace = true
 flareapp-core.workspace = true
 flareapp-otlp.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [dev-dependencies]
 serde_json.workspace = true
-tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [lints]
 workspace = true

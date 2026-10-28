@@ -328,6 +328,7 @@ dependencies = [
 name = "flareapp-tracing"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "flareapp-core",
  "flareapp-otlp",
  "serde_json",
