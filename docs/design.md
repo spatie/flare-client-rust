@@ -95,7 +95,7 @@ OTLP/JSON rules we must follow (strict mode):
 
 - **No `previous`.** Rust error causes (`source()`) have no stack frames of their own, and the backend drops `previous` entries without frames. We don't send causes.
 - `applicationPath` is the app's `CARGO_MANIFEST_DIR`, set by `config!()`. Flare uses it to shorten file paths.
-- `events` holds the timeline: glows (`php_glow`) and recent logs (`php_log`). Events with unknown types are dropped when the page is shown.
+- `events` holds the timeline: glows (`rust_glow`) and recent logs (`rust_log`). Flare drops events with unknown types when the page is shown, so these show up once the backend knows the Rust types (section 16).
 - `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
 - **Errors have no trace link.** The backend drops `traceId` and `spanId` on errors. To link an error to a trace, we add a `php_exception` event to the active span, the same as PHP. An unhandled one also marks the span as failed.
 
@@ -516,7 +516,7 @@ cargo doc --workspace --no-deps --all-features
 **Blocking for Rust errors to show up correctly:**
 
 1. Add `Rust` to the error `Language` enum, plus syntax highlighting for `.rs` snippets. Today every unknown language renders as PHP.
-2. Add the Rust span types (`rust_request`, `rust_command`, `rust_job`, `rust_query`, `rust_http_request`, section 8), with `rust_request`, `rust_command` and `rust_job` as containers and the matching aggregations. Add the span event types `rust_log` and `rust_exception`, handled like `php_log` and `php_exception` (a `rust_exception` that isn't handled marks the span as failed). The Flare team plans to build this.
+2. Add the Rust span types (`rust_request`, `rust_command`, `rust_job`, `rust_query`, `rust_http_request`, section 8), with `rust_request`, `rust_command` and `rust_job` as containers and the matching aggregations. Add the event types `rust_log`, `rust_glow` and `rust_exception`, handled like `php_log`, `php_glow` and `php_exception`: on span events (a `rust_exception` that isn't handled marks the span as failed), and on the error page timeline, which must also draw `rust_log` and `rust_glow`. The Flare team plans to build this.
 
 **Needed for the "fully OTLP" goal** (section 4.4):
 

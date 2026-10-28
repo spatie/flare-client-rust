@@ -154,7 +154,7 @@ fn error_reports_show_recent_events_as_breadcrumbs() {
         messages,
         [&json!("checkout started"), &json!("payment slow")]
     );
-    assert_eq!(events[0]["type"], "php_log");
+    assert_eq!(events[0]["type"], "rust_log");
     assert_eq!(events[0]["attributes"]["log.level"], "info");
     assert_eq!(events[0]["attributes"]["log.context"]["order_id"], 7);
     assert_eq!(events[1]["attributes"]["log.level"], "warning");
