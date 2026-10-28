@@ -1,0 +1,538 @@
+# Flare Rust client: design
+
+Status: draft, 2026-10-28. Nothing is implemented yet. Each phase is explained in detail before we write its code.
+
+## 1. Goals
+
+- Report **errors, panics, logs and traces** from any Rust application to Flare.
+- Follow **OTLP and the OpenTelemetry semantic conventions** as closely as possible, so Flare can grow into a full OTLP backend without client rewrites.
+- Send logs and traces as **OTLP**. Send errors in Flare's **current error format** on `/v1/errors`, and switch them to OTLP once the backend supports it.
+- Never crash, block or slow down the host application.
+- Simple, idiomatic code that PHP developers can read and maintain.
+
+Non-goals for v1: metrics, profiling, `no_std`, WebAssembly.
+
+## 2. Key decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Data model | Internal model **is** the OTLP data model (Resource, Span, LogRecord, AnyValue). | No translation layer. What we capture is what we send. |
+| Errors | Internally, an error is an **exception record** shaped like an OTLP log record with `exception.*` attributes (semconv 1.44). Today it is encoded as **Flare's error JSON on `/v1/errors`**. | The format matches what the PHP and JS clients send. When Flare accepts OTLP exceptions, we only add an encoder; capture code doesn't change. |
+| Wire format | Logs and traces: **one OTLP/JSON encoder.** It writes 64-bit integers as numbers and roots as `"parentSpanId": null`. Errors: the **Flare error encoder**. | Numbers and `null` are valid OTLP (receivers must accept them), and Flare's ingress accepts them today. See section 4.4. |
+| OTLP types | Our **own serde structs** that mirror the OTLP proto 1:1. `opentelemetry-proto` is used only as a dev-dependency, to validate our output. | `opentelemetry-proto` pulls in the whole OpenTelemetry SDK, serializes every default value and has 2–4 breaking releases a year. |
+| Instrumentation | A **`tracing` layer** is the main way we collect logs and spans. | `tracing` is the de facto standard for logging and tracing in Rust. |
+| Concurrency | **One background worker thread** fed by a bounded channel. No async runtime required. | Works in sync and async apps. The app never waits on the network. |
+| HTTP | `ureq` 3 (blocking, rustls) on the worker thread, behind a `Transport` trait. | Small, no tokio. The trait lets tests swap in a fake transport. |
+| Packaging | **A workspace of small crates**, like Sentry. Users install only `flareapp` and turn on integrations with features. | The compiler enforces the boundaries between parts, each crate only pulls in the dependencies it needs, and crates build in parallel. See section 12. |
+| Edition and MSRV | Edition 2024, `rust-version = "1.88"`. | 1.88 is the MSRV of `backtrace` 0.3.77. Current stable is 1.99.1. |
+
+## 3. Rust ideas you will see, in PHP terms
+
+| Rust | PHP equivalent | Used for |
+|---|---|---|
+| Cargo feature | an optional Composer package, chosen at compile time | `panic`, `tracing`, `log`, `anyhow`, `tower`, `gzip` |
+| Trait | interface | `Transport`, `Sampler` |
+| Drop guard (RAII) | `__destruct` / `register_shutdown_function` | `init()` returns a guard that flushes on exit |
+| `OnceLock` static | singleton | the global client |
+| Thread-local / future wrapper | per-request container state | the current `Scope` |
+| Channel + thread | an in-process queue worker | sending without blocking the app |
+| `serde` derive | `JsonSerializable` / spatie/laravel-data | payload structs |
+| `Result<T, E>` | a return value that can be an error, instead of throwing | handled errors |
+| panic | a fatal error | crashes |
+
+## 4. OTLP-first data model
+
+### 4.1 Data flow
+
+```
+app code ─ report_error / glow / scope ─┐
+panic hook ─────────────────────────────┤
+tracing layer (logs, spans) ────────────┤
+                                        ▼
+         model: Resource + LogRecord / Span / exception record
+                                        │  bounded channel
+                                        ▼
+            worker thread: resolve backtraces, batch, encode
+                                        │
+           OTLP/JSON encoder (logs, spans) · Flare error encoder
+                                        ▼
+       transport (ureq) ──► ingress /v1/logs, /v1/traces, /v1/errors
+```
+
+Logs and spans become OTLP `LogRecord`s and `Span`s and are sent as they are. Errors become exception records, which the Flare error encoder turns into today's error JSON.
+
+### 4.2 Our OTLP structs
+
+The `otlp` module mirrors proto **v1.11.1**: `Resource`, `InstrumentationScope`, `KeyValue`, `AnyValue`, `Span`, `Span.Event`, `Span.Link`, `Status`, `LogRecord`, and the `Export*ServiceRequest` envelopes. This is about 300 lines of plain structs.
+
+OTLP/JSON rules we must follow (strict mode):
+
+- `traceId` and `spanId` are **lowercase hex**, not base64.
+- Enums (`kind`, `status.code`, `severityNumber`) are **integers**.
+- Keys are **lowerCamelCase**.
+- 64-bit integers (`*TimeUnixNano`, `intValue`) are canonically **decimal strings**, but "either numbers or strings are accepted when decoding". We write numbers (section 4.4).
+- Default values may be omitted in OTLP, but **Flare requires some of them**. We always send `attributes`, `events`, every `dropped*Count`, `scope.attributes` and `"parentSpanId": null` on roots. That is still valid OTLP.
+- Never send an envelope with zero spans or zero records.
+
+### 4.3 Errors
+
+**Today: Flare's error JSON on `/v1/errors`.** This is the same format the PHP and JS clients send:
+
+```json
+{
+  "exceptionClass": "std::io::Error",
+  "message": "…",
+  "seenAtUnixNano": 1761645600123000000,
+  "stacktrace": [{ "file", "lineNumber", "columnNumber", "method", "class",
+                   "codeSnippet", "arguments": null, "isApplicationFrame" }],
+  "previous": [{ "exceptionClass", "message", "stacktrace" }],
+  "events": [{ "type", "startTimeUnixNano", "endTimeUnixNano", "attributes" }],
+  "attributes": { "flat.key": "…" },
+  "handled": true,
+  "trackingUuid": "uuid-v4",
+  "level": "error"
+}
+```
+
+- `previous` comes from the `source()` chain. The backend keeps only the first 3.
+- `events` holds the timeline: glows (`php_glow`) and recent logs (`php_log`). Events with unknown types are dropped when the page is shown.
+- `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
+- **Errors have no trace link.** The backend drops `traceId` and `spanId` on errors. To link an error to a trace, we add a `php_exception` event to the active span, the same as PHP. An unhandled one also marks the span as failed.
+
+**Rules the backend enforces.** Some of these fail *after* a 201 response, so the report is lost without any error:
+
+| Rule | What breaks otherwise |
+|---|---|
+| `exceptionClass` is a non-empty string | queued job crashes |
+| `attributes` is a non-empty object | 422 |
+| `stacktrace` has at least one frame | 422 |
+| `events` is always present, even `[]` | treated as an old format → 500 |
+| `seenAtUnixNano` is an integer | 422 or job crash |
+| `codeSnippet` is an object keyed by line number (`{"12": "…"}`) | wrong line numbers in the UI |
+| `flare.entry_point.type` is `web`, `cli` or `queue` | job crashes |
+| `flare.language.name` is `PHP` or `javascript` | **any other value, like `Rust`, crashes the job** |
+| body at most 550,000 bytes | 422 |
+
+**Later: an OTLP exception log record.** We build every error as an exception record that already follows semconv 1.44 ("exceptions on logs"). Switching to OTLP then only needs a second encoder. The record would map like this:
+
+| Field | Value |
+|---|---|
+| `eventName` | `exception` |
+| `severityNumber` | 21 FATAL: a panic that ends the process (main thread, or `panic = "abort"`)<br>17 ERROR: other panics and reported errors<br>The caller can override the severity on `report_error`. |
+| `exception.type` | Rust type name, for example `std::io::Error`, or `panic` |
+| `exception.message` | `Display` output of the error, or the panic message |
+| `exception.stacktrace` | The backtrace as text, in Rust's own format, so any OTLP backend can show it. |
+| `traceId` / `spanId` | The active span. This links the error to its trace. |
+
+OpenTelemetry has **no standard for structured frames or error causes**: semantic-conventions issues #4197, #3458 and #941 are all still open. So the OTLP version needs Flare-specific attributes. The names below are proposals and must be agreed with the backend team:
+
+- `flare.exception.frames`: an array of `{file, line, column, function, module, in_app, snippet}`.
+- `flare.exception.causes`: the `source()` chain, as an array of `{type, message}`.
+- `flare.exception.handled`: `true` for `report_error`, `false` for panics.
+- `flare.exception.id`: a UUID v4, so a user can refer to one specific error.
+
+The active span also gets status `ERROR` and an `error.type` attribute. Optionally (config `exception_span_events`), we also add a span event named `exception`. That matches the semconv `logs/dup` mode.
+
+### 4.4 Choices that keep us valid for both OTLP and Flare
+
+Checked against the Flare docs and the backend code (`~/srv/flareapp.io`) on 2026-10-28. In production, traces and logs are validated by a Cloudflare worker that is not in that repo. The rules below come from the local Laravel validators, which should match.
+
+| Topic | Our choice | Why |
+|---|---|---|
+| 64-bit integers | JSON numbers | Valid OTLP. Flare **rejects strings** for span timestamps. |
+| Default fields | Always sent | Flare requires `attributes`, `events`, `dropped*Count`, `scope.attributes`, `resource.droppedAttributesCount`. |
+| Root span parent | `"parentSpanId": null` | Flare requires the key. Protobuf JSON reads `null` as "not set". |
+| `scope.version` | Our crate version | Flare requires a non-empty value. |
+| Span `kind`, `links`, `flags`, `traceState` | Sent | Part of OTLP. Flare ignores them silently, so they are safe. |
+| Log `body` | Always `stringValue` | A `kvlistValue` body gives a 500 in Flare today. Structured fields go in attributes. |
+| Log `severityNumber` | Always 1–24 | Flare rejects `0` (OTLP's "unspecified"). |
+| Log `flags`, `eventName` | Sent | Flare ignores them. |
+| Stage | `deployment.environment.name`, plus `service.stage` | Flare reads `service.stage`. |
+| Code location | `code.file.path`, `code.line.number` | Current semconv names. |
+| Errors | Flare error JSON on `/v1/errors` | The only error format Flare accepts. OTLP exception records come later (section 4.3). |
+
+**Where Flare is not yet fully OTLP.** These are backend changes needed for the "fully OTLP" goal:
+
+- Accept **string** 64-bit integers. They are the canonical OTLP/JSON form.
+- Accept **omitted default fields** (empty `attributes`, zero counts, missing `parentSpanId`).
+- Accept structured log bodies (`kvlistValue`, `arrayValue`) and `severityNumber: 0`.
+- Store log `eventName` and `flags`, and span `kind` and `links`.
+- Accept `Content-Encoding: gzip`. OTLP requires servers to support it. Laravel has no support today, and the worker is unknown.
+- Optional: accept protobuf (`application/x-protobuf`), the OTLP default.
+
+## 5. Public API
+
+```rust
+fn main() {
+    // `config!()` fills in your crate's name and version.
+    // The API key comes from `FLARE_KEY`, or from `.api_key("…")`.
+    let _flare = flareapp::init(flareapp::config!().environment("production"));
+    // `_flare` flushes pending data when dropped
+
+    flareapp::configure_scope(|scope| {
+        scope.set_user(User::new("42").email("a@b.c"));
+        scope.set_context("order", json!({ "id": 7 }));
+    });
+
+    if let Err(err) = place_order() {
+        flareapp::report_error(&err);
+    }
+
+    flareapp::glow("cart updated", Level::Info, json!({ "items": 3 }));
+    flareapp::report_message("Stock low", Level::Warning);
+    flareapp::flush(Duration::from_secs(2));
+}
+```
+
+- **`init`** stores a global client and returns a guard. With no API key, every call is a cheap no-op.
+- **Free functions** (`report_error`, `glow`, …) use the global client. That is the same pattern as Sentry and as Flare's PHP facade.
+- **`config!()`** is a macro. It reads `CARGO_PKG_NAME` and `CARGO_PKG_VERSION` of the *app*, not of our crate.
+- **Hooks**: `before_send(|record| Option<record>)` can change or drop a record. This is the same idea as `filterReportsUsing` / `beforeSubmit`.
+
+## 6. Capturing errors
+
+**Panics** (feature `panic`, on by default):
+- `std::panic::set_hook`, wrapping the hook the app already had.
+- Captures the message, location, thread name and id, and a backtrace.
+- Sends **synchronously**, with a timeout, because the process may end right after the hook returns.
+
+**`Result` errors**:
+- `report_error<E: Error + 'static>(&E)` uses `type_name::<E>()` for `exception.type`.
+- It walks `source()` for the causes.
+
+**`anyhow`** (feature `anyhow`): uses the backtrace that `anyhow` captured when the error was created, which is better than one captured at report time.
+
+**Stack frames**:
+- **Capture**: the caller thread only takes raw addresses (`backtrace::Backtrace::new_unresolved`), which is cheap. Resolving names, files and lines happens on the worker thread.
+- **Names**: demangled. `app::orders::OrderService::create::h1a2b…` becomes module `app::orders::OrderService` and function `create`.
+- **In-app**: a frame is not in-app when its path is under `/rustc/` (std) or `~/.cargo/registry` / `~/.cargo/git` (dependencies). Frames from the panic and backtrace machinery are dropped. Config `in_app_include` / `in_app_exclude` lets users override this by crate name.
+- **Snippets**: read from disk when the source file exists, with a cache. They are skipped when the file is missing, which is normal in containers.
+- **Arguments**: not possible, because Rust has no runtime reflection.
+
+**Release builds**: Flare has no symbol upload, so frames are resolved in the client. Apps must ship with debug line info:
+
+```toml
+[profile.release]
+debug = "line-tables-only"
+strip = "none"
+```
+
+## 7. The `tracing` layer
+
+Feature `tracing`. One `tracing_subscriber::Layer` collects:
+
+- **Logs**: each event becomes a `LogRecord`.
+  - `body` is the message. The other fields become attributes.
+  - Records get `code.file.path`, `code.line.number`, `code.function.name`, `thread.id` and `thread.name`.
+  - `traceId` and `spanId` come from the current span.
+- **Spans**: each span becomes an OTLP `Span`, with its parent, timings and fields as attributes.
+- **Breadcrumbs**: the last N events (default 100) stay in the current scope, so an error report carries the recent timeline.
+- **Errors (optional)**: an `error!` event that has an `error` field can also be reported as an exception.
+
+We support the same special fields as `tracing-opentelemetry`, so existing instrumentation works as-is: `otel.name`, `otel.kind`, `otel.status_code`, `otel.status_description`.
+
+Severity mapping uses the lowest number of each OTLP range:
+
+| `tracing` level | `severityNumber` | `severityText` |
+|---|---|---|
+| TRACE | 1 | `TRACE` |
+| DEBUG | 5 | `DEBUG` |
+| INFO | 9 | `INFO` |
+| WARN | 13 | `WARN` |
+| ERROR | 17 | `ERROR` |
+
+The `log` crate (the older logging standard) gets a small bridge with the same mapping. That is feature `log`.
+
+## 8. Traces
+
+- **IDs**: random 16-byte trace ids and 8-byte span ids, never all zero.
+- **Sampling**: decided at the root span. A parent's decision always wins. Default rate 0.1, the same as PHP. A `Sampler` trait allows custom rules.
+- **Limits**, matching PHP and JS:
+  - 1024 spans per trace
+  - 128 attributes per span
+  - 128 events per span
+  - 128 attributes per event
+
+  Anything dropped is counted in the `dropped*Count` fields.
+- **Propagation**: W3C `traceparent` (Level 1 is a W3C Recommendation) and `tracestate`. We read them on incoming requests and write them on outgoing requests (`reqwest` integration, later). The `0x02` random-trace-id flag from Level 2 is set, because our ids are random.
+- **Span types** (`flare.span_type`): the backend drives its views from a fixed list of types.
+  - **Container spans** are the roots of a trace: `php_request`, `php_command`, `laravel_job` and the browser ones. A root span that isn't a container is stored as "missing container" and doesn't show in the container-based views.
+  - **Dashboards** are built only for `php_request`, `php_query`, `php_http_request`, `php_command` and `laravel_job`.
+  - **Unknown types**, including `custom`, become `unknown`.
+  - Flare's protocol docs ask SDK authors for other languages to get container types and aggregations added. So we need **Rust types from the backend**, for example `rust_request`, `rust_command`, `rust_job`.
+  - Until then, we map to the closest PHP type: request → `php_request`, CLI → `php_command`, SQL → `php_query`, outgoing HTTP → `php_http_request`. One function holds the mapping, so it is easy to change.
+
+## 9. Resource and attributes
+
+The resource is detected once at `init`.
+
+| Attribute | Source |
+|---|---|
+| `service.name` | config, or the app's package name via a macro |
+| `service.version` | config / `config!()` |
+| `deployment.environment.name` | config (also sent as `service.stage` until Flare reads the semconv name) |
+| `telemetry.sdk.name` / `.language` / `.version` | our crate name, `rust` (a defined value), our version |
+| `process.runtime.name` / `.version` | `rustc` and the compiler version, read by our build script |
+| `process.pid`, `process.executable.name`, `process.executable.path`, `process.command_args` | `std::process`, `std::env` |
+| `host.name`, `host.arch`, `os.type`, `os.version` | system calls |
+| `flare.language.name` / `.version` | **Not sent until the backend adds `Rust`.** Its enum only has `PHP` and `javascript`; any other value crashes report processing after a 201. Without the attribute, Flare treats the report as PHP. |
+| `flare.entry_point.*` | `type` is `web` (tower layer), `cli` (default) or `queue`; plus `value` and `handler.*` with a `rust_` prefix for `handler.type`, as the docs ask |
+
+**Per-request data** comes from the web integration (feature `tower`, which works with axum):
+- **Request**: `http.request.method`, `url.full`, `url.path`, `url.query`, `http.route`, `client.address`, `user_agent.original`, request headers.
+- **Response**: `http.response.status_code`.
+
+**Redaction**: we start from PHP's defaults:
+- headers: `Authorization`, `Cookie`, `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN`, `X-XSRF-TOKEN`
+- body fields: `password`, `password_confirmation`
+
+## 10. Transport
+
+All of this happens on the worker thread.
+
+- **Errors** go to `/v1/errors` right away, one per request, not batched.
+- **Logs and spans** are batched. A batch is sent at 100 items, 800 KB or every 5 seconds, whichever comes first (the same defaults as the JS client, configurable).
+- **Queue**: bounded. When it is full, we drop the record and count it. We never block the app.
+- **Success** is any 2xx. Flare answers **201**. Plain OTLP servers answer 200.
+- **Retries**, following OTLP/HTTP:
+  - Retry only on **429, 502, 503, 504** and on connection errors.
+  - Use exponential backoff with jitter.
+  - Honor `Retry-After` (seconds or an HTTP date).
+  - Never retry other status codes or a partial success.
+  - Each request times out after 10 seconds.
+- **Rate limits** (Flare, per API key):
+  - errors: 100/min, plus spike protection at 60/min per project
+  - traces: **15/min**
+  - logs: 100/min
+
+  A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. Records that don't fit in the bounded buffer are dropped and counted. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch.
+- **Partial success**: a 200 response with `rejectedSpans` / `rejectedLogRecords` is logged in debug mode only.
+- **Size**: an error report is trimmed to 512 KB, using the same steps as PHP: drop `previous`, then shorten strings, then shorten arrays. Flare rejects error bodies over 550,000 bytes.
+- **gzip** (feature `gzip`): `Content-Encoding: gzip`. Not supported by Flare's ingress today, so it waits for the backend.
+- **Auth**: `x-api-token` header. Traces and logs need the **private** API key.
+- **Flush**: `flush(timeout)` and the drop guard wait for pending sends. The default is 2 seconds.
+
+## 11. Scope: per-request state
+
+A `Scope` holds the user, context, breadcrumbs and entry point.
+
+- **Sync code**: a thread-local stack. `with_scope(|scope| …, || work())` pushes a scope for one unit of work.
+- **Async code**: a future wrapper, `future.bind_scope(scope)`, that installs the scope on every poll. It works with any runtime, without depending on tokio.
+- **With `tracing`**: the scope is stored on the request span, so it follows the request across `.await` points.
+
+## 12. Crate layout
+
+The repo is a Cargo workspace: a set of crates that are built together, like a monorepo. `flare` is taken on crates.io by an astronomy library, so every crate uses the `flareapp` prefix, the same as the npm scope.
+
+```
+Cargo.toml              workspace root: shared settings, lints, dependency versions
+crates/
+  flareapp-otlp/        OTLP types and JSON encoding. Depends on serde only.
+  flareapp-core/        Config, Client, global init/flush/Guard, the worker thread
+                        (batcher, exporter, retry), Transport trait, resource
+                        detection. No HTTP client.
+  flareapp/             What users install. Re-exports what applications need,
+                        sets the default ureq transport, and turns on
+                        integrations with features.
+  -- later phases --
+  flareapp-backtrace/   capture stack frames, resolve them, in-app detection,
+                        code snippets                                     (phase 2)
+  flareapp-panic/       the panic hook                                    (phase 2)
+  flareapp-tracing/     the tracing layer: logs, spans, breadcrumbs       (phase 3, 4)
+  flareapp-log/         the log crate bridge                              (phase 3)
+  flareapp-anyhow/      anyhow support                                    (phase 5)
+  flareapp-tower/       tower / axum layer                                (phase 5)
+playgrounds/axum/       test app, publish = false
+```
+
+**Who depends on whom:**
+
+```
+flareapp ──► flareapp-core ──► flareapp-otlp
+   │               ▲
+   └──► integrations (panic, tracing, …) ──┘
+```
+
+- Applications depend only on `flareapp`. Integrations depend on `flareapp-core`, never on each other.
+- `flareapp-core` exposes `Client` and `current()` for integrations. That is public API, so we keep it small.
+- The Flare error report (phase 2) lives in `flareapp-core`, because it is Flare's own format, not OTLP.
+
+**Shared settings.** The root `Cargo.toml` holds `[workspace.package]` (version, edition, MSRV, license), `[workspace.dependencies]` (every dependency version, once) and `[workspace.lints]`. Each crate takes them over with `workspace = true`. All crates share one version number.
+
+**Features of `flareapp`:**
+- today: `ureq` (default)
+- later: `panic` and `backtrace` (default), `tracing`, `log`, `anyhow`, `tower`, `gzip`
+
+### Playground app
+
+The playground lives in `playgrounds/axum/` and is a member of the workspace.
+
+- **Why a separate crate.** As an `examples/` file, axum and tokio would become dev-dependencies of the SDK. As its own crate, they stay out of the SDK's dependency tree. This also matches `playgrounds/` in the JS repo.
+- **Stack:** axum 0.8, tokio 1, `tracing-subscriber`, and `dotenvy` to read `FLARE_KEY` from a `.env` file. `.env` is git-ignored.
+- **Run:** `cargo run -p axum-playground`.
+
+Each route triggers one SDK feature, so we can check the result in Flare by hand:
+
+| Route | Triggers | From phase |
+|---|---|---|
+| `GET /` | nothing; a health check | 1 |
+| `GET /error` | `report_error` on a `Result` error with a cause chain | 2 |
+| `GET /panic` | a panic inside a handler | 2 |
+| `GET /message` | `report_message` and a glow | 2 |
+| `GET /log` | `tracing` logs at every level | 3 |
+| `GET /slow` | nested `#[instrument]` spans with a short sleep | 4 |
+| `GET /users/{id}` | route parameters, `http.route`, user and context on the scope | 5 |
+| `GET /outgoing` | outgoing HTTP call with `traceparent` | 5 |
+
+The app grows with each phase. In phase 1 it only starts, calls `init` and flushes on shutdown.
+
+To check logs and traces without Flare, set `FLARE_ENDPOINT` to a local OpenTelemetry Collector with the `debug` exporter (OTLP/HTTP on port 4318). It prints every payload it receives, which also proves our output is real OTLP.
+
+## 13. Lints and tooling
+
+Configured once in the root `Cargo.toml` as `[workspace.lints]`. Every crate, the playground too, takes them over with `[lints] workspace = true`. Groups get `priority = -1`, so single lints override them. Everything is `warn` locally, and CI fails on warnings.
+
+```toml
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unsafe_code = "deny"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.rustdoc]
+missing_crate_level_docs = "warn"
+unescaped_backticks = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+multiple_crate_versions = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+indexing_slicing = "warn"
+string_slice = "warn"
+exit = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+map_err_ignore = "warn"
+impl_trait_in_params = "warn"
+```
+
+Why these:
+
+- **`pedantic`**: production-ready idiom checks. Clippy lints its own code with it. We allow 3 noisy lints:
+  - `must_use_candidate` fires on every getter.
+  - `similar_names` gives false alarms on short names.
+  - `struct_excessive_bools`: a config struct is naturally full of bools.
+- **No-panic lints** (`unwrap_used`, `panic`, `indexing_slicing`, `string_slice`, …): an SDK must never crash the host app.
+- **No output** (`print_stdout`, `print_stderr`, `dbg_macro`): a library must not write to the host's stdout or stderr.
+- **`allow_attributes` + reason**: use `#[expect(lint, reason = "…")]` instead of `#[allow]`. `#[expect]` warns when it is no longer needed, so stale suppressions don't pile up.
+- **`missing_docs`, `missing_debug_implementations`, `unreachable_pub`**: used by tokio, tracing and opentelemetry-rust.
+- **Not used**:
+  - `nursery`: unfinished lints, and some conflict with `unreachable_pub`.
+  - the full `restriction` group: the Clippy book advises against turning it on as a whole.
+
+`clippy.toml`:
+
+```toml
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+avoid-breaking-exported-api = false   # set to true after 1.0
+doc-valid-idents = ["Flare", "OTLP", ".."]
+```
+
+`rustfmt.toml`:
+
+```toml
+style_edition = "2024"
+use_field_init_shorthand = true
+use_try_shorthand = true
+```
+
+CI:
+
+```sh
+export CARGO_BUILD_WARNINGS=deny     # fail on warnings without breaking the build cache
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked
+cargo hack clippy --workspace --feature-powerset --depth 2 --locked
+cargo hack check --workspace --rust-version
+cargo test --workspace --all-features --locked
+cargo doc --workspace --no-deps --all-features
+```
+
+## 14. Testing and docs
+
+- **Fake transport** that records payloads, the same idea as PHP's `FakeSender`.
+- **Snapshot tests** (`insta`) of the encoded JSON: OTLP logs and traces, and Flare error reports.
+- **Spec check**: deserialize our JSON with `opentelemetry-proto` (dev-dependency only), so we know the output is valid OTLP.
+- **Integration test** against a local HTTP server, for retries, `Retry-After` and flush.
+- **Docs**:
+  - `///` on every public item, with examples that compile as tests.
+  - `//!` crate docs.
+  - An `examples/` folder (plain binary, axum, `tracing`).
+  - Inside the code, comments only where something is not obvious.
+
+## 15. Phases
+
+1. **Core** (`flareapp-otlp`, `flareapp-core`, `flareapp`): OTLP structs and encoder, config, client, worker, transport with retries, resource. Workspace setup and the playground skeleton. **Done.**
+2. **Errors and panics** (`flareapp-core`, `flareapp-backtrace`, `flareapp-panic`): `report_error`, `report_message`, scope, glows, panic hook, stack traces, Flare error encoder. Playground: `/error`, `/panic`, `/message`.
+3. **Logs via `tracing`** (`flareapp-tracing`, `flareapp-log`): log records and breadcrumbs. The `log` bridge. Playground: `/log`.
+4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`.
+5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`.
+6. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding.
+
+## 16. Open questions for the Flare backend
+
+**Blocking for Rust errors to show up correctly:**
+
+1. Add `Rust` to the error `Language` enum, plus syntax highlighting for `.rs` snippets. Today every unknown language renders as PHP.
+2. Add Rust span types: container types (request, command, job) and the matching aggregations.
+
+**Needed for the "fully OTLP" goal** (section 4.4):
+
+3. Accept string 64-bit integers, omitted default fields, structured log bodies and `severityNumber: 0`.
+4. Accept gzip request bodies.
+5. Link errors to traces: accept `traceId` / `spanId` on `/v1/errors`. They are dropped today.
+6. Later: accept errors as OTLP exception log records. Which endpoint, and what are the frame and cause attributes called?
+7. Read `deployment.environment.name` next to `service.stage`.
+
+**Other:**
+
+8. The Cloudflare worker that validates traces and logs in production is not in the backend repo. Do its rules match the local Laravel validators?
+9. Crate names: `flareapp` and `flareapp-*`? (Confirmed for `flareapp`.)
+
+## Sources
+
+- OTLP spec and proto v1.11.1: <https://github.com/open-telemetry/opentelemetry-proto/blob/main/docs/specification.md>
+- Exceptions on logs (semconv 1.44): <https://github.com/open-telemetry/semantic-conventions/blob/main/docs/exceptions/exceptions-logs.md>
+- Structured stack trace issue: <https://github.com/open-telemetry/semantic-conventions/issues/4197>
+- Log data model: <https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/logs/data-model.md>
+- W3C Trace Context: <https://www.w3.org/TR/trace-context/>
+- opentelemetry-rust status: <https://github.com/open-telemetry/opentelemetry-rust#project-status>
+- Flare protocol docs: <https://flareapp.io/docs/protocol/errors/payload>, <https://flareapp.io/docs/protocol/traces/payload>, <https://flareapp.io/docs/protocol/logs/payload>
+- Flare backend validators: `app/Domain/Error/Actions/ValidateRawReportAction.php`, `app/Domain/Monitoring/Actions/ValidateTraceIngressPayloadAction.php`, `app/Domain/Logging/Actions/ValidateLogIngressPayloadAction.php`
+- `tracing-opentelemetry` special fields: <https://docs.rs/tracing-opentelemetry/0.34.0/tracing_opentelemetry/>
+- Clippy lints: <https://rust-lang.github.io/rust-clippy/stable/index.html>
+- Cargo `[lints]`: <https://doc.rust-lang.org/cargo/reference/manifest.html#the-lints-section>
