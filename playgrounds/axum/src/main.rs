@@ -4,9 +4,12 @@
 
 use std::env;
 use std::error::Error;
+use std::fmt;
 
 use axum::Router;
 use axum::routing::get;
+use flareapp::{Level, User};
+use serde_json::json;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -24,7 +27,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         tracing::warn!("FLARE_KEY is not set, Flare is disabled");
     }
 
-    let app = Router::new().route("/", get(|| async { "ok" }));
+    flareapp::configure_scope(|scope| {
+        scope.set_user(
+            User::new("42")
+                .email("ada@example.com")
+                .name("Ada Lovelace"),
+        );
+    });
+
+    let app = Router::new()
+        .route("/", get(|| async { "ok" }))
+        .route("/error", get(error))
+        .route("/panic", get(panic))
+        .route("/message", get(message));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     tracing::info!("listening on http://127.0.0.1:3000");
@@ -37,4 +52,57 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // `flare` is dropped here, which sends queued data before the process exits.
     Ok(())
+}
+
+/// An error type of this app, to show how Flare names exception classes.
+#[derive(Debug)]
+struct PaymentFailed {
+    order_id: u32,
+}
+
+impl fmt::Display for PaymentFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "payment for order {} failed", self.order_id)
+    }
+}
+
+impl Error for PaymentFailed {}
+
+/// Reports a handled error with extra context.
+async fn error() -> String {
+    flareapp::glow("checkout started", Level::Info, json!({ "order_id": 7 }));
+
+    let error = PaymentFailed { order_id: 7 };
+    let id = flareapp::report_error_with(&error, |report| {
+        report.set_context("payment", json!({ "provider": "mollie" }));
+    });
+
+    format!("reported {error}, id: {}", display_id(id))
+}
+
+/// Panics inside a handler. Tokio catches the panic, so the server keeps running.
+#[expect(clippy::panic, reason = "this route exists to test panic reporting")]
+async fn panic() -> &'static str {
+    let orders: Vec<u32> = Vec::new();
+    let first = orders
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("no orders to ship"));
+    tracing::info!("shipping order {first}");
+    "unreachable"
+}
+
+/// Reports a message with a glow before it.
+async fn message() -> String {
+    flareapp::glow("stock checked", Level::Debug, json!({ "sku": "TSHIRT-M" }));
+    let id = flareapp::report_message("Stock for TSHIRT-M is low", Level::Warning);
+
+    format!("reported a message, id: {}", display_id(id))
+}
+
+fn display_id(id: Option<flareapp::ReportId>) -> String {
+    id.map_or_else(
+        || "none (Flare is disabled)".to_owned(),
+        |id| id.to_string(),
+    )
 }
