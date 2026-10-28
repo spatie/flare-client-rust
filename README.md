@@ -38,8 +38,6 @@ debug = "line-tables-only"
 
 ## Logs: `tracing` and `log`
 
-> The integrations below arrive in the next phase.
-
 Rust has two logging libraries, and most applications end up with both:
 
 - **`log`** is the original, from 2015. It is only an interface, like PSR-3 in PHP: libraries call `log::info!(…)`, and the application picks an implementation like `env_logger`. A log line is a level, a message and a target.
@@ -51,6 +49,32 @@ Which Flare integration to use:
 
 - **Your app uses `tracing`** (anything built on tokio, axum, actix or sqlx): use `flareapp-tracing`. It also gets your dependencies' `log` lines through that bridge, and it is the only way to send traces.
 - **Your app only uses `log`**, for example a small CLI tool with `env_logger`: use `flareapp-log`.
+
+With `tracing` (feature `tracing`):
+
+```rust
+use tracing_subscriber::prelude::*;
+
+tracing_subscriber::registry()
+    .with(tracing_subscriber::fmt::layer())
+    .with(flareapp::tracing::layer().send_logs(tracing::Level::INFO))
+    .init();
+```
+
+With `log` (feature `log`), wrapping your existing logger:
+
+```rust
+flareapp::log::Logger::new()
+    .forward_to(env_logger)
+    .send_logs(log::Level::Info)
+    .install()?;
+```
+
+Both integrations work the same way:
+
+- **Breadcrumbs** (on by default): log lines at INFO or above are kept, and the next error report shows them on its timeline.
+- **Logs** (off by default): `send_logs(level)` sends log lines to Flare. Logs use your Flare log quota.
+- **Error reports** (off by default): `report_errors(true)` also reports every `error!` line as an error.
 
 ## Development
 

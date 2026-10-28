@@ -502,7 +502,7 @@ cargo doc --workspace --no-deps --all-features
 
 1. **Core** (`flareapp-otlp`, `flareapp-core`, `flareapp`): OTLP structs and encoder, config, client, worker, transport with retries, resource. Workspace setup and the playground skeleton. **Done.**
 2. **Errors and panics** (`flareapp-core`, `flareapp-backtrace`, `flareapp-panic`): `report_error`, `report_message`, scope, glows, panic hook, stack traces, Flare error encoder. Playground: `/error`, `/panic`, `/message`. **Done.**
-3. **Logs via `tracing`** (`flareapp-tracing`, `flareapp-log`): log records and breadcrumbs. The `log` bridge. Playground: `/log`.
+3. **Logs via `tracing`** (`flareapp-tracing`, `flareapp-log`): log records and breadcrumbs. The `log` bridge. Playground: `/log`. **Done.** Decisions: log sending is off until `send_logs(level)` (like PHP and JS); `error!` lines become reports only with `report_errors(true)`; the target is sent as `tracing.target` or `log.target`. Until the tower layer (phase 5) gives each request its own scope, breadcrumbs of all requests share the app-wide scope.
 4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`.
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`.
 6. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding, raw-address frames once Flare has a debug-file upload (see "Parked").
