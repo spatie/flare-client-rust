@@ -7,13 +7,13 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::env;
 
 use flareapp_otlp::{AnyValue, Resource};
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
 
 use super::{Frame, Report};
+use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::scope::{Breadcrumb, Glow};
 
@@ -175,10 +175,21 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
         .collect();
 
     // Flare requires an entry point, and only accepts `web`, `cli` or `queue`.
-    attributes.insert("flare.entry_point.type".to_owned(), Value::from("cli"));
-    attributes.insert(
-        "flare.entry_point.value".to_owned(),
-        Value::from(env::args().collect::<Vec<_>>().join(" ")),
+    let entry_point = report
+        .scope
+        .entry_point()
+        .cloned()
+        .unwrap_or_else(EntryPoint::current_process);
+    for (key, value) in entry_point.attributes() {
+        attributes.insert(key.to_owned(), Value::from(value));
+    }
+
+    attributes.extend(
+        report
+            .scope
+            .attributes()
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
     );
 
     if let Some(user) = report.scope.user() {
@@ -332,6 +343,34 @@ mod tests {
         );
         assert_eq!(attributes["thread.name"], "main");
         assert!(attributes.get("flare.language.name").is_none());
+    }
+
+    #[test]
+    fn the_scope_sets_the_entry_point_and_attributes() {
+        let mut scope = Scope::default();
+        scope.set_entry_point(
+            EntryPoint::web("https://shop.test/users/7")
+                .handler_identifier("GET /users/{id}")
+                .handler_type("axum_route"),
+        );
+        scope.set_attribute("http.request.method", "GET");
+        let mut report = report();
+        report.attach(scope, None);
+
+        let attributes = &encode(&report)["attributes"];
+
+        assert_eq!(attributes["flare.entry_point.type"], "web");
+        assert_eq!(
+            attributes["flare.entry_point.value"],
+            "https://shop.test/users/7"
+        );
+        assert_eq!(
+            attributes["flare.entry_point.handler.identifier"],
+            "GET /users/{id}"
+        );
+        assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
+        assert!(attributes.get("flare.entry_point.handler.name").is_none());
+        assert_eq!(attributes["http.request.method"], "GET");
     }
 
     #[test]

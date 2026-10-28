@@ -15,6 +15,7 @@ fastrand.workspace = true
 flareapp-otlp.workspace = true
 gethostname.workspace = true
 httpdate.workspace = true
+pin-project-lite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

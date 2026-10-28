@@ -42,6 +42,7 @@ pub struct Config {
     pub(crate) app_crates: Vec<String>,
     pub(crate) application_path: Option<String>,
     pub(crate) traces_sample_rate: f64,
+    pub(crate) framework: Option<(String, Option<String>)>,
 }
 
 impl Config {
@@ -67,6 +68,7 @@ impl Config {
             app_crates: Vec::new(),
             application_path: None,
             traces_sample_rate: 0.0,
+            framework: None,
         }
     }
 
@@ -192,6 +194,14 @@ impl Config {
         self
     }
 
+    /// Sets the framework the application is built on, sent as
+    /// `flare.framework.name` and `flare.framework.version`. Framework
+    /// integrations set this; use a lowercase name.
+    pub fn framework<N: Into<String>>(mut self, name: N, version: Option<String>) -> Self {
+        self.framework = Some((name.into(), version));
+        self
+    }
+
     /// Turns tracing on and sets the share of traces to send: from 0.0 (none, the
     /// default) to 1.0 (all). Flare's PHP client uses 0.1.
     ///
@@ -258,6 +268,7 @@ impl fmt::Debug for Config {
             .field("app_crates", &self.app_crates)
             .field("application_path", &self.application_path)
             .field("traces_sample_rate", &self.traces_sample_rate)
+            .field("framework", &self.framework)
             .finish_non_exhaustive()
     }
 }

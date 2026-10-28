@@ -56,6 +56,13 @@ pub(crate) fn detect(config: &Config) -> Resource {
         attributes.push(KeyValue::new("service.stage", environment.clone()));
     }
 
+    if let Some((name, version)) = &config.framework {
+        attributes.push(KeyValue::new("flare.framework.name", name.clone()));
+        if let Some(version) = version {
+            attributes.push(KeyValue::new("flare.framework.version", version.clone()));
+        }
+    }
+
     if let Some(name) = executable_name {
         attributes.push(KeyValue::new("process.executable.name", name));
     }

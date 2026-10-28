@@ -10,12 +10,17 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
 use std::mem;
+use std::pin::Pin;
 use std::sync::{PoisonError, RwLock};
+use std::task::{Context as TaskContext, Poll};
 
 use flareapp_otlp::now_unix_nanos;
+use pin_project_lite::pin_project;
 use serde_json::Value;
 
+use crate::entry_point::EntryPoint;
 use crate::level::Level;
 
 /// The most glows a scope keeps. Older glows are dropped first.
@@ -120,6 +125,8 @@ pub struct Scope {
     context: BTreeMap<String, Value>,
     glows: VecDeque<Glow>,
     breadcrumbs: VecDeque<Breadcrumb>,
+    attributes: BTreeMap<String, Value>,
+    entry_point: Option<EntryPoint>,
 }
 
 impl Scope {
@@ -129,6 +136,8 @@ impl Scope {
             context: BTreeMap::new(),
             glows: VecDeque::new(),
             breadcrumbs: VecDeque::new(),
+            attributes: BTreeMap::new(),
+            entry_point: None,
         }
     }
 
@@ -156,6 +165,26 @@ impl Scope {
     /// Removes a piece of context.
     pub fn remove_context(&mut self, key: &str) {
         self.context.remove(key);
+    }
+
+    /// Sets an attribute that reports include as it is, like `http.request.method`.
+    /// Integrations use this for request data.
+    pub fn set_attribute<K: Into<String>, V: Into<Value>>(&mut self, key: K, value: V) {
+        self.attributes.insert(key.into(), value.into());
+    }
+
+    /// Sets what started the current work: a web request, a command or a job.
+    /// Without one, reports use the command line of the process.
+    pub fn set_entry_point(&mut self, entry_point: EntryPoint) {
+        self.entry_point = Some(entry_point);
+    }
+
+    pub(crate) fn attributes(&self) -> &BTreeMap<String, Value> {
+        &self.attributes
+    }
+
+    pub(crate) fn entry_point(&self) -> Option<&EntryPoint> {
+        self.entry_point.as_ref()
     }
 
     pub(crate) fn user(&self) -> Option<&User> {
@@ -204,6 +233,15 @@ impl Scope {
         }
         for breadcrumb in &layer.breadcrumbs {
             self.add_breadcrumb(breadcrumb.clone());
+        }
+        self.attributes.extend(
+            layer
+                .attributes
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        if let Some(entry_point) = &layer.entry_point {
+            self.entry_point = Some(entry_point.clone());
         }
     }
 }
@@ -323,6 +361,65 @@ pub fn add_log_breadcrumb<M: Into<String>>(
             .add_breadcrumb(breadcrumb);
     }
 }
+
+pin_project! {
+    /// A future that runs with its own scope. Create it with
+    /// [`ScopeFutureExt::with_flare_scope`].
+    #[derive(Debug)]
+    #[must_use = "futures do nothing unless you `.await` or poll them"]
+    pub struct WithScope<F> {
+        #[pin]
+        future: F,
+        scope: Option<Scope>,
+    }
+}
+
+impl<F: Future> Future for WithScope<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<F::Output> {
+        let this = self.project();
+
+        // An async task can run on another thread after every `.await`, so the
+        // scope is put on the current thread for each poll, and taken back after.
+        with_layers(|layers| layers.push(this.scope.take().unwrap_or_default()));
+        let _restore = RestoreScopeOnDrop { scope: this.scope };
+        this.future.poll(context)
+    }
+}
+
+/// Takes the future's scope back from the thread, also when the poll panics.
+struct RestoreScopeOnDrop<'a> {
+    scope: &'a mut Option<Scope>,
+}
+
+impl Drop for RestoreScopeOnDrop<'_> {
+    fn drop(&mut self) {
+        *self.scope = with_layers(Vec::pop).flatten();
+    }
+}
+
+/// Gives a future its own scope, so the user, context and breadcrumbs of one
+/// request stay with that request, across every `.await`.
+///
+/// ```
+/// use flareapp_core::{Scope, ScopeFutureExt, User};
+///
+/// let mut scope = Scope::default();
+/// scope.set_user(User::new("42"));
+/// let request = async { /* handle the request */ }.with_flare_scope(scope);
+/// ```
+pub trait ScopeFutureExt: Future + Sized {
+    /// Runs this future with `scope` on top of the app-wide scope.
+    fn with_flare_scope(self, scope: Scope) -> WithScope<Self> {
+        WithScope {
+            future: self,
+            scope: Some(scope),
+        }
+    }
+}
+
+impl<F: Future> ScopeFutureExt for F {}
 
 /// Returns the scope a report on this thread gets: the app-wide scope with the
 /// scopes of this thread on top.
@@ -454,6 +551,54 @@ mod tests {
 
         assert!(result.is_err());
         assert!(current_scope().context().get("doomed").is_none());
+    }
+
+    /// A future that is pending once, so it is polled twice.
+    struct YieldOnce(bool);
+
+    impl Future for YieldOnce {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut context = TaskContext::from_waker(std::task::Waker::noop());
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+        }
+    }
+
+    #[test]
+    fn a_future_keeps_its_scope_across_awaits() {
+        let mut scope = Scope::default();
+        scope.set_user(User::new("42"));
+
+        let (before, after) = block_on(
+            async {
+                configure_scope(|scope| scope.set_context("step", "checkout"));
+                let before = current_scope();
+                YieldOnce(false).await;
+                (before, current_scope())
+            }
+            .with_flare_scope(scope),
+        );
+
+        assert_eq!(before.user().map(User::id), Some("42"));
+        assert_eq!(after.user().map(User::id), Some("42"));
+        assert_eq!(after.context().get("step"), Some(&json!("checkout")));
+        assert!(current_scope().context().get("step").is_none());
     }
 
     #[test]
