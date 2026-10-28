@@ -10,6 +10,24 @@
 //! // before the process exits.
 //! ```
 //!
+//! # Reporting errors
+//!
+//! ```no_run
+//! use flareapp::{Level, User};
+//! use serde_json::json;
+//!
+//! flareapp::configure_scope(|scope| scope.set_user(User::new("42").email("a@b.c")));
+//! flareapp::glow("cart updated", Level::Info, json!({ "items": 3 }));
+//!
+//! if let Err(error) = std::fs::read_to_string("orders.csv") {
+//!     flareapp::report_error(&error);
+//! }
+//!
+//! flareapp::report_message("Stock low", Level::Warning);
+//! ```
+//!
+//! Panics are reported too, when the `panic` feature is on.
+//!
 //! Keep the guard in a named variable like `_flare`. `let _ = flareapp::init(…)`
 //! drops the guard right away and stops Flare.
 //!
@@ -24,12 +42,19 @@
 //!
 //! - `ureq` (default): sends data with the `ureq` HTTP client. Without it, pass your
 //!   own [`Transport`] to [`Config::transport`].
+//! - `backtrace` (default): adds stack traces to reports. Without it, a report only
+//!   has the line where it was made.
+//! - `panic` (default): reports panics.
 
 #[cfg(feature = "ureq")]
 mod ureq;
 
+use std::error::Error;
+use std::panic::Location;
+
 pub use flareapp_core::{
-    Config, Guard, Request, Response, Signal, Transport, TransportError, flush,
+    Config, Guard, Level, Report, ReportId, Request, Response, Scope, Signal, Transport,
+    TransportError, User, configure_scope, flush, glow, with_scope,
 };
 
 /// Starts Flare and returns a guard that keeps it running.
@@ -50,13 +75,69 @@ pub fn init(config: Config) -> Guard {
     #[cfg(feature = "ureq")]
     let config = config.default_transport(ureq::UreqTransport::new);
 
-    flareapp_core::init(config)
+    let guard = flareapp_core::init(config);
+
+    #[cfg(feature = "panic")]
+    flareapp_panic::install();
+
+    guard
+}
+
+/// Reports an error that your code handled.
+///
+/// The exception class is the Rust type of the error, and the message is its
+/// `Display` output. Returns the tracking id of the report, or `None` when Flare is
+/// disabled or `before_send` dropped the report.
+#[track_caller]
+pub fn report_error<E: Error + ?Sized>(error: &E) -> Option<ReportId> {
+    report_error_with(error, |_| {})
+}
+
+/// Reports an error, and lets you change the report before it is sent.
+///
+/// ```no_run
+/// # let error = std::io::Error::other("timeout");
+/// flareapp::report_error_with(&error, |report| {
+///     report.set_context("payment", serde_json::json!({ "provider": "mollie" }));
+/// });
+/// ```
+#[track_caller]
+pub fn report_error_with<E, F>(error: &E, configure: F) -> Option<ReportId>
+where
+    E: Error + ?Sized,
+    F: FnOnce(&mut Report),
+{
+    let client = flareapp_core::current()?;
+    let mut report = Report::from_error(error, Location::caller());
+
+    #[cfg(feature = "backtrace")]
+    report.set_frames(Box::new(flareapp_backtrace::capture(&client)));
+
+    configure(&mut report);
+    client.send_report(report)
+}
+
+/// Reports a message, like a log line that needs attention.
+///
+/// Returns the tracking id of the report, or `None` when Flare is disabled or
+/// `before_send` dropped the report.
+#[track_caller]
+pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<ReportId> {
+    let client = flareapp_core::current()?;
+    let mut report = Report::from_message(message, level, Location::caller());
+
+    #[cfg(feature = "backtrace")]
+    report.set_frames(Box::new(flareapp_backtrace::capture(&client)));
+
+    client.send_report(report)
 }
 
 /// Creates a [`Config`] that already has the name and version of your crate.
 ///
 /// The name and version come from the `Cargo.toml` of the crate that calls this
-/// macro, not from the Flare library.
+/// macro, not from the Flare library. It also marks your crate's frames as
+/// application code, and sets the application path to the folder of your
+/// `Cargo.toml`.
 ///
 /// ```
 /// let config = flareapp::config!().environment("production");
@@ -67,6 +148,8 @@ macro_rules! config {
         $crate::Config::new()
             .service_name(::core::env!("CARGO_PKG_NAME"))
             .service_version(::core::env!("CARGO_PKG_VERSION"))
+            .app_crate(::core::env!("CARGO_CRATE_NAME"))
+            .application_path(::core::env!("CARGO_MANIFEST_DIR"))
     };
 }
 

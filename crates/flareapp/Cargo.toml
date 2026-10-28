@@ -12,11 +12,16 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["ureq"]
+default = ["ureq", "backtrace", "panic"]
 ureq = ["dep:ureq"]
+backtrace = ["dep:flareapp-backtrace"]
+panic = ["backtrace", "dep:flareapp-panic"]
 
 [dependencies]
+flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
+flareapp-panic = { workspace = true, optional = true }
+serde_json.workspace = true
 ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
