@@ -1,4 +1,5 @@
-//! The scope: the user, context and glows that every report includes.
+//! The scope: the user, context, glows and log breadcrumbs that every report
+//! includes.
 //!
 //! There is one app-wide scope, changed with [`configure_scope`]. [`with_scope`]
 //! adds a scope for one piece of work on the current thread. A report merges the
@@ -19,6 +20,9 @@ use crate::level::Level;
 
 /// The most glows a scope keeps. Older glows are dropped first.
 const MAX_GLOWS: usize = 30;
+
+/// The most log breadcrumbs a scope keeps, the same as the PHP client.
+const MAX_BREADCRUMBS: usize = 100;
 
 static GLOBAL: RwLock<Scope> = RwLock::new(Scope::empty());
 
@@ -96,6 +100,17 @@ pub(crate) struct Glow {
     pub(crate) time_unix_nano: u64,
 }
 
+/// A log line that the logging integrations recorded, shown on the timeline of a
+/// report.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Breadcrumb {
+    pub(crate) message: String,
+    pub(crate) level: Level,
+    pub(crate) context: BTreeMap<String, Value>,
+    /// When the log line was written, in nanoseconds since the Unix epoch.
+    pub(crate) time_unix_nano: u64,
+}
+
 /// The user, context and glows that reports include.
 ///
 /// Change it with [`configure_scope`] or [`with_scope`].
@@ -104,6 +119,7 @@ pub struct Scope {
     user: Option<User>,
     context: BTreeMap<String, Value>,
     glows: VecDeque<Glow>,
+    breadcrumbs: VecDeque<Breadcrumb>,
 }
 
 impl Scope {
@@ -112,6 +128,7 @@ impl Scope {
             user: None,
             context: BTreeMap::new(),
             glows: VecDeque::new(),
+            breadcrumbs: VecDeque::new(),
         }
     }
 
@@ -153,6 +170,17 @@ impl Scope {
         self.glows.iter()
     }
 
+    pub(crate) fn breadcrumbs(&self) -> impl Iterator<Item = &Breadcrumb> {
+        self.breadcrumbs.iter()
+    }
+
+    fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
+        if self.breadcrumbs.len() >= MAX_BREADCRUMBS {
+            self.breadcrumbs.pop_front();
+        }
+        self.breadcrumbs.push_back(breadcrumb);
+    }
+
     fn add_glow(&mut self, glow: Glow) {
         if self.glows.len() >= MAX_GLOWS {
             self.glows.pop_front();
@@ -173,6 +201,9 @@ impl Scope {
         );
         for glow in &layer.glows {
             self.add_glow(glow.clone());
+        }
+        for breadcrumb in &layer.breadcrumbs {
+            self.add_breadcrumb(breadcrumb.clone());
         }
     }
 }
@@ -263,6 +294,36 @@ pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) 
     }
 }
 
+/// Records a log line as a breadcrumb in the current scope. The logging
+/// integrations call this; error reports then show the line on their timeline.
+pub fn add_log_breadcrumb<M: Into<String>>(
+    message: M,
+    level: Level,
+    context: BTreeMap<String, Value>,
+) {
+    let mut breadcrumb = Some(Breadcrumb {
+        message: message.into(),
+        level,
+        context,
+        time_unix_nano: now_unix_nanos(),
+    });
+
+    with_layers(|layers| {
+        if let Some(layer) = layers.last_mut()
+            && let Some(breadcrumb) = breadcrumb.take()
+        {
+            layer.add_breadcrumb(breadcrumb);
+        }
+    });
+
+    if let Some(breadcrumb) = breadcrumb {
+        GLOBAL
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add_breadcrumb(breadcrumb);
+    }
+}
+
 /// Returns the scope a report on this thread gets: the app-wide scope with the
 /// scopes of this thread on top.
 pub(crate) fn current_scope() -> Scope {
@@ -327,6 +388,29 @@ mod tests {
         assert_eq!(scope.glows.len(), 30);
         assert_eq!(
             scope.glows.front().map(|glow| glow.name.as_str()),
+            Some("5")
+        );
+    }
+
+    #[test]
+    fn keeps_the_last_hundred_breadcrumbs() {
+        let mut scope = Scope::default();
+
+        for index in 0..105 {
+            scope.add_breadcrumb(Breadcrumb {
+                message: index.to_string(),
+                level: Level::Info,
+                context: BTreeMap::new(),
+                time_unix_nano: 0,
+            });
+        }
+
+        assert_eq!(scope.breadcrumbs.len(), 100);
+        assert_eq!(
+            scope
+                .breadcrumbs
+                .front()
+                .map(|breadcrumb| breadcrumb.message.as_str()),
             Some("5")
         );
     }

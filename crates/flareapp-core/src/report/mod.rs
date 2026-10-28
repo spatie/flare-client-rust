@@ -10,7 +10,7 @@ use std::panic::Location;
 use flareapp_otlp::now_unix_nanos;
 use serde_json::Value;
 
-pub(crate) use self::encode::encode_report;
+pub(crate) use self::encode::{encode_report, to_json};
 use crate::level::Level;
 use crate::scope::Scope;
 
@@ -206,6 +206,15 @@ impl Report {
     /// Adds an attribute to this report only, like `thread.name`.
     pub fn set_attribute<K: Into<String>, V: Into<Value>>(&mut self, key: K, value: V) {
         self.attributes.insert(key.into(), value.into());
+    }
+
+    /// Sets the place where the report was made, when it isn't the caller of
+    /// [`Report::new`]. Without a stack trace, this place is the only frame.
+    pub fn set_location(&mut self, location: Frame) {
+        if let Frames::Resolved(frames) = &mut self.frames {
+            *frames = vec![location.clone()];
+        }
+        self.location = location;
     }
 
     /// Sets the stack trace. The worker thread resolves it before sending.

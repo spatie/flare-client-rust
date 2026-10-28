@@ -12,6 +12,7 @@ mod client;
 mod config;
 mod debug;
 mod level;
+mod log_line;
 mod report;
 mod resource;
 mod scope;
@@ -25,8 +26,9 @@ mod test_support;
 pub use client::{Client, Guard, current, flush, init, is_worker_thread};
 pub use config::Config;
 pub use level::Level;
+pub use log_line::{LogLine, u64_field};
 pub use report::{Frame, Report, ReportId, ResolveFrames};
-pub use scope::{Scope, User, configure_scope, glow, with_scope};
+pub use scope::{Scope, User, add_log_breadcrumb, configure_scope, glow, with_scope};
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 
 /// The name this SDK reports as `telemetry.sdk.name` and in the OTLP scope.

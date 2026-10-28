@@ -15,7 +15,7 @@ use serde_json::{Map, Number, Value};
 
 use super::{Frame, Report};
 use crate::level::Level;
-use crate::scope::Glow;
+use crate::scope::{Breadcrumb, Glow};
 
 /// Flare rejects error bodies above 550,000 bytes, so we stay a bit below that.
 const MAX_REPORT_BYTES: usize = 512 * 1024;
@@ -78,7 +78,7 @@ pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json:
         message: Cow::Borrowed(&report.message),
         seen_at_unix_nano: report.seen_at_unix_nano,
         stacktrace: report.frames().iter().map(wire_frame).collect(),
-        events: report.scope.glows().map(glow_event).collect(),
+        events: events(report),
         attributes: attributes(report, resource),
         handled: report.handled,
         tracking_uuid: report.id.to_string(),
@@ -115,6 +115,39 @@ fn wire_frame(frame: &Frame) -> WireFrame<'_> {
         code_snippet: frame.code_snippet.as_ref(),
         arguments: (),
         is_application_frame: frame.is_application_frame,
+    }
+}
+
+/// Builds the timeline: glows and log breadcrumbs, oldest first.
+fn events(report: &Report) -> Vec<WireEvent> {
+    let mut events: Vec<WireEvent> = report
+        .scope
+        .glows()
+        .map(glow_event)
+        .chain(report.scope.breadcrumbs().map(breadcrumb_event))
+        .collect();
+    events.sort_by_key(|event| event.start_time_unix_nano);
+    events
+}
+
+/// Turns a log breadcrumb into a timeline event of type `php_log`.
+fn breadcrumb_event(breadcrumb: &Breadcrumb) -> WireEvent {
+    let mut attributes = Map::new();
+    attributes.insert(
+        "log.message".to_owned(),
+        Value::from(breadcrumb.message.clone()),
+    );
+    attributes.insert(
+        "log.level".to_owned(),
+        Value::from(breadcrumb.level.as_str()),
+    );
+    attributes.insert("log.context".to_owned(), to_object(&breadcrumb.context));
+
+    WireEvent {
+        kind: "php_log",
+        start_time_unix_nano: breadcrumb.time_unix_nano,
+        end_time_unix_nano: None,
+        attributes,
     }
 }
 
@@ -183,7 +216,7 @@ fn to_object(map: &BTreeMap<String, Value>) -> Value {
 }
 
 /// Converts an OTLP attribute value to a plain JSON value.
-fn to_json(value: &AnyValue) -> Value {
+pub(crate) fn to_json(value: &AnyValue) -> Value {
     match value {
         AnyValue::String(text) => Value::from(text.clone()),
         AnyValue::Bool(flag) => Value::from(*flag),
@@ -334,6 +367,36 @@ mod tests {
         assert_eq!(event["attributes"]["glow.name"], "cart updated");
         assert_eq!(event["attributes"]["glow.level"], "info");
         assert_eq!(event["attributes"]["glow.context"], json!({ "items": 3 }));
+    }
+
+    #[test]
+    fn breadcrumbs_become_php_log_events_after_older_glows() {
+        let mut scope = Scope::default();
+        crate::scope::with_scope(
+            |_| {},
+            || {
+                crate::scope::glow("checkout started", Level::Info, Value::Null);
+                crate::scope::add_log_breadcrumb(
+                    "payment declined",
+                    Level::Warning,
+                    BTreeMap::from([("order_id".to_owned(), json!(7))]),
+                );
+                scope = crate::scope::current_scope();
+            },
+        );
+        let mut report = report();
+        report.attach(scope, None);
+
+        let events = &encode(&report)["events"];
+
+        assert_eq!(events[0]["type"], "php_glow");
+        assert_eq!(events[1]["type"], "php_log");
+        assert_eq!(events[1]["attributes"]["log.message"], "payment declined");
+        assert_eq!(events[1]["attributes"]["log.level"], "warning");
+        assert_eq!(
+            events[1]["attributes"]["log.context"],
+            json!({ "order_id": 7 })
+        );
     }
 
     #[test]
