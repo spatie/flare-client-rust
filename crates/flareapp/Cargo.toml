@@ -18,12 +18,19 @@ backtrace = ["dep:flareapp-backtrace"]
 panic = ["backtrace", "dep:flareapp-panic"]
 tracing = ["dep:flareapp-tracing"]
 log = ["dep:flareapp-log"]
+tower = ["dep:flareapp-tower"]
+axum = ["tower", "flareapp-tower/axum"]
+reqwest = ["tracing", "dep:flareapp-reqwest"]
+anyhow = ["dep:flareapp-anyhow"]
 
 [dependencies]
+flareapp-anyhow = { workspace = true, optional = true }
 flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
 flareapp-log = { workspace = true, optional = true }
 flareapp-panic = { workspace = true, optional = true }
+flareapp-reqwest = { workspace = true, optional = true }
+flareapp-tower = { workspace = true, optional = true }
 flareapp-tracing = { workspace = true, optional = true }
 serde_json.workspace = true
 ureq = { workspace = true, optional = true }

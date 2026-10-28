@@ -49,6 +49,13 @@
 //!   breadcrumbs. See the `flareapp::tracing` module.
 //! - `log`: sends `log` records as logs and breadcrumbs, see the `flareapp::log` module. Only needed
 //!   when your app doesn't use `tracing`.
+//! - `tower`: middleware that gives each request its own scope and root span. See
+//!   the `flareapp::tower` module.
+//! - `axum`: `tower`, plus the route name (`GET /users/{id}`) for axum apps. Axum
+//!   itself is detected without this feature.
+//! - `reqwest`: continues traces in outgoing reqwest calls. See the
+//!   `flareapp::reqwest` module.
+//! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module.
 
 #[cfg(feature = "ureq")]
 mod ureq;
@@ -65,12 +72,30 @@ pub mod log {
     pub use flareapp_log::Logger;
 }
 
+/// Tower middleware for Flare. See the `flareapp-tower` crate.
+#[cfg(feature = "tower")]
+pub mod tower {
+    pub use flareapp_tower::{RequestLayer, RequestService, ResponseFuture, layer};
+}
+
+/// Continues traces in outgoing reqwest calls. See the `flareapp-reqwest` crate.
+#[cfg(feature = "reqwest")]
+pub mod reqwest {
+    pub use flareapp_reqwest::TracePropagation;
+}
+
+/// Reports `anyhow` errors. See the `flareapp-anyhow` crate.
+#[cfg(feature = "anyhow")]
+pub mod anyhow {
+    pub use flareapp_anyhow::{report, report_with};
+}
+
 use std::error::Error;
 use std::panic::Location;
 
 pub use flareapp_core::{
-    Config, Guard, Level, Report, ReportId, Request, Response, Scope, Signal, Transport,
-    TransportError, User, configure_scope, flush, glow, with_scope,
+    Config, EntryPoint, Guard, Level, Report, ReportId, Request, Response, Scope, ScopeFutureExt,
+    Signal, Transport, TransportError, User, WithScope, configure_scope, flush, glow, with_scope,
 };
 
 /// Starts Flare and returns a guard that keeps it running.
