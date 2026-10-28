@@ -1,7 +1,8 @@
 //! Captures stack traces for Flare reports.
 //!
 //! [`capture`] only records the raw addresses of the stack, which takes
-//! microseconds. The worker thread later turns them into function names, files and
+//! microseconds. [`from_std_backtrace`] reads a stack trace that Rust's standard
+//! library captured, like the one in an `anyhow::Error`. The worker thread later turns them into function names, files and
 //! lines, decides which frames are your code, and reads code snippets.
 //!
 //! Release builds need debug line info for files and lines:
@@ -32,9 +33,12 @@ const MAX_SOURCE_FILE_BYTES: u64 = 1024 * 1024;
 /// of the panic machinery. These frames are removed from the top of the stack.
 const INTERNAL_PREFIXES: &[&str] = &[
     "backtrace::",
+    "std::backtrace",
+    "anyhow::",
     "flareapp_backtrace::capture",
     "flareapp::report_",
     "flareapp_panic::",
+    "flareapp_anyhow::",
     "std::panicking::",
     "core::panicking::",
     "std::panic::",
@@ -50,6 +54,21 @@ const DEPENDENCY_PATHS: &[&str] = &["/rustc/", "/.cargo/registry/", "/.cargo/git
 #[derive(Debug)]
 pub struct Backtrace {
     inner: backtrace::Backtrace,
+    frames: FrameBuilder,
+}
+
+/// A stack trace in the text format of Rust's standard library, read on the worker
+/// thread.
+#[derive(Debug)]
+pub struct TextBacktrace {
+    text: String,
+    frames: FrameBuilder,
+}
+
+/// Turns function names and source locations into Flare frames, using the client's
+/// settings to decide which frames are application code.
+#[derive(Debug)]
+struct FrameBuilder {
     app_crates: Vec<String>,
     application_path: Option<PathBuf>,
 }
@@ -60,8 +79,17 @@ pub struct Backtrace {
 pub fn capture(client: &Client) -> Backtrace {
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
-        app_crates: client.app_crates().to_vec(),
-        application_path: client.application_path().map(PathBuf::from),
+        frames: FrameBuilder::new(client),
+    }
+}
+
+/// Reads a stack trace that Rust's standard library printed, like
+/// `std::backtrace::Backtrace::to_string()`. Lines that don't fit the format are
+/// skipped.
+pub fn from_std_backtrace(text: String, client: &Client) -> TextBacktrace {
+    TextBacktrace {
+        text,
+        frames: FrameBuilder::new(client),
     }
 }
 
@@ -84,13 +112,96 @@ impl ResolveFrames for Backtrace {
             .skip_while(|(name, _)| is_internal(name))
             .map(|(name, symbol)| {
                 let file = symbol.filename().map(Path::to_path_buf);
-                self.frame(&name, file.as_deref(), symbol.lineno(), symbol.colno())
+                self.frames
+                    .frame(&name, file.as_deref(), symbol.lineno(), symbol.colno())
             })
             .collect()
     }
 }
 
-impl Backtrace {
+impl ResolveFrames for TextBacktrace {
+    fn resolve(self: Box<Self>) -> Vec<Frame> {
+        parse_std_backtrace(&self.text)
+            .into_iter()
+            .skip_while(|symbol| is_internal(&symbol.name))
+            .map(|symbol| {
+                self.frames.frame(
+                    &symbol.name,
+                    symbol.file.as_deref().map(Path::new),
+                    symbol.line,
+                    symbol.column,
+                )
+            })
+            .collect()
+    }
+}
+
+/// One function in a printed stack trace.
+#[derive(Debug, PartialEq, Eq)]
+struct TextSymbol {
+    name: String,
+    file: Option<String>,
+    line: Option<u32>,
+    column: Option<u32>,
+}
+
+/// Reads the text format of `std::backtrace::Backtrace`:
+///
+/// ```text
+///    3: my_app::load_config
+///              at ./src/main.rs:12:9
+/// ```
+fn parse_std_backtrace(text: &str) -> Vec<TextSymbol> {
+    let mut symbols: Vec<TextSymbol> = Vec::new();
+
+    for line in text.lines().map(str::trim) {
+        if let Some(location) = line.strip_prefix("at ") {
+            if let Some(symbol) = symbols.last_mut() {
+                let (file, line, column) = parse_location(location);
+                symbol.file = Some(file.to_owned());
+                symbol.line = line;
+                symbol.column = column;
+            }
+        } else if let Some((number, name)) = line.split_once(": ")
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            symbols.push(TextSymbol {
+                name: name.to_owned(),
+                file: None,
+                line: None,
+                column: None,
+            });
+        }
+    }
+
+    symbols
+}
+
+/// Splits `file:line:column`. File paths can contain `:` too, so the numbers are
+/// taken from the end.
+fn parse_location(location: &str) -> (&str, Option<u32>, Option<u32>) {
+    let mut parts = location.rsplitn(3, ':');
+    let last = parts.next().and_then(|part| part.parse().ok());
+    let middle = parts.next();
+    let rest = parts.next();
+
+    match (rest, middle.and_then(|part| part.parse().ok())) {
+        (Some(file), Some(line)) => (file, Some(line), last),
+        _ => match location.rsplit_once(':') {
+            Some((file, _)) if last.is_some() => (file, last, None),
+            _ => (location, None, None),
+        },
+    }
+}
+
+impl FrameBuilder {
+    fn new(client: &Client) -> Self {
+        Self {
+            app_crates: client.app_crates().to_vec(),
+            application_path: client.application_path().map(PathBuf::from),
+        }
+    }
+
     fn frame(
         &self,
         name: &str,
@@ -138,6 +249,8 @@ fn is_internal(name: &str) -> bool {
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
         // The panic hook is called through `Box<dyn Fn>`.
         || (name.starts_with("<alloc::boxed::Box<") && name.contains("core::ops::function::Fn"))
+        // anyhow's trait methods, like `<Result<T, E> as anyhow::Context<T, E>>::context`.
+        || name.contains(" as anyhow::")
 }
 
 /// Splits a function name into the part before the last `::` and the function
@@ -293,6 +406,9 @@ mod tests {
         assert!(is_internal("std::panicking::begin_panic_handler"));
         assert!(is_internal("flareapp::report_error_with"));
         assert!(is_internal(
+            "flareapp_anyhow::report_with::<flareapp_anyhow::report::{closure#0}>"
+        ));
+        assert!(is_internal(
             "<alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call"
         ));
         assert!(!is_internal("my_app::main"));
@@ -359,6 +475,70 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_std_backtrace_format() {
+        let text = "   0: std::backtrace::Backtrace::create
+             at /rustc/abc/library/std/src/backtrace.rs:331:13
+   1: anyhow::error::<impl anyhow::Error>::msg
+             at /home/me/.cargo/registry/src/anyhow-1.0.104/src/error.rs:83:36
+   2: my_app::load_config
+             at ./src/main.rs:12:9
+   3: main
+";
+
+        let symbols = parse_std_backtrace(text);
+
+        assert_eq!(symbols.len(), 4);
+        assert_eq!(
+            symbols[2],
+            TextSymbol {
+                name: "my_app::load_config".to_owned(),
+                file: Some("./src/main.rs".to_owned()),
+                line: Some(12),
+                column: Some(9),
+            }
+        );
+        assert_eq!(symbols[3].file, None);
+    }
+
+    #[test]
+    fn reads_locations_without_a_column() {
+        assert_eq!(
+            parse_location("src/main.rs:12"),
+            ("src/main.rs", Some(12), None)
+        );
+        assert_eq!(
+            parse_location("C:/app/src/main.rs:12:9"),
+            ("C:/app/src/main.rs", Some(12), Some(9))
+        );
+        assert_eq!(parse_location("<unknown>"), ("<unknown>", None, None));
+    }
+
+    #[test]
+    fn text_backtraces_skip_the_capturing_frames() {
+        let text = "   0: std::backtrace::Backtrace::create
+             at /rustc/abc/library/std/src/backtrace.rs:331:13
+   1: <anyhow::Error>::msg
+             at /home/me/.cargo/registry/src/anyhow-1.0.104/src/error.rs:83:36
+   2: my_app::load_config
+             at /app/src/main.rs:12:9
+";
+        let backtrace = Box::new(TextBacktrace {
+            text: text.to_owned(),
+            frames: FrameBuilder {
+                app_crates: vec!["my_app".to_owned()],
+                application_path: None,
+            },
+        });
+
+        let frames = backtrace.resolve();
+
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].class.as_deref(), Some("my_app"));
+        assert_eq!(frames[0].method.as_deref(), Some("load_config"));
+        assert!(frames[0].is_application_frame);
+    }
+
+    #[test]
     fn missing_files_have_no_snippet() {
         assert_eq!(read_snippet(Path::new("/does/not/exist.rs"), 3), None);
     }
@@ -367,8 +547,10 @@ mod tests {
     fn resolves_a_real_stack_trace() {
         let backtrace = Box::new(Backtrace {
             inner: backtrace::Backtrace::new_unresolved(),
-            app_crates: vec!["flareapp_backtrace".to_owned()],
-            application_path: Some(env!("CARGO_MANIFEST_DIR").into()),
+            frames: FrameBuilder {
+                app_crates: vec!["flareapp_backtrace".to_owned()],
+                application_path: Some(env!("CARGO_MANIFEST_DIR").into()),
+            },
         });
 
         let frames = backtrace.resolve();
