@@ -10,6 +10,17 @@
 //! // before the process exits.
 //! ```
 //!
+//! Or let `#[flareapp::main]` do it, which also reports an error that `main`
+//! returns:
+//!
+//! ```no_run
+//! #[flareapp::main(environment = "production")]
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     // Your application runs here.
+//!     Ok(())
+//! }
+//! ```
+//!
 //! # Reporting errors
 //!
 //! ```no_run
@@ -45,6 +56,7 @@
 //! - `backtrace` (default): adds stack traces to reports. Without it, a report only
 //!   has the line where it was made.
 //! - `panic` (default): reports panics.
+//! - `macros` (default): the `#[flareapp::main]` attribute.
 //! - `tracing`: sends `tracing` spans as traces, and events as logs and
 //!   breadcrumbs. See the `flareapp::tracing` module.
 //! - `log`: sends `log` records as logs and breadcrumbs, see the `flareapp::log` module. Only needed
@@ -57,8 +69,18 @@
 //!   `flareapp::reqwest` module.
 //! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module.
 
+mod main_error;
 #[cfg(feature = "ureq")]
 mod ureq;
+
+/// Helpers for `#[flareapp::main]`. Not part of the public API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::main_error::{MainError, ReportMainError};
+}
+
+#[cfg(feature = "macros")]
+pub use flareapp_macros::main;
 
 /// Sends `tracing` events to Flare. See the `flareapp-tracing` crate.
 #[cfg(feature = "tracing")]

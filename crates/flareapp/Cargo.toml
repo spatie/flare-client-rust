@@ -12,22 +12,25 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["ureq", "backtrace", "panic"]
+default = ["ureq", "backtrace", "panic", "macros"]
 ureq = ["dep:ureq"]
 backtrace = ["dep:flareapp-backtrace"]
 panic = ["backtrace", "dep:flareapp-panic"]
+macros = ["dep:flareapp-macros"]
 tracing = ["dep:flareapp-tracing"]
 log = ["dep:flareapp-log"]
 tower = ["dep:flareapp-tower"]
 axum = ["tower", "flareapp-tower/axum"]
 reqwest = ["tracing", "dep:flareapp-reqwest"]
-anyhow = ["dep:flareapp-anyhow"]
+anyhow = ["dep:flareapp-anyhow", "dep:anyhow"]
 
 [dependencies]
+anyhow = { workspace = true, optional = true }
 flareapp-anyhow = { workspace = true, optional = true }
 flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
 flareapp-log = { workspace = true, optional = true }
+flareapp-macros = { workspace = true, optional = true }
 flareapp-panic = { workspace = true, optional = true }
 flareapp-reqwest = { workspace = true, optional = true }
 flareapp-tower = { workspace = true, optional = true }
