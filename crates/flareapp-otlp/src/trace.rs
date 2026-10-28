@@ -168,22 +168,34 @@ impl Span {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ExportTraceServiceRequest<'a> {
-    resource_spans: [ResourceSpans<'a>; 1],
+struct ExportTraceServiceRequest<'a, L> {
+    resource_spans: [ResourceSpans<'a, L>; 1],
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ResourceSpans<'a> {
+struct ResourceSpans<'a, L> {
     resource: &'a Resource,
-    scope_spans: [ScopeSpans<'a>; 1],
+    scope_spans: [ScopeSpans<'a, L>; 1],
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ScopeSpans<'a> {
+struct ScopeSpans<'a, L> {
     scope: &'a InstrumentationScope,
-    spans: &'a [Span],
+    spans: L,
+}
+
+/// Writes the spans of an iterator as one JSON list, without collecting them first.
+struct SpanList<I>(I);
+
+impl<'a, I> Serialize for SpanList<I>
+where
+    I: Iterator<Item = &'a Span> + Clone,
+{
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
 }
 
 /// Encodes spans as the JSON body for `/v1/traces`. All spans share one resource
@@ -193,15 +205,22 @@ struct ScopeSpans<'a> {
 ///
 /// Returns an error when the spans can't be turned into JSON. With these types
 /// that doesn't happen in practice.
-pub fn encode_traces(
+pub fn encode_traces<'a, I>(
     resource: &Resource,
     scope: &InstrumentationScope,
-    spans: &[Span],
-) -> serde_json::Result<Vec<u8>> {
+    spans: I,
+) -> serde_json::Result<Vec<u8>>
+where
+    I: IntoIterator<Item = &'a Span>,
+    I::IntoIter: Clone,
+{
     serde_json::to_vec(&ExportTraceServiceRequest {
         resource_spans: [ResourceSpans {
             resource,
-            scope_spans: [ScopeSpans { scope, spans }],
+            scope_spans: [ScopeSpans {
+                scope,
+                spans: SpanList(spans.into_iter()),
+            }],
         }],
     })
 }

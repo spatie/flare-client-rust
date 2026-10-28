@@ -22,6 +22,12 @@ impl TraceId {
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
+
+    /// Reads an id from 32 lowercase hex characters, like in a `traceparent` header.
+    /// Returns `None` for anything else, and for the all-zero id.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        parse_hex(hex).map(Self).filter(|id| id.0 != [0; 16])
+    }
 }
 
 impl SpanId {
@@ -36,6 +42,30 @@ impl SpanId {
     pub const fn from_bytes(bytes: [u8; 8]) -> Self {
         Self(bytes)
     }
+
+    /// Reads an id from 16 lowercase hex characters, like in a `traceparent` header.
+    /// Returns `None` for anything else, and for the all-zero id.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        parse_hex(hex).map(Self).filter(|id| id.0 != [0; 8])
+    }
+}
+
+/// Reads exactly `N` bytes from `2 * N` lowercase hex characters.
+fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    if hex.len() != N * 2
+        || !hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+
+    let mut bytes = [0; N];
+    for (byte, pair) in bytes.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(bytes)
 }
 
 /// Writes bytes as lowercase hex, two characters for each byte.

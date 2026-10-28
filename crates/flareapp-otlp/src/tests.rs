@@ -122,6 +122,19 @@ fn ids_are_lowercase_hex() {
 }
 
 #[test]
+fn reads_ids_from_hex() {
+    assert_eq!(
+        TraceId::from_hex("5b8efaf69a4d3c2b1e0f6a7b8c9daebf"),
+        Some(TRACE_ID)
+    );
+    assert_eq!(SpanId::from_hex("051a2b3c4d5e6f70"), Some(ROOT_SPAN_ID));
+    assert_eq!(SpanId::from_hex("051A2B3C4D5E6F70"), None);
+    assert_eq!(SpanId::from_hex("051a2b3c4d5e6f7"), None);
+    assert_eq!(SpanId::from_hex("0000000000000000"), None);
+    assert_eq!(TraceId::from_hex("5b8efaf69a4d3c2b1e0f6a7b8c9daebg"), None);
+}
+
+#[test]
 fn random_ids_are_never_zero() {
     for _ in 0..1000 {
         assert_ne!(TraceId::random().to_string(), "0".repeat(32));
