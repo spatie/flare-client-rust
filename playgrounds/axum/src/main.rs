@@ -2,7 +2,6 @@
 //!
 //! Each route triggers one SDK feature. Routes are added as the SDK grows.
 
-use std::env;
 use std::error::Error;
 use std::fmt;
 use std::time::Duration;
@@ -17,10 +16,21 @@ use tracing::Instrument;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+/// Loads `playgrounds/axum/.env` before Flare reads its `FLARE_*` variables.
+fn flare_config() -> flareapp::Config {
     // `.env` is optional: the variables may also come from the shell.
     let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
+    flareapp::config!()
+}
+
+#[flareapp::main(
+    config = flare_config,
+    environment = "local",
+    traces_sample_rate = 1.0,
+    debug = true
+)]
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_filter(LevelFilter::INFO))
         .with(
@@ -29,19 +39,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .report_errors(true),
         )
         .init();
-
-    let mut config = flareapp::config!()
-        .environment("local")
-        .traces_sample_rate(1.0)
-        .debug(true);
-    if let Ok(endpoint) = env::var("FLARE_ENDPOINT") {
-        config = config.endpoint(endpoint);
-    }
-
-    let flare = flareapp::init(config);
-    if !flare.is_enabled() {
-        tracing::warn!("FLARE_KEY is not set, Flare is disabled");
-    }
 
     let app = Router::new()
         .route("/", get(|| async { "ok" }))
@@ -64,7 +61,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })
         .await?;
 
-    // `flare` is dropped here, which sends queued data before the process exits.
+    // When `main` ends, `#[flareapp::main]` sends queued data before the process exits.
     Ok(())
 }
 
