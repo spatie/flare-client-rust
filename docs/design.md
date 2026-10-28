@@ -85,7 +85,6 @@ OTLP/JSON rules we must follow (strict mode):
   "seenAtUnixNano": 1761645600123000000,
   "stacktrace": [{ "file", "lineNumber", "columnNumber", "method", "class",
                    "codeSnippet", "arguments": null, "isApplicationFrame" }],
-  "previous": [{ "exceptionClass", "message", "stacktrace" }],
   "events": [{ "type", "startTimeUnixNano", "endTimeUnixNano", "attributes" }],
   "attributes": { "flat.key": "…" },
   "handled": true,
@@ -94,7 +93,8 @@ OTLP/JSON rules we must follow (strict mode):
 }
 ```
 
-- `previous` comes from the `source()` chain. The backend keeps only the first 3.
+- **No `previous`.** Rust error causes (`source()`) have no stack frames of their own, and the backend drops `previous` entries without frames. We don't send causes.
+- `applicationPath` is the app's `CARGO_MANIFEST_DIR`, set by `config!()`. Flare uses it to shorten file paths.
 - `events` holds the timeline: glows (`php_glow`) and recent logs (`php_log`). Events with unknown types are dropped when the page is shown.
 - `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
 - **Errors have no trace link.** The backend drops `traceId` and `spanId` on errors. To link an error to a trace, we add a `php_exception` event to the active span, the same as PHP. An unhandled one also marks the span as failed.
@@ -127,7 +127,6 @@ OTLP/JSON rules we must follow (strict mode):
 OpenTelemetry has **no standard for structured frames or error causes**: semantic-conventions issues #4197, #3458 and #941 are all still open. So the OTLP version needs Flare-specific attributes. The names below are proposals and must be agreed with the backend team:
 
 - `flare.exception.frames`: an array of `{file, line, column, function, module, in_app, snippet}`.
-- `flare.exception.causes`: the `source()` chain, as an array of `{type, message}`.
 - `flare.exception.handled`: `true` for `report_error`, `false` for panics.
 - `flare.exception.id`: a UUID v4, so a user can refer to one specific error.
 
@@ -198,7 +197,9 @@ fn main() {
 
 **`Result` errors**:
 - `report_error<E: Error + 'static>(&E)` uses `type_name::<E>()` for `exception.type`.
-- It walks `source()` for the causes.
+- The type name comes from the compiler and can change between Rust versions: `io::Error` is `std::io::error::Error` before Rust 1.99 and `core::io::error::Error` from 1.99. Flare groups errors by class, so a Rust upgrade can start new groups for some errors.
+- For `Box<dyn Error>`, the type isn't known at runtime. We then use the first word of the error's `Debug` output, which is the struct or enum variant name for derived `Debug`.
+- It returns `Option<ReportId>`: the tracking UUID, so an app can show "error id: …". `None` when Flare is disabled or `before_send` dropped the report.
 
 **`anyhow`** (feature `anyhow`): uses the backtrace that `anyhow` captured when the error was created, which is better than one captured at report time.
 
@@ -209,13 +210,14 @@ fn main() {
 - **Snippets**: read from disk when the source file exists, with a cache. They are skipped when the file is missing, which is normal in containers.
 - **Arguments**: not possible, because Rust has no runtime reflection.
 
-**Release builds**: Flare has no symbol upload, so frames are resolved in the client. Apps must ship with debug line info:
+**Release builds**: Flare has no debug-file upload for Rust, so frames are resolved in the client, and apps must ship with debug line info:
 
 ```toml
 [profile.release]
 debug = "line-tables-only"
-strip = "none"
 ```
+
+Without it, frames still have function names (release builds keep the symbol table), but no files or lines. Sentry needs debug info at build time too, but lets you strip it from the binary and upload it with `sentry-cli`; Sentry's servers then resolve the frames and show code from the uploaded sources. See "Parked" in section 16.
 
 ## 7. The `tracing` layer
 
@@ -307,7 +309,7 @@ All of this happens on the worker thread.
 
   A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. Records that don't fit in the bounded buffer are dropped and counted. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch.
 - **Partial success**: a 200 response with `rejectedSpans` / `rejectedLogRecords` is logged in debug mode only.
-- **Size**: an error report is trimmed to 512 KB, using the same steps as PHP: drop `previous`, then shorten strings, then shorten arrays. Flare rejects error bodies over 550,000 bytes.
+- **Size**: an error report is trimmed to 512 KB: drop code snippets, then frames from the bottom of the stack, then shorten the message. Flare rejects error bodies over 550,000 bytes.
 - **gzip** (feature `gzip`): `Content-Encoding: gzip`. Not supported by Flare's ingress today, so it waits for the backend.
 - **Auth**: `x-api-token` header. Traces and logs need the **private** API key.
 - **Flush**: `flush(timeout)` and the drop guard wait for pending sends. The default is 2 seconds.
@@ -353,7 +355,7 @@ flareapp ──► flareapp-core ──► flareapp-otlp
    └──► integrations (panic, tracing, …) ──┘
 ```
 
-- Applications depend only on `flareapp`. Integrations depend on `flareapp-core`, never on each other.
+- Applications depend only on `flareapp`. Integrations depend on `flareapp-core`. The one exception: `flareapp-panic` uses `flareapp-backtrace` to capture the stack, as in Sentry.
 - `flareapp-core` exposes `Client` and `current()` for integrations. That is public API, so we keep it small.
 - The Flare error report (phase 2) lives in `flareapp-core`, because it is Flare's own format, not OTLP.
 
@@ -497,11 +499,11 @@ cargo doc --workspace --no-deps --all-features
 ## 15. Phases
 
 1. **Core** (`flareapp-otlp`, `flareapp-core`, `flareapp`): OTLP structs and encoder, config, client, worker, transport with retries, resource. Workspace setup and the playground skeleton. **Done.**
-2. **Errors and panics** (`flareapp-core`, `flareapp-backtrace`, `flareapp-panic`): `report_error`, `report_message`, scope, glows, panic hook, stack traces, Flare error encoder. Playground: `/error`, `/panic`, `/message`.
+2. **Errors and panics** (`flareapp-core`, `flareapp-backtrace`, `flareapp-panic`): `report_error`, `report_message`, scope, glows, panic hook, stack traces, Flare error encoder. Playground: `/error`, `/panic`, `/message`. **Done.**
 3. **Logs via `tracing`** (`flareapp-tracing`, `flareapp-log`): log records and breadcrumbs. The `log` bridge. Playground: `/log`.
 4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`.
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`.
-6. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding.
+6. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding, raw-address frames once Flare has a debug-file upload (see "Parked").
 
 ## 16. Open questions for the Flare backend
 
@@ -522,6 +524,10 @@ cargo doc --workspace --no-deps --all-features
 
 8. The Cloudflare worker that validates traces and logs in production is not in the backend repo. Do its rules match the local Laravel validators?
 9. Crate names: `flareapp` and `flareapp-*`? (Confirmed for `flareapp`.)
+
+**Parked** (wanted eventually):
+
+10. **Debug-file upload for Rust**, like the sourcemap upload for JS. Apps could then ship stripped binaries, the client would send raw addresses, and the backend would resolve them and show code from uploaded sources. Needs DWARF, dSYM and PDB parsing on the backend.
 
 ## Sources
 
