@@ -45,9 +45,24 @@
 //! - `backtrace` (default): adds stack traces to reports. Without it, a report only
 //!   has the line where it was made.
 //! - `panic` (default): reports panics.
+//! - `tracing`: sends `tracing` events as logs and breadcrumbs, see [`tracing`].
+//! - `log`: sends `log` records as logs and breadcrumbs, see [`log`]. Only needed
+//!   when your app doesn't use `tracing`.
 
 #[cfg(feature = "ureq")]
 mod ureq;
+
+/// Sends `tracing` events to Flare. See the `flareapp-tracing` crate.
+#[cfg(feature = "tracing")]
+pub mod tracing {
+    pub use flareapp_tracing::{FlareLayer, layer};
+}
+
+/// Sends `log` records to Flare. See the `flareapp-log` crate.
+#[cfg(feature = "log")]
+pub mod log {
+    pub use flareapp_log::Logger;
+}
 
 use std::error::Error;
 use std::panic::Location;

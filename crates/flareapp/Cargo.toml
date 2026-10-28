@@ -16,11 +16,15 @@ default = ["ureq", "backtrace", "panic"]
 ureq = ["dep:ureq"]
 backtrace = ["dep:flareapp-backtrace"]
 panic = ["backtrace", "dep:flareapp-panic"]
+tracing = ["dep:flareapp-tracing"]
+log = ["dep:flareapp-log"]
 
 [dependencies]
 flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
+flareapp-log = { workspace = true, optional = true }
 flareapp-panic = { workspace = true, optional = true }
+flareapp-tracing = { workspace = true, optional = true }
 serde_json.workspace = true
 ureq = { workspace = true, optional = true }
 
