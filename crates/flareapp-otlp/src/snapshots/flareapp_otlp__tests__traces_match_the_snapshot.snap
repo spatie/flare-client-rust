@@ -36,7 +36,7 @@ expression: value
                 {
                   "key": "flare.span_type",
                   "value": {
-                    "stringValue": "php_request"
+                    "stringValue": "rust_request"
                   }
                 },
                 {
@@ -89,7 +89,7 @@ expression: value
                 {
                   "key": "flare.span_type",
                   "value": {
-                    "stringValue": "php_query"
+                    "stringValue": "rust_query"
                   }
                 },
                 {
