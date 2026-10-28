@@ -5,11 +5,13 @@
 use std::env;
 use std::error::Error;
 use std::fmt;
+use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
 use flareapp::{Level, User};
 use serde_json::json;
+use tracing::Instrument;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
 
@@ -26,7 +28,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .init();
 
-    let mut config = flareapp::config!().environment("local").debug(true);
+    let mut config = flareapp::config!()
+        .environment("local")
+        .traces_sample_rate(1.0)
+        .debug(true);
     if let Ok(endpoint) = env::var("FLARE_ENDPOINT") {
         config = config.endpoint(endpoint);
     }
@@ -49,7 +54,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/error", get(error))
         .route("/panic", get(panic))
         .route("/message", get(message))
-        .route("/log", get(log));
+        .route("/log", get(log))
+        .route("/slow", get(slow));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     tracing::info!("listening on http://127.0.0.1:3000");
@@ -120,6 +126,32 @@ async fn log() -> &'static str {
     tracing::error!(order_id = 7, provider = "mollie", "payment failed");
 
     "wrote logs at every level"
+}
+
+/// Runs nested spans with short sleeps, so the trace shows a small tree.
+#[tracing::instrument]
+async fn slow() -> &'static str {
+    let order = load_order(7).await;
+    save_order(order).await;
+    "done"
+}
+
+#[tracing::instrument]
+async fn load_order(order_id: u32) -> u32 {
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    order_id
+}
+
+#[tracing::instrument]
+async fn save_order(order_id: u32) {
+    let query = tracing::info_span!(
+        "Query - update orders",
+        db.statement = "update orders set paid = 1 where id = ?",
+    );
+    tokio::time::sleep(Duration::from_millis(20))
+        .instrument(query)
+        .await;
+    tracing::info!(order_id, "order saved");
 }
 
 fn display_id(id: Option<flareapp::ReportId>) -> String {
