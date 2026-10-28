@@ -1,0 +1,222 @@
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Waker;
+use std::time::Duration;
+
+use flareapp_core::{Config, Report, Request as FlareRequest, Response as FlareResponse};
+use flareapp_core::{Transport, TransportError};
+use serde_json::json;
+use tracing_subscriber::prelude::*;
+
+use super::*;
+
+/// The tests share the global Flare client, so they run one at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Default)]
+struct Recorder {
+    requests: Arc<Mutex<Vec<FlareRequest>>>,
+}
+
+impl Transport for Recorder {
+    fn send(&self, request: &FlareRequest) -> Result<FlareResponse, TransportError> {
+        self.requests.lock().unwrap().push(request.clone());
+        Ok(FlareResponse::new(201))
+    }
+}
+
+impl Recorder {
+    fn bodies(&self, path: &str) -> Vec<Value> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.ends_with(path))
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect()
+    }
+}
+
+/// Polls a future until it is ready. Enough for these tests, which never wait.
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
+}
+
+/// Starts Flare with a recording transport and a tracing subscriber with the Flare
+/// layer, and runs `work`.
+fn run<W: FnOnce()>(work: W) -> Recorder {
+    let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let recorder = Recorder::default();
+    let flare = flareapp_core::init(
+        Config::new()
+            .api_key("secret")
+            .traces_sample_rate(1.0)
+            .transport(recorder.clone()),
+    );
+
+    let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
+    tracing::subscriber::with_default(subscriber, work);
+
+    flareapp_core::flush(Duration::from_secs(2));
+    drop(flare);
+    recorder
+}
+
+/// A handler that reports an error while it runs, and answers with `status`.
+#[derive(Debug, Clone)]
+struct ReportingHandler {
+    status: u16,
+}
+
+impl Service<Request<()>> for ReportingHandler {
+    type Response = Response<()>;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response<()>, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _request: Request<()>) -> Self::Future {
+        let status = self.status;
+        Box::pin(async move {
+            let client = flareapp_core::current().unwrap();
+            client.send_report(Report::new(
+                "my_app::Failed",
+                "failed",
+                std::panic::Location::caller(),
+            ));
+            Ok(Response::builder().status(status).body(()).unwrap())
+        })
+    }
+}
+
+fn request() -> Request<()> {
+    Request::builder()
+        .uri("/users/7?tab=orders")
+        .header("host", "shop.test")
+        .header("user-agent", "curl/8.0")
+        .header("authorization", "Bearer secret")
+        .header(
+            "traceparent",
+            "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
+        )
+        .body(())
+        .unwrap()
+}
+
+fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
+    span["attributes"]
+        .as_array()?
+        .iter()
+        .find(|attribute| attribute["key"] == key)
+        .map(|attribute| &attribute["value"])
+}
+
+#[test]
+fn reports_get_the_request_data_and_entry_point() {
+    let recorder = run(|| {
+        let mut service = layer().layer(ReportingHandler { status: 200 });
+        block_on(service.call(request())).unwrap();
+    });
+
+    let attributes = &recorder.bodies("/v1/errors")[0]["attributes"];
+    assert_eq!(attributes["http.request.method"], "GET");
+    assert_eq!(
+        attributes["url.full"],
+        "http://shop.test/users/7?tab=orders"
+    );
+    assert_eq!(attributes["url.path"], "/users/7");
+    assert_eq!(attributes["url.query"], "tab=orders");
+    assert_eq!(attributes["server.address"], "shop.test");
+    assert_eq!(attributes["user_agent.original"], "curl/8.0");
+    assert_eq!(
+        attributes["http.request.headers"]["authorization"],
+        "<CENSORED>"
+    );
+    assert_eq!(attributes["http.request.headers"]["user-agent"], "curl/8.0");
+    assert_eq!(attributes["flare.entry_point.type"], "web");
+    assert_eq!(
+        attributes["flare.entry_point.value"],
+        "http://shop.test/users/7?tab=orders"
+    );
+    assert!(attributes.get("flare.framework.name").is_none());
+}
+
+#[test]
+fn requests_continue_the_incoming_trace() {
+    let recorder = run(|| {
+        let mut service = layer().layer(ReportingHandler { status: 500 });
+        block_on(service.call(request())).unwrap();
+    });
+
+    let traces = recorder.bodies("/v1/traces");
+    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(span["name"], "GET /users/7");
+    assert_eq!(span["kind"], 2);
+    assert_eq!(span["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
+    assert_eq!(span["parentSpanId"], "051a2b3c4d5e6f70");
+    assert_eq!(span["status"]["code"], 2);
+    assert_eq!(
+        attribute(span, "flare.span_type"),
+        Some(&json!({ "stringValue": "rust_request" }))
+    );
+    assert_eq!(
+        attribute(span, "http.response.status_code"),
+        Some(&json!({ "intValue": 500 }))
+    );
+    assert_eq!(
+        attribute(span, "flare.entry_point.type"),
+        Some(&json!({ "stringValue": "web" }))
+    );
+    assert_eq!(span["events"][0]["name"], "Exception - my_app::Failed");
+}
+
+#[test]
+fn axum_apps_are_detected() {
+    use axum::Router;
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    let recorder = run(|| {
+        let app: Router = Router::new()
+            .route(
+                "/users/{id}",
+                get(|| async {
+                    let client = flareapp_core::current().unwrap();
+                    client.send_report(Report::new(
+                        "my_app::Failed",
+                        "failed",
+                        std::panic::Location::caller(),
+                    ));
+                    "ok"
+                }),
+            )
+            .layer(layer());
+
+        let request = Request::builder()
+            .uri("/users/7")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        block_on(app.oneshot(request)).unwrap();
+    });
+
+    let attributes = &recorder.bodies("/v1/errors")[0]["attributes"];
+    assert_eq!(attributes["flare.framework.name"], "axum");
+
+    #[cfg(feature = "axum")]
+    {
+        assert_eq!(attributes["http.route"], "/users/{id}");
+        assert_eq!(
+            attributes["flare.entry_point.handler.identifier"],
+            "GET /users/{id}"
+        );
+        assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
+    }
+}

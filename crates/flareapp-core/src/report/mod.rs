@@ -1,0 +1,348 @@
+//! Error reports: what Flare receives on `/v1/errors`.
+
+mod encode;
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::panic::Location;
+
+use flareapp_otlp::now_unix_nanos;
+use serde_json::Value;
+
+pub(crate) use self::encode::{encode_report, to_json};
+use crate::level::Level;
+use crate::scope::Scope;
+
+/// The id of one report, a random UUID. Flare calls it the tracking UUID.
+///
+/// Show it to your users ("error id: …"), so they can refer to one specific error.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ReportId(u128);
+
+impl ReportId {
+    /// Creates a random version 4 UUID.
+    fn random() -> Self {
+        let mut id = fastrand::u128(..);
+        // Set the version (4) and the variant bits that make this a valid UUID v4.
+        id = (id & !(0xf << 76)) | (0x4 << 76);
+        id = (id & !(0x3 << 62)) | (0x2 << 62);
+        Self(id)
+    }
+}
+
+impl fmt::Display for ReportId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let id = self.0;
+        write!(
+            f,
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            id >> 96,
+            (id >> 80) & 0xffff,
+            (id >> 64) & 0xffff,
+            (id >> 48) & 0xffff,
+            id & 0xffff_ffff_ffff,
+        )
+    }
+}
+
+impl fmt::Debug for ReportId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ReportId({self})")
+    }
+}
+
+/// One line of a stack trace.
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror Flare's frame format"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// The source file, like `/app/src/orders.rs`.
+    pub file: String,
+    /// The line in the source file.
+    pub line_number: u32,
+    /// The column in the source file, when known.
+    pub column_number: Option<u32>,
+    /// The function, like `create`.
+    pub method: Option<String>,
+    /// The module or type the function belongs to, like `my_app::orders::OrderService`.
+    pub class: Option<String>,
+    /// The code around the line, keyed by line number.
+    pub code_snippet: Option<BTreeMap<u32, String>>,
+    /// Whether the frame is part of your application, not of a dependency or the
+    /// standard library.
+    pub is_application_frame: bool,
+}
+
+impl Frame {
+    /// Creates a frame for a code location, like the place where a report was made.
+    pub fn from_location(location: &Location<'_>) -> Self {
+        Self {
+            file: location.file().to_owned(),
+            line_number: location.line(),
+            column_number: Some(location.column()),
+            method: None,
+            class: None,
+            code_snippet: None,
+            is_application_frame: true,
+        }
+    }
+}
+
+/// Turns a captured stack trace into frames. The worker thread calls it, so the
+/// slow part of capturing a stack trace doesn't happen in your code.
+///
+/// The `flareapp-backtrace` crate implements it.
+pub trait ResolveFrames: Send + fmt::Debug {
+    /// Returns the frames, innermost first.
+    fn resolve(self: Box<Self>) -> Vec<Frame>;
+}
+
+/// The stack trace of a report, before or after the worker resolved it.
+#[derive(Debug)]
+enum Frames {
+    Unresolved(Box<dyn ResolveFrames>),
+    Resolved(Vec<Frame>),
+}
+
+/// One error, panic or message, on its way to Flare.
+#[derive(Debug)]
+pub struct Report {
+    id: ReportId,
+    exception_class: String,
+    message: String,
+    level: Option<Level>,
+    is_log: bool,
+    handled: bool,
+    seen_at_unix_nano: u64,
+    /// The place where the report was made. Used when no stack trace is available.
+    location: Frame,
+    frames: Frames,
+    context: BTreeMap<String, Value>,
+    attributes: BTreeMap<String, Value>,
+    scope: Scope,
+    application_path: Option<String>,
+}
+
+impl Report {
+    /// Creates a report with an exception class and a message.
+    ///
+    /// `location` is the place where the report was made, like
+    /// `std::panic::Location::caller()`.
+    pub fn new<C, M>(exception_class: C, message: M, location: &Location<'_>) -> Self
+    where
+        C: Into<String>,
+        M: Into<String>,
+    {
+        let location = Frame::from_location(location);
+
+        Self {
+            id: ReportId::random(),
+            exception_class: exception_class.into(),
+            message: message.into(),
+            level: None,
+            is_log: false,
+            handled: true,
+            seen_at_unix_nano: now_unix_nanos(),
+            frames: Frames::Resolved(vec![location.clone()]),
+            location,
+            context: BTreeMap::new(),
+            attributes: BTreeMap::new(),
+            scope: Scope::default(),
+            application_path: None,
+        }
+    }
+
+    /// Creates a report for an error. The exception class is the Rust type of the
+    /// error, and the message is its `Display` output.
+    pub fn from_error<E: Error + ?Sized>(error: &E, location: &Location<'_>) -> Self {
+        Self::new(exception_class(error), error.to_string(), location)
+    }
+
+    /// Creates a report for a message, like a log line that needs attention.
+    pub fn from_message<M: Into<String>>(
+        message: M,
+        level: Level,
+        location: &Location<'_>,
+    ) -> Self {
+        let mut report = Self::new("Log", message, location);
+        report.level = Some(level);
+        report.is_log = true;
+        report
+    }
+
+    /// Returns the tracking id of the report.
+    pub fn id(&self) -> ReportId {
+        self.id
+    }
+
+    /// Returns the exception class, like `std::io::error::Error`.
+    pub fn exception_class(&self) -> &str {
+        &self.exception_class
+    }
+
+    /// Returns the message.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Returns `true` when your code handled the error, and `false` for a panic.
+    pub fn handled(&self) -> bool {
+        self.handled
+    }
+
+    /// Marks the error as handled by your code (`true`, the default) or not.
+    pub fn set_handled(&mut self, handled: bool) {
+        self.handled = handled;
+    }
+
+    /// Adds a piece of context to this report only.
+    pub fn set_context<K: Into<String>, V: Into<Value>>(&mut self, key: K, value: V) {
+        self.context.insert(key.into(), value.into());
+    }
+
+    /// Adds an attribute to this report only, like `thread.name`.
+    pub fn set_attribute<K: Into<String>, V: Into<Value>>(&mut self, key: K, value: V) {
+        self.attributes.insert(key.into(), value.into());
+    }
+
+    /// Sets the place where the report was made, when it isn't the caller of
+    /// [`Report::new`]. Without a stack trace, this place is the only frame.
+    pub fn set_location(&mut self, location: Frame) {
+        if let Frames::Resolved(frames) = &mut self.frames {
+            *frames = vec![location.clone()];
+        }
+        self.location = location;
+    }
+
+    /// Sets the stack trace. The worker thread resolves it before sending.
+    pub fn set_frames(&mut self, frames: Box<dyn ResolveFrames>) {
+        self.frames = Frames::Unresolved(frames);
+    }
+
+    /// Adds the scope and the application path, just before the report is queued.
+    pub(crate) fn attach(&mut self, scope: Scope, application_path: Option<String>) {
+        self.scope = scope;
+        self.application_path = application_path;
+    }
+
+    /// Turns a captured stack trace into frames. Falls back to the place where the
+    /// report was made when the stack trace is empty.
+    pub(crate) fn resolve_frames(&mut self) {
+        let frames = match std::mem::replace(&mut self.frames, Frames::Resolved(Vec::new())) {
+            Frames::Unresolved(frames) => frames.resolve(),
+            Frames::Resolved(frames) => frames,
+        };
+
+        self.frames = Frames::Resolved(if frames.is_empty() {
+            vec![self.location.clone()]
+        } else {
+            frames
+        });
+    }
+
+    fn frames(&self) -> &[Frame] {
+        match &self.frames {
+            Frames::Resolved(frames) => frames,
+            Frames::Unresolved(_) => std::slice::from_ref(&self.location),
+        }
+    }
+}
+
+/// Returns the exception class for an error: its Rust type name.
+///
+/// A `dyn Error` has no type name at runtime. Then we use the first word of its
+/// `Debug` output, which is the struct or enum variant name for derived `Debug`.
+fn exception_class<E: Error + ?Sized>(error: &E) -> String {
+    let type_name = std::any::type_name::<E>();
+
+    if !type_name.starts_with("dyn ") {
+        return type_name.to_owned();
+    }
+
+    let debug = format!("{error:?}");
+    debug
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .next()
+        .filter(|word| !word.is_empty())
+        .unwrap_or("Error")
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct OrderFailed {
+        order_id: u32,
+    }
+
+    impl fmt::Display for OrderFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "order {} failed", self.order_id)
+        }
+    }
+
+    impl Error for OrderFailed {}
+
+    #[test]
+    fn report_ids_are_uuid_v4() {
+        let id = ReportId::random().to_string();
+
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.chars().nth(14), Some('4'));
+        assert!(matches!(id.chars().nth(19), Some('8' | '9' | 'a' | 'b')));
+    }
+
+    #[test]
+    fn uses_the_type_name_as_exception_class() {
+        let error = io::Error::other("disk full");
+
+        // The path depends on the Rust version: `std::…` before 1.99, `core::…` after.
+        assert!(exception_class(&error).ends_with("io::error::Error"));
+        assert_eq!(
+            exception_class(&OrderFailed { order_id: 7 }),
+            "flareapp_core::report::tests::OrderFailed"
+        );
+    }
+
+    #[test]
+    fn uses_the_debug_name_for_dyn_errors() {
+        let error: Box<dyn Error> = Box::new(OrderFailed { order_id: 7 });
+
+        assert_eq!(exception_class(&*error), "OrderFailed");
+    }
+
+    #[test]
+    fn messages_are_logs() {
+        let report = Report::from_message("Stock low", Level::Warning, Location::caller());
+
+        assert_eq!(report.exception_class(), "Log");
+        assert!(report.is_log);
+        assert_eq!(report.level, Some(Level::Warning));
+    }
+
+    #[test]
+    fn falls_back_to_the_report_location_without_frames() {
+        #[derive(Debug)]
+        struct NoFrames;
+
+        impl ResolveFrames for NoFrames {
+            fn resolve(self: Box<Self>) -> Vec<Frame> {
+                Vec::new()
+            }
+        }
+
+        let mut report = Report::new("Panic", "boom", Location::caller());
+        report.set_frames(Box::new(NoFrames));
+        report.resolve_frames();
+
+        assert_eq!(report.frames().len(), 1);
+        assert!(report.frames()[0].file.ends_with("mod.rs"));
+    }
+}

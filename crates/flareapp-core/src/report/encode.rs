@@ -1,0 +1,459 @@
+//! Turns a report into the JSON body for `/v1/errors`.
+//!
+//! Flare accepts some broken payloads with a 201 and then fails while processing
+//! them, so the report is lost. This encoder always sends what the backend needs:
+//! a non-empty `exceptionClass`, at least one frame, an `events` list, a non-empty
+//! `attributes` object, and an integer `seenAtUnixNano`.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use flareapp_otlp::{AnyValue, Resource};
+use serde::Serialize;
+use serde_json::{Map, Number, Value};
+
+use super::{Frame, Report};
+use crate::entry_point::EntryPoint;
+use crate::level::Level;
+use crate::scope::{Breadcrumb, Glow};
+
+/// Flare rejects error bodies above 550,000 bytes, so we stay a bit below that.
+const MAX_REPORT_BYTES: usize = 512 * 1024;
+
+/// How many frames a trimmed report keeps.
+const MAX_TRIMMED_FRAMES: usize = 50;
+
+/// How many characters of the message a trimmed report keeps.
+const MAX_TRIMMED_MESSAGE: usize = 10_000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireReport<'a> {
+    exception_class: &'a str,
+    message: Cow<'a, str>,
+    seen_at_unix_nano: u64,
+    stacktrace: Vec<WireFrame<'a>>,
+    events: Vec<WireEvent>,
+    attributes: Map<String, Value>,
+    handled: bool,
+    tracking_uuid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_log: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    application_path: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFrame<'a> {
+    file: &'a str,
+    line_number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column_number: Option<u32>,
+    method: Option<&'a str>,
+    class: Option<&'a str>,
+    code_snippet: Option<&'a BTreeMap<u32, String>>,
+    /// Always `null`: Rust can't read function arguments at runtime.
+    arguments: (),
+    is_application_frame: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireEvent {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    start_time_unix_nano: u64,
+    end_time_unix_nano: Option<u64>,
+    attributes: Map<String, Value>,
+}
+
+/// Encodes a report as the JSON body for `/v1/errors`, trimmed to fit Flare's
+/// size limit.
+pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json::Result<Vec<u8>> {
+    let mut wire = WireReport {
+        exception_class: &report.exception_class,
+        message: Cow::Borrowed(&report.message),
+        seen_at_unix_nano: report.seen_at_unix_nano,
+        stacktrace: report.frames().iter().map(wire_frame).collect(),
+        events: events(report),
+        attributes: attributes(report, resource),
+        handled: report.handled,
+        tracking_uuid: report.id.to_string(),
+        level: report.level.map(Level::as_str),
+        is_log: report.is_log,
+        application_path: report.application_path.as_deref(),
+    };
+
+    let body = serde_json::to_vec(&wire)?;
+    if body.len() <= MAX_REPORT_BYTES {
+        return Ok(body);
+    }
+
+    for frame in &mut wire.stacktrace {
+        frame.code_snippet = None;
+    }
+    let body = serde_json::to_vec(&wire)?;
+    if body.len() <= MAX_REPORT_BYTES {
+        return Ok(body);
+    }
+
+    wire.stacktrace.truncate(MAX_TRIMMED_FRAMES);
+    wire.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
+    serde_json::to_vec(&wire)
+}
+
+fn wire_frame(frame: &Frame) -> WireFrame<'_> {
+    WireFrame {
+        file: &frame.file,
+        line_number: frame.line_number,
+        column_number: frame.column_number,
+        method: frame.method.as_deref(),
+        class: frame.class.as_deref(),
+        code_snippet: frame.code_snippet.as_ref(),
+        arguments: (),
+        is_application_frame: frame.is_application_frame,
+    }
+}
+
+/// Builds the timeline: glows and log breadcrumbs, oldest first.
+fn events(report: &Report) -> Vec<WireEvent> {
+    let mut events: Vec<WireEvent> = report
+        .scope
+        .glows()
+        .map(glow_event)
+        .chain(report.scope.breadcrumbs().map(breadcrumb_event))
+        .collect();
+    events.sort_by_key(|event| event.start_time_unix_nano);
+    events
+}
+
+/// Turns a log breadcrumb into a timeline event of type `rust_log`.
+fn breadcrumb_event(breadcrumb: &Breadcrumb) -> WireEvent {
+    let mut attributes = Map::new();
+    attributes.insert(
+        "log.message".to_owned(),
+        Value::from(breadcrumb.message.clone()),
+    );
+    attributes.insert(
+        "log.level".to_owned(),
+        Value::from(breadcrumb.level.as_str()),
+    );
+    attributes.insert("log.context".to_owned(), to_object(&breadcrumb.context));
+
+    WireEvent {
+        kind: "rust_log",
+        start_time_unix_nano: breadcrumb.time_unix_nano,
+        end_time_unix_nano: None,
+        attributes,
+    }
+}
+
+/// Turns a glow into a timeline event of type `rust_glow`.
+fn glow_event(glow: &Glow) -> WireEvent {
+    let mut attributes = Map::new();
+    attributes.insert("glow.name".to_owned(), Value::from(glow.name.clone()));
+    attributes.insert("glow.level".to_owned(), Value::from(glow.level.as_str()));
+    attributes.insert("glow.context".to_owned(), glow.context.clone());
+
+    WireEvent {
+        kind: "rust_glow",
+        start_time_unix_nano: glow.time_unix_nano,
+        end_time_unix_nano: None,
+        attributes,
+    }
+}
+
+/// Builds the flat `attributes` object: resource, entry point, user and context.
+fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
+    let mut attributes: Map<String, Value> = resource
+        .attributes
+        .iter()
+        .map(|attribute| (attribute.key.to_string(), to_json(&attribute.value)))
+        .collect();
+
+    // Flare requires an entry point, and only accepts `web`, `cli` or `queue`.
+    let entry_point = report
+        .scope
+        .entry_point()
+        .cloned()
+        .unwrap_or_else(EntryPoint::current_process);
+    for (key, value) in entry_point.attributes() {
+        attributes.insert(key.to_owned(), Value::from(value));
+    }
+
+    attributes.extend(
+        report
+            .scope
+            .attributes()
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+
+    if let Some(user) = report.scope.user() {
+        attributes.insert("user.id".to_owned(), Value::from(user.id()));
+        if let Some(email) = user.email_address() {
+            attributes.insert("user.email".to_owned(), Value::from(email));
+        }
+        if let Some(name) = user.full_name() {
+            attributes.insert("user.full_name".to_owned(), Value::from(name));
+        }
+        if !user.attributes().is_empty() {
+            attributes.insert("user.attributes".to_owned(), to_object(user.attributes()));
+        }
+    }
+
+    let mut context = report.scope.context().clone();
+    context.extend(report.context.clone());
+    if !context.is_empty() {
+        attributes.insert("context.custom".to_owned(), to_object(&context));
+    }
+
+    attributes.extend(
+        report
+            .attributes
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+
+    attributes
+}
+
+fn to_object(map: &BTreeMap<String, Value>) -> Value {
+    Value::Object(map.clone().into_iter().collect())
+}
+
+/// Converts an OTLP attribute value to a plain JSON value.
+pub(crate) fn to_json(value: &AnyValue) -> Value {
+    match value {
+        AnyValue::String(text) => Value::from(text.clone()),
+        AnyValue::Bool(flag) => Value::from(*flag),
+        AnyValue::Int(number) => Value::from(*number),
+        AnyValue::Double(number) => Number::from_f64(*number).map_or(Value::Null, Value::Number),
+        AnyValue::Array(array) => Value::Array(array.values.iter().map(to_json).collect()),
+        AnyValue::Kvlist(list) => Value::Object(
+            list.values
+                .iter()
+                .map(|entry| (entry.key.to_string(), to_json(&entry.value)))
+                .collect(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::Location;
+
+    use flareapp_otlp::KeyValue;
+    use serde_json::json;
+
+    use super::*;
+    use crate::scope::{Scope, User};
+
+    fn resource() -> Resource {
+        Resource {
+            attributes: vec![
+                KeyValue::new("service.name", "shop"),
+                KeyValue::new("process.pid", 42_i64),
+            ],
+            dropped_attributes_count: 0,
+        }
+    }
+
+    fn report() -> Report {
+        let mut report = Report::new("my_app::OrderFailed", "order 7 failed", Location::caller());
+        report.frames = super::super::Frames::Resolved(vec![Frame {
+            file: "/app/src/orders.rs".to_owned(),
+            line_number: 12,
+            column_number: Some(5),
+            method: Some("create".to_owned()),
+            class: Some("my_app::orders::OrderService".to_owned()),
+            code_snippet: Some(BTreeMap::from([
+                (11, "fn create() {".to_owned()),
+                (12, "    fail()".to_owned()),
+            ])),
+            is_application_frame: true,
+        }]);
+
+        let mut scope = Scope::default();
+        scope.set_user(User::new("42").email("a@b.c").name("Ada"));
+        scope.set_context("order", json!({ "id": 7 }));
+        report.attach(scope, Some("/app".to_owned()));
+        report
+    }
+
+    fn encode(report: &Report) -> Value {
+        serde_json::from_slice(&encode_report(report, &resource()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn sends_what_the_backend_requires() {
+        let json = encode(&report());
+
+        assert_eq!(json["exceptionClass"], "my_app::OrderFailed");
+        assert_eq!(json["message"], "order 7 failed");
+        assert!(json["seenAtUnixNano"].is_u64());
+        assert_eq!(json["events"], json!([]));
+        assert_eq!(json["handled"], true);
+        assert_eq!(json["applicationPath"], "/app");
+        assert_eq!(json["trackingUuid"].as_str().map(str::len), Some(36));
+        assert!(json.get("level").is_none());
+        assert!(json.get("isLog").is_none());
+    }
+
+    #[test]
+    fn frames_use_flare_field_names() {
+        let frame = &encode(&report())["stacktrace"][0];
+
+        assert_eq!(
+            *frame,
+            json!({
+                "file": "/app/src/orders.rs",
+                "lineNumber": 12,
+                "columnNumber": 5,
+                "method": "create",
+                "class": "my_app::orders::OrderService",
+                "codeSnippet": { "11": "fn create() {", "12": "    fail()" },
+                "arguments": null,
+                "isApplicationFrame": true,
+            })
+        );
+    }
+
+    #[test]
+    fn attributes_hold_resource_entry_point_user_and_context() {
+        let mut report = report();
+        report.set_context("payment", "mollie");
+        report.set_attribute("thread.name", "main");
+
+        let attributes = &encode(&report)["attributes"];
+
+        assert_eq!(attributes["service.name"], "shop");
+        assert_eq!(attributes["process.pid"], 42);
+        assert_eq!(attributes["flare.entry_point.type"], "cli");
+        assert!(attributes["flare.entry_point.value"].is_string());
+        assert_eq!(attributes["user.id"], "42");
+        assert_eq!(attributes["user.email"], "a@b.c");
+        assert_eq!(attributes["user.full_name"], "Ada");
+        assert_eq!(
+            attributes["context.custom"],
+            json!({ "order": { "id": 7 }, "payment": "mollie" })
+        );
+        assert_eq!(attributes["thread.name"], "main");
+        assert!(attributes.get("flare.language.name").is_none());
+    }
+
+    #[test]
+    fn the_scope_sets_the_entry_point_and_attributes() {
+        let mut scope = Scope::default();
+        scope.set_entry_point(
+            EntryPoint::web("https://shop.test/users/7")
+                .handler_identifier("GET /users/{id}")
+                .handler_type("axum_route"),
+        );
+        scope.set_attribute("http.request.method", "GET");
+        let mut report = report();
+        report.attach(scope, None);
+
+        let attributes = &encode(&report)["attributes"];
+
+        assert_eq!(attributes["flare.entry_point.type"], "web");
+        assert_eq!(
+            attributes["flare.entry_point.value"],
+            "https://shop.test/users/7"
+        );
+        assert_eq!(
+            attributes["flare.entry_point.handler.identifier"],
+            "GET /users/{id}"
+        );
+        assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
+        assert!(attributes.get("flare.entry_point.handler.name").is_none());
+        assert_eq!(attributes["http.request.method"], "GET");
+    }
+
+    #[test]
+    fn messages_have_a_level() {
+        let report = Report::from_message("Stock low", Level::Warning, Location::caller());
+
+        let json = encode(&report);
+
+        assert_eq!(json["exceptionClass"], "Log");
+        assert_eq!(json["isLog"], true);
+        assert_eq!(json["level"], "warning");
+    }
+
+    #[test]
+    fn glows_become_rust_glow_events() {
+        let mut scope = Scope::default();
+        crate::scope::with_scope(
+            |_| {},
+            || {
+                crate::scope::glow("cart updated", Level::Info, json!({ "items": 3 }));
+                scope = crate::scope::current_scope();
+            },
+        );
+        let mut report = report();
+        report.attach(scope, None);
+
+        let event = &encode(&report)["events"][0];
+
+        assert_eq!(event["type"], "rust_glow");
+        assert!(event["startTimeUnixNano"].is_u64());
+        assert!(event["endTimeUnixNano"].is_null());
+        assert_eq!(event["attributes"]["glow.name"], "cart updated");
+        assert_eq!(event["attributes"]["glow.level"], "info");
+        assert_eq!(event["attributes"]["glow.context"], json!({ "items": 3 }));
+    }
+
+    #[test]
+    fn breadcrumbs_become_rust_log_events_after_older_glows() {
+        let mut scope = Scope::default();
+        crate::scope::with_scope(
+            |_| {},
+            || {
+                crate::scope::glow("checkout started", Level::Info, Value::Null);
+                crate::scope::add_log_breadcrumb(
+                    "payment declined",
+                    Level::Warning,
+                    BTreeMap::from([("order_id".to_owned(), json!(7))]),
+                );
+                scope = crate::scope::current_scope();
+            },
+        );
+        let mut report = report();
+        report.attach(scope, None);
+
+        let events = &encode(&report)["events"];
+
+        assert_eq!(events[0]["type"], "rust_glow");
+        assert_eq!(events[1]["type"], "rust_log");
+        assert_eq!(events[1]["attributes"]["log.message"], "payment declined");
+        assert_eq!(events[1]["attributes"]["log.level"], "warning");
+        assert_eq!(
+            events[1]["attributes"]["log.context"],
+            json!({ "order_id": 7 })
+        );
+    }
+
+    #[test]
+    fn trims_large_reports() {
+        let mut report = report();
+        let frame = report.frames()[0].clone();
+        let mut frames = vec![frame; 200];
+        let big_snippet: BTreeMap<u32, String> =
+            (0..30).map(|line| (line, "x".repeat(200))).collect();
+        for frame in &mut frames {
+            frame.code_snippet = Some(big_snippet.clone());
+        }
+        report.frames = super::super::Frames::Resolved(frames);
+
+        let body = encode_report(&report, &resource()).unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert!(body.len() <= MAX_REPORT_BYTES);
+        assert!(json["stacktrace"][0]["codeSnippet"].is_null());
+        assert_eq!(json["stacktrace"].as_array().map(Vec::len), Some(200));
+    }
+}

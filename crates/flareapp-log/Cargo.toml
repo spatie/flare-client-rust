@@ -1,0 +1,22 @@
+[package]
+name = "flareapp-log"
+description = "Sends log crate records to Flare as logs and breadcrumbs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+flareapp-core.workspace = true
+flareapp-otlp.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,616 @@
+//! The scope: the user, context, glows and log breadcrumbs that every report
+//! includes.
+//!
+//! There is one app-wide scope, changed with [`configure_scope`]. [`with_scope`]
+//! adds a scope for one piece of work on the current thread. A report merges the
+//! app-wide scope with the scopes of its thread.
+//!
+//! User code never runs while a lock is held, so calling Flare from inside a
+//! closure can't deadlock.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::mem;
+use std::pin::Pin;
+use std::sync::{PoisonError, RwLock};
+use std::task::{Context as TaskContext, Poll};
+
+use flareapp_otlp::now_unix_nanos;
+use pin_project_lite::pin_project;
+use serde_json::Value;
+
+use crate::entry_point::EntryPoint;
+use crate::level::Level;
+
+/// The most glows a scope keeps. Older glows are dropped first.
+const MAX_GLOWS: usize = 30;
+
+/// The most log breadcrumbs a scope keeps, the same as the PHP client.
+const MAX_BREADCRUMBS: usize = 100;
+
+static GLOBAL: RwLock<Scope> = RwLock::new(Scope::empty());
+
+thread_local! {
+    /// The scopes that [`with_scope`] added on this thread, innermost last.
+    static LAYERS: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The user that was logged in when an error happened.
+///
+/// Flare uses `id` to count affected users, and shows `email` or `name` as the
+/// label.
+#[derive(Debug, Clone, PartialEq)]
+#[must_use]
+pub struct User {
+    id: String,
+    email: Option<String>,
+    name: Option<String>,
+    attributes: BTreeMap<String, Value>,
+}
+
+impl User {
+    /// Creates a user with the id from your application.
+    pub fn new<S: Into<String>>(id: S) -> Self {
+        Self {
+            id: id.into(),
+            email: None,
+            name: None,
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// Sets the email address.
+    pub fn email<S: Into<String>>(mut self, email: S) -> Self {
+        self.email = Some(email.into());
+        self
+    }
+
+    /// Sets the full name.
+    pub fn name<S: Into<String>>(mut self, name: S) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Adds an extra detail about the user, like their plan.
+    pub fn attribute<K: Into<String>, V: Into<Value>>(mut self, key: K, value: V) -> Self {
+        self.attributes.insert(key.into(), value.into());
+        self
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn email_address(&self) -> Option<&str> {
+        self.email.as_deref()
+    }
+
+    pub(crate) fn full_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub(crate) fn attributes(&self) -> &BTreeMap<String, Value> {
+        &self.attributes
+    }
+}
+
+/// A breadcrumb that you add with [`glow`], shown on the timeline of a report.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Glow {
+    pub(crate) name: String,
+    pub(crate) level: Level,
+    pub(crate) context: Value,
+    /// When the glow was added, in nanoseconds since the Unix epoch.
+    pub(crate) time_unix_nano: u64,
+}
+
+/// A log line that the logging integrations recorded, shown on the timeline of a
+/// report.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Breadcrumb {
+    pub(crate) message: String,
+    pub(crate) level: Level,
+    pub(crate) context: BTreeMap<String, Value>,
+    /// When the log line was written, in nanoseconds since the Unix epoch.
+    pub(crate) time_unix_nano: u64,
+}
+
+/// The user, context and glows that reports include.
+///
+/// Change it with [`configure_scope`] or [`with_scope`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scope {
+    user: Option<User>,
+    context: BTreeMap<String, Value>,
+    glows: VecDeque<Glow>,
+    breadcrumbs: VecDeque<Breadcrumb>,
+    attributes: BTreeMap<String, Value>,
+    entry_point: Option<EntryPoint>,
+}
+
+impl Scope {
+    const fn empty() -> Self {
+        Self {
+            user: None,
+            context: BTreeMap::new(),
+            glows: VecDeque::new(),
+            breadcrumbs: VecDeque::new(),
+            attributes: BTreeMap::new(),
+            entry_point: None,
+        }
+    }
+
+    /// Sets the user that reports belong to.
+    pub fn set_user(&mut self, user: User) {
+        self.user = Some(user);
+    }
+
+    /// Removes the user, for example after a logout.
+    pub fn remove_user(&mut self) {
+        self.user = None;
+    }
+
+    /// Adds a piece of context, shown under "custom context" in Flare.
+    ///
+    /// ```
+    /// flareapp_core::configure_scope(|scope| {
+    ///     scope.set_context("order", serde_json::json!({ "id": 7 }));
+    /// });
+    /// ```
+    pub fn set_context<K: Into<String>, V: Into<Value>>(&mut self, key: K, value: V) {
+        self.context.insert(key.into(), value.into());
+    }
+
+    /// Removes a piece of context.
+    pub fn remove_context(&mut self, key: &str) {
+        self.context.remove(key);
+    }
+
+    /// Sets an attribute that reports include as it is, like `http.request.method`.
+    /// Integrations use this for request data.
+    pub fn set_attribute<K: Into<String>, V: Into<Value>>(&mut self, key: K, value: V) {
+        self.attributes.insert(key.into(), value.into());
+    }
+
+    /// Sets what started the current work: a web request, a command or a job.
+    /// Without one, reports use the command line of the process.
+    pub fn set_entry_point(&mut self, entry_point: EntryPoint) {
+        self.entry_point = Some(entry_point);
+    }
+
+    pub(crate) fn attributes(&self) -> &BTreeMap<String, Value> {
+        &self.attributes
+    }
+
+    pub(crate) fn entry_point(&self) -> Option<&EntryPoint> {
+        self.entry_point.as_ref()
+    }
+
+    pub(crate) fn user(&self) -> Option<&User> {
+        self.user.as_ref()
+    }
+
+    pub(crate) fn context(&self) -> &BTreeMap<String, Value> {
+        &self.context
+    }
+
+    pub(crate) fn glows(&self) -> impl Iterator<Item = &Glow> {
+        self.glows.iter()
+    }
+
+    pub(crate) fn breadcrumbs(&self) -> impl Iterator<Item = &Breadcrumb> {
+        self.breadcrumbs.iter()
+    }
+
+    fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
+        if self.breadcrumbs.len() >= MAX_BREADCRUMBS {
+            self.breadcrumbs.pop_front();
+        }
+        self.breadcrumbs.push_back(breadcrumb);
+    }
+
+    fn add_glow(&mut self, glow: Glow) {
+        if self.glows.len() >= MAX_GLOWS {
+            self.glows.pop_front();
+        }
+        self.glows.push_back(glow);
+    }
+
+    /// Puts `layer` on top of this scope. Values in `layer` win.
+    fn merge(&mut self, layer: &Scope) {
+        if let Some(user) = &layer.user {
+            self.user = Some(user.clone());
+        }
+        self.context.extend(
+            layer
+                .context
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        for glow in &layer.glows {
+            self.add_glow(glow.clone());
+        }
+        for breadcrumb in &layer.breadcrumbs {
+            self.add_breadcrumb(breadcrumb.clone());
+        }
+        self.attributes.extend(
+            layer
+                .attributes
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        if let Some(entry_point) = &layer.entry_point {
+            self.entry_point = Some(entry_point.clone());
+        }
+    }
+}
+
+/// Changes the current scope.
+///
+/// Outside [`with_scope`], this changes the app-wide scope. Inside `with_scope`,
+/// it changes the scope of that piece of work.
+///
+/// ```
+/// use flareapp_core::User;
+///
+/// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
+/// ```
+pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
+    // The layer is taken out while `configure` runs, so no borrow or lock is held.
+    if let Some(mut layer) = with_layers(|layers| layers.last_mut().map(mem::take)).flatten() {
+        configure(&mut layer);
+        with_layers(|layers| {
+            if let Some(slot) = layers.last_mut() {
+                *slot = layer;
+            }
+        });
+        return;
+    }
+
+    let mut scope = GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    configure(&mut scope);
+    *GLOBAL.write().unwrap_or_else(PoisonError::into_inner) = scope;
+}
+
+/// Runs `work` with an extra scope on the current thread, and removes that scope
+/// afterwards, also when `work` panics.
+///
+/// ```
+/// use flareapp_core::User;
+///
+/// let total = flareapp_core::with_scope(
+///     |scope| scope.set_user(User::new("42")),
+///     || 1 + 1,
+/// );
+/// ```
+pub fn with_scope<C, W, R>(configure: C, work: W) -> R
+where
+    C: FnOnce(&mut Scope),
+    W: FnOnce() -> R,
+{
+    let mut layer = Scope::default();
+    configure(&mut layer);
+    with_layers(|layers| layers.push(layer));
+
+    let _pop = PopLayerOnDrop;
+    work()
+}
+
+/// Adds a glow: a breadcrumb that shows up on the timeline of the next reports.
+///
+/// ```
+/// use flareapp_core::Level;
+///
+/// flareapp_core::glow("cart updated", Level::Info, serde_json::json!({ "items": 3 }));
+/// ```
+pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) {
+    let glow = Glow {
+        name: name.into(),
+        level,
+        context: context.into(),
+        time_unix_nano: now_unix_nanos(),
+    };
+
+    let mut glow = Some(glow);
+    with_layers(|layers| {
+        if let Some(layer) = layers.last_mut()
+            && let Some(glow) = glow.take()
+        {
+            layer.add_glow(glow);
+        }
+    });
+
+    if let Some(glow) = glow {
+        GLOBAL
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add_glow(glow);
+    }
+}
+
+/// Records a log line as a breadcrumb in the current scope. The logging
+/// integrations call this; error reports then show the line on their timeline.
+pub fn add_log_breadcrumb<M: Into<String>>(
+    message: M,
+    level: Level,
+    context: BTreeMap<String, Value>,
+) {
+    let mut breadcrumb = Some(Breadcrumb {
+        message: message.into(),
+        level,
+        context,
+        time_unix_nano: now_unix_nanos(),
+    });
+
+    with_layers(|layers| {
+        if let Some(layer) = layers.last_mut()
+            && let Some(breadcrumb) = breadcrumb.take()
+        {
+            layer.add_breadcrumb(breadcrumb);
+        }
+    });
+
+    if let Some(breadcrumb) = breadcrumb {
+        GLOBAL
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add_breadcrumb(breadcrumb);
+    }
+}
+
+pin_project! {
+    /// A future that runs with its own scope. Create it with
+    /// [`ScopeFutureExt::with_flare_scope`].
+    #[derive(Debug)]
+    #[must_use = "futures do nothing unless you `.await` or poll them"]
+    pub struct WithScope<F> {
+        #[pin]
+        future: F,
+        scope: Option<Scope>,
+    }
+}
+
+impl<F: Future> Future for WithScope<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<F::Output> {
+        let this = self.project();
+
+        // An async task can run on another thread after every `.await`, so the
+        // scope is put on the current thread for each poll, and taken back after.
+        with_layers(|layers| layers.push(this.scope.take().unwrap_or_default()));
+        let _restore = RestoreScopeOnDrop { scope: this.scope };
+        this.future.poll(context)
+    }
+}
+
+/// Takes the future's scope back from the thread, also when the poll panics.
+struct RestoreScopeOnDrop<'a> {
+    scope: &'a mut Option<Scope>,
+}
+
+impl Drop for RestoreScopeOnDrop<'_> {
+    fn drop(&mut self) {
+        *self.scope = with_layers(Vec::pop).flatten();
+    }
+}
+
+/// Gives a future its own scope, so the user, context and breadcrumbs of one
+/// request stay with that request, across every `.await`.
+///
+/// ```
+/// use flareapp_core::{Scope, ScopeFutureExt, User};
+///
+/// let mut scope = Scope::default();
+/// scope.set_user(User::new("42"));
+/// let request = async { /* handle the request */ }.with_flare_scope(scope);
+/// ```
+pub trait ScopeFutureExt: Future + Sized {
+    /// Runs this future with `scope` on top of the app-wide scope.
+    fn with_flare_scope(self, scope: Scope) -> WithScope<Self> {
+        WithScope {
+            future: self,
+            scope: Some(scope),
+        }
+    }
+}
+
+impl<F: Future> ScopeFutureExt for F {}
+
+/// Returns the scope a report on this thread gets: the app-wide scope with the
+/// scopes of this thread on top.
+pub(crate) fn current_scope() -> Scope {
+    let mut scope = GLOBAL
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    with_layers(|layers| {
+        for layer in layers.iter() {
+            scope.merge(layer);
+        }
+    });
+    scope
+}
+
+/// Runs `f` with the scopes of this thread. Returns `None` when the thread is
+/// shutting down and its scopes are already gone.
+fn with_layers<R, F: FnOnce(&mut Vec<Scope>) -> R>(f: F) -> Option<R> {
+    LAYERS
+        .try_with(|layers| {
+            layers
+                .try_borrow_mut()
+                .ok()
+                .map(|mut layers| f(&mut layers))
+        })
+        .ok()
+        .flatten()
+}
+
+/// Removes the innermost scope of this thread when it goes out of scope.
+struct PopLayerOnDrop;
+
+impl Drop for PopLayerOnDrop {
+    fn drop(&mut self) {
+        with_layers(Vec::pop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn glow_names(scope: &Scope) -> Vec<&str> {
+        scope.glows().map(|glow| glow.name.as_str()).collect()
+    }
+
+    #[test]
+    fn keeps_the_last_thirty_glows() {
+        let mut scope = Scope::default();
+
+        for index in 0..35 {
+            scope.add_glow(Glow {
+                name: index.to_string(),
+                level: Level::Info,
+                context: Value::Null,
+                time_unix_nano: 0,
+            });
+        }
+
+        assert_eq!(scope.glows.len(), 30);
+        assert_eq!(
+            scope.glows.front().map(|glow| glow.name.as_str()),
+            Some("5")
+        );
+    }
+
+    #[test]
+    fn keeps_the_last_hundred_breadcrumbs() {
+        let mut scope = Scope::default();
+
+        for index in 0..105 {
+            scope.add_breadcrumb(Breadcrumb {
+                message: index.to_string(),
+                level: Level::Info,
+                context: BTreeMap::new(),
+                time_unix_nano: 0,
+            });
+        }
+
+        assert_eq!(scope.breadcrumbs.len(), 100);
+        assert_eq!(
+            scope
+                .breadcrumbs
+                .front()
+                .map(|breadcrumb| breadcrumb.message.as_str()),
+            Some("5")
+        );
+    }
+
+    #[test]
+    fn with_scope_adds_a_layer_for_the_work_only() {
+        let inside = with_scope(
+            |scope| {
+                scope.set_user(User::new("42"));
+                scope.set_context("order", json!({ "id": 7 }));
+            },
+            current_scope,
+        );
+
+        assert_eq!(inside.user().map(User::id), Some("42"));
+        assert_eq!(inside.context().get("order"), Some(&json!({ "id": 7 })));
+        assert!(current_scope().context().get("order").is_none());
+    }
+
+    #[test]
+    fn configure_scope_inside_with_scope_changes_that_layer() {
+        let inside = with_scope(
+            |_| {},
+            || {
+                configure_scope(|scope| scope.set_context("step", "checkout"));
+                glow("paid", Level::Info, Value::Null);
+                current_scope()
+            },
+        );
+
+        assert_eq!(inside.context().get("step"), Some(&json!("checkout")));
+        assert_eq!(glow_names(&inside), ["paid"]);
+        assert!(current_scope().context().get("step").is_none());
+    }
+
+    #[test]
+    fn the_layer_is_removed_when_the_work_panics() {
+        let result = std::panic::catch_unwind(|| {
+            with_scope(|scope| scope.set_context("doomed", true), || panic!("boom"));
+        });
+
+        assert!(result.is_err());
+        assert!(current_scope().context().get("doomed").is_none());
+    }
+
+    /// A future that is pending once, so it is polled twice.
+    struct YieldOnce(bool);
+
+    impl Future for YieldOnce {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut context = TaskContext::from_waker(std::task::Waker::noop());
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+        }
+    }
+
+    #[test]
+    fn a_future_keeps_its_scope_across_awaits() {
+        let mut scope = Scope::default();
+        scope.set_user(User::new("42"));
+
+        let (before, after) = block_on(
+            async {
+                configure_scope(|scope| scope.set_context("step", "checkout"));
+                let before = current_scope();
+                YieldOnce(false).await;
+                (before, current_scope())
+            }
+            .with_flare_scope(scope),
+        );
+
+        assert_eq!(before.user().map(User::id), Some("42"));
+        assert_eq!(after.user().map(User::id), Some("42"));
+        assert_eq!(after.context().get("step"), Some(&json!("checkout")));
+        assert!(current_scope().context().get("step").is_none());
+    }
+
+    #[test]
+    fn calling_flare_inside_configure_scope_does_not_deadlock() {
+        with_scope(
+            |_| {},
+            || {
+                configure_scope(|scope| {
+                    glow("nested", Level::Debug, Value::Null);
+                    scope.set_context("nested", true);
+                });
+            },
+        );
+    }
+}

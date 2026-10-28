@@ -1,0 +1,191 @@
+//! Collects the resource attributes: facts about the application, process and
+//! machine that send the data, like `service.name` and `host.name`.
+//!
+//! They are collected once, when Flare starts, and sent with every request.
+
+use std::env;
+use std::path::PathBuf;
+
+use crate::config::Config;
+use crate::{SDK_NAME, SDK_VERSION};
+use flareapp_otlp::{KeyValue, Resource};
+
+/// Builds the resource for this process from the config and the system.
+pub(crate) fn detect(config: &Config) -> Resource {
+    let executable = env::current_exe().ok();
+    let executable_name = executable
+        .as_deref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+
+    let service_name = config.service_name.clone().unwrap_or_else(|| {
+        // OpenTelemetry's naming rule for a service without a configured name.
+        match &executable_name {
+            Some(name) => format!("unknown_service:{name}"),
+            None => "unknown_service".to_owned(),
+        }
+    });
+
+    let mut attributes = vec![
+        KeyValue::new("service.name", service_name),
+        KeyValue::new("telemetry.sdk.name", SDK_NAME),
+        KeyValue::new("telemetry.sdk.language", "rust"),
+        KeyValue::new("telemetry.sdk.version", SDK_VERSION),
+        KeyValue::new("process.runtime.name", "rustc"),
+        KeyValue::new("process.runtime.version", env!("FLARE_RUSTC_VERSION")),
+        KeyValue::new("process.pid", i64::from(std::process::id())),
+        KeyValue::new("process.command_args", env::args().collect::<Vec<_>>()),
+        KeyValue::new(
+            "host.name",
+            gethostname::gethostname().to_string_lossy().into_owned(),
+        ),
+        KeyValue::new("host.arch", host_arch(env::consts::ARCH)),
+        KeyValue::new("os.type", os_type(env::consts::OS)),
+    ];
+
+    if let Some(version) = &config.service_version {
+        attributes.push(KeyValue::new("service.version", version.clone()));
+    }
+
+    if let Some(environment) = &config.environment {
+        attributes.push(KeyValue::new(
+            "deployment.environment.name",
+            environment.clone(),
+        ));
+        // Flare reads the environment from `service.stage` today.
+        attributes.push(KeyValue::new("service.stage", environment.clone()));
+    }
+
+    if let Some((name, version)) = &config.framework {
+        attributes.push(KeyValue::new("flare.framework.name", name.clone()));
+        if let Some(version) = version {
+            attributes.push(KeyValue::new("flare.framework.version", version.clone()));
+        }
+    }
+
+    if let Some(name) = executable_name {
+        attributes.push(KeyValue::new("process.executable.name", name));
+    }
+
+    if let Some(path) = executable.map(PathBuf::into_os_string) {
+        attributes.push(KeyValue::new(
+            "process.executable.path",
+            path.to_string_lossy().into_owned(),
+        ));
+    }
+
+    Resource {
+        attributes,
+        dropped_attributes_count: 0,
+    }
+}
+
+/// Converts Rust's name for a CPU architecture to the name OpenTelemetry uses,
+/// for example `x86_64` to `amd64`.
+fn host_arch(arch: &'static str) -> &'static str {
+    match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "arm" => "arm32",
+        "x86" => "x86",
+        "powerpc" => "ppc32",
+        "powerpc64" => "ppc64",
+        other => other,
+    }
+}
+
+/// Converts Rust's name for an operating system to the name OpenTelemetry uses,
+/// for example `macos` to `darwin`.
+fn os_type(os: &'static str) -> &'static str {
+    match os {
+        "macos" => "darwin",
+        "dragonfly" => "dragonflybsd",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flareapp_otlp::AnyValue;
+
+    fn value<'a>(resource: &'a Resource, key: &str) -> Option<&'a AnyValue> {
+        resource
+            .attributes
+            .iter()
+            .find(|attribute| attribute.key == key)
+            .map(|attribute| &attribute.value)
+    }
+
+    fn string(value: &str) -> AnyValue {
+        AnyValue::String(value.to_owned())
+    }
+
+    #[test]
+    fn maps_architectures_to_semantic_conventions() {
+        assert_eq!(host_arch("x86_64"), "amd64");
+        assert_eq!(host_arch("aarch64"), "arm64");
+        assert_eq!(host_arch("riscv64"), "riscv64");
+    }
+
+    #[test]
+    fn maps_operating_systems_to_semantic_conventions() {
+        assert_eq!(os_type("macos"), "darwin");
+        assert_eq!(os_type("linux"), "linux");
+        assert_eq!(os_type("windows"), "windows");
+    }
+
+    #[test]
+    fn uses_the_configured_service() {
+        let config = Config::new()
+            .service_name("shop")
+            .service_version("1.2.3")
+            .environment("production");
+
+        let resource = detect(&config);
+
+        assert_eq!(value(&resource, "service.name"), Some(&string("shop")));
+        assert_eq!(value(&resource, "service.version"), Some(&string("1.2.3")));
+        assert_eq!(
+            value(&resource, "deployment.environment.name"),
+            Some(&string("production"))
+        );
+        assert_eq!(
+            value(&resource, "service.stage"),
+            Some(&string("production"))
+        );
+    }
+
+    #[test]
+    fn falls_back_to_unknown_service() {
+        let resource = detect(&Config::new());
+
+        let Some(AnyValue::String(name)) = value(&resource, "service.name") else {
+            panic!("service.name is missing");
+        };
+        assert!(name.starts_with("unknown_service"));
+        assert_eq!(value(&resource, "service.version"), None);
+    }
+
+    #[test]
+    fn identifies_the_sdk() {
+        let resource = detect(&Config::new());
+
+        assert_eq!(
+            value(&resource, "telemetry.sdk.name"),
+            Some(&string("flareapp"))
+        );
+        assert_eq!(
+            value(&resource, "telemetry.sdk.language"),
+            Some(&string("rust"))
+        );
+        assert_eq!(
+            value(&resource, "process.runtime.name"),
+            Some(&string("rustc"))
+        );
+        assert_ne!(
+            value(&resource, "process.runtime.version"),
+            Some(&string("unknown"))
+        );
+    }
+}

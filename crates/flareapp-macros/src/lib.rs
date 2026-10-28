@@ -1,0 +1,218 @@
+//! The `#[flareapp::main]` attribute. Use it through the `flareapp` crate, which
+//! re-exports it.
+
+use proc_macro::TokenStream;
+use proc_macro2::{Span, TokenStream as TokenStream2};
+use quote::{ToTokens, quote, quote_spanned};
+use syn::meta::ParseNestedMeta;
+use syn::parse::Parser;
+use syn::{ItemFn, Lit, LitBool, LitStr, Path, ReturnType, Type};
+
+/// The arguments the attribute accepts, for error messages.
+const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
+
+/// Starts Flare at the beginning of `main` and keeps it running until `main` ends.
+///
+/// ```ignore
+/// #[flareapp::main]
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     run_app()?;
+///     Ok(())
+/// }
+/// ```
+///
+/// - Configuration comes from the `FLARE_*` environment variables, the name and
+///   version of your crate, and these arguments:
+///   - `environment = "production"`
+///   - `traces_sample_rate = 0.1`
+///   - `debug = true`
+///   - `config = my_config`: a function `fn my_config() -> flareapp::Config` that
+///     returns the starting config. Use it for settings that need code, and to load a
+///     `.env` file first. Start it with `flareapp::config!()`.
+///   - `crate = "path"`: the path to the `flareapp` crate, when you renamed it.
+/// - When `main` returns `Result` and the result is an `Err`, the error is reported
+///   before the program exits. The error is still returned, so Rust prints it.
+/// - Works on `async fn main` together with `#[tokio::main]`, in either order.
+#[proc_macro_attribute]
+pub fn main(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    let original = TokenStream2::from(item.clone());
+    let mut options = Options::default();
+    let parser = syn::meta::parser(|meta| options.parse(&meta));
+
+    let expanded = parser
+        .parse(arguments)
+        .and_then(|()| syn::parse::<ItemFn>(item))
+        .and_then(|function| expand(&options, function));
+
+    match expanded {
+        Ok(tokens) => tokens.into(),
+        // Keep the function, so the compiler shows only our error, not a second one
+        // about a missing `main`.
+        Err(error) => {
+            let mut tokens = error.into_compile_error();
+            tokens.extend(original);
+            tokens.into()
+        }
+    }
+}
+
+/// The parsed attribute arguments.
+#[derive(Default)]
+struct Options {
+    environment: Option<LitStr>,
+    traces_sample_rate: Option<f64>,
+    debug: Option<LitBool>,
+    config: Option<Path>,
+    krate: Option<Path>,
+}
+
+impl Options {
+    fn parse(&mut self, meta: &ParseNestedMeta<'_>) -> syn::Result<()> {
+        if meta.path.is_ident("environment") {
+            self.environment = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("traces_sample_rate") {
+            self.traces_sample_rate = Some(parse_rate(meta)?);
+        } else if meta.path.is_ident("debug") {
+            let value = meta.value()?;
+            self.debug =
+                Some(value.parse().map_err(|error| {
+                    syn::Error::new(error.span(), "expected `true` or `false`")
+                })?);
+        } else if meta.path.is_ident("config") {
+            self.config = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("crate") {
+            let path: LitStr = meta.value()?.parse()?;
+            self.krate = Some(path.parse()?);
+        } else {
+            let name = meta.path.to_token_stream().to_string();
+            return Err(meta.error(format!(
+                "unknown argument `{name}`, expected one of: {ARGUMENTS}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Reads a sample rate like `0.1` or `1`, between 0 and 1.
+fn parse_rate(meta: &ParseNestedMeta<'_>) -> syn::Result<f64> {
+    let literal: Lit = meta.value()?.parse()?;
+    let rate = match &literal {
+        Lit::Float(rate) => rate.base10_parse::<f64>()?,
+        Lit::Int(rate) => rate.base10_parse::<f64>()?,
+        _ => {
+            return Err(syn::Error::new_spanned(
+                literal,
+                "expected a number like `0.1`",
+            ));
+        }
+    };
+
+    if (0.0..=1.0).contains(&rate) {
+        Ok(rate)
+    } else {
+        Err(syn::Error::new_spanned(
+            literal,
+            "the sample rate must be between 0.0 and 1.0",
+        ))
+    }
+}
+
+fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
+    if !function.sig.inputs.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &function.sig.inputs,
+            "`#[flareapp::main]` only works on functions without arguments, like `main`",
+        ));
+    }
+
+    let krate = options
+        .krate
+        .clone()
+        .unwrap_or_else(|| syn::parse_quote!(::flareapp));
+    let config = config_expression(options, &krate);
+
+    // `modifiers` only holds the unstable `default` keyword, which `main` can't use.
+    let ItemFn {
+        attrs,
+        vis,
+        sig,
+        block,
+        ..
+    } = function;
+
+    // Generated code gets macro hygiene: its names can't clash with the app's, and
+    // lints treat it as generated, so they only check the app's own code.
+    let span = Span::mixed_site();
+
+    // Without a return type, the body can stay as it is.
+    let ReturnType::Type(_, return_type) = &sig.output else {
+        return Ok(quote_spanned! {span=>
+            #(#attrs)*
+            #vis #sig {
+                let _flare = #krate::init(#config);
+                #block
+            }
+        });
+    };
+
+    // With a return type, the body moves into a closure, so `return` and `?` keep
+    // working, and the result can be checked before it is returned. A closure, not
+    // an inner function, because lints like `clippy::unnecessary_wraps` would check
+    // an inner function as if the app had written it.
+    let call = if sig.asyncness.is_some() {
+        quote_spanned!(span=> (async move || -> #return_type #block)().await)
+    } else {
+        quote_spanned!(span=> (move || -> #return_type #block)())
+    };
+    let report = returns_result(return_type).then(|| {
+        quote_spanned! {span=>
+            if let ::core::result::Result::Err(error) = &result {
+                #krate::__report_main_error!(error);
+            }
+        }
+    });
+
+    Ok(quote_spanned! {span=>
+        #(#attrs)*
+        #vis #sig {
+            let _flare = #krate::init(#config);
+            let result: #return_type = #call;
+            #report
+            result
+        }
+    })
+}
+
+/// Builds the config: the `config` function or `config!()`, with the attribute
+/// arguments on top.
+fn config_expression(options: &Options, krate: &Path) -> TokenStream2 {
+    let mut config = options
+        .config
+        .as_ref()
+        .map_or_else(|| quote!(#krate::config!()), |function| quote!(#function()));
+
+    if let Some(environment) = &options.environment {
+        config = quote!(#config.environment(#environment));
+    }
+    if let Some(rate) = options.traces_sample_rate {
+        config = quote!(#config.traces_sample_rate(#rate));
+    }
+    if let Some(debug) = &options.debug {
+        config = quote!(#config.debug(#debug));
+    }
+
+    config
+}
+
+/// Whether the return type is a `Result`, also through aliases like
+/// `anyhow::Result<()>` or `io::Result<()>`.
+fn returns_result(return_type: &Type) -> bool {
+    match return_type {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Result"),
+        _ => false,
+    }
+}

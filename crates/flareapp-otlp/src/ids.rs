@@ -1,0 +1,110 @@
+use std::fmt;
+
+use serde::{Serialize, Serializer};
+
+/// The id of a trace: 16 random bytes. JSON shows it as 32 lowercase hex characters.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TraceId([u8; 16]);
+
+/// The id of a span: 8 random bytes. JSON shows it as 16 lowercase hex characters.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SpanId([u8; 8]);
+
+impl TraceId {
+    /// Creates a random id. It is never all zeros, because OTLP treats an all-zero
+    /// id as invalid.
+    pub fn random() -> Self {
+        Self(fastrand::u128(1..).to_be_bytes())
+    }
+
+    /// Creates an id from its bytes, for example from an incoming `traceparent`
+    /// header.
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// Reads an id from 32 lowercase hex characters, like in a `traceparent` header.
+    /// Returns `None` for anything else, and for the all-zero id.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        parse_hex(hex).map(Self).filter(|id| id.0 != [0; 16])
+    }
+}
+
+impl SpanId {
+    /// Creates a random id. It is never all zeros, because OTLP treats an all-zero
+    /// id as invalid.
+    pub fn random() -> Self {
+        Self(fastrand::u64(1..).to_be_bytes())
+    }
+
+    /// Creates an id from its bytes, for example from an incoming `traceparent`
+    /// header.
+    pub const fn from_bytes(bytes: [u8; 8]) -> Self {
+        Self(bytes)
+    }
+
+    /// Reads an id from 16 lowercase hex characters, like in a `traceparent` header.
+    /// Returns `None` for anything else, and for the all-zero id.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        parse_hex(hex).map(Self).filter(|id| id.0 != [0; 8])
+    }
+}
+
+/// Reads exactly `N` bytes from `2 * N` lowercase hex characters.
+fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    if hex.len() != N * 2
+        || !hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+
+    let mut bytes = [0; N];
+    for (byte, pair) in bytes.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(bytes)
+}
+
+/// Writes bytes as lowercase hex, two characters for each byte.
+fn write_hex(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
+    bytes.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+}
+
+impl fmt::Display for TraceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_hex(f, &self.0)
+    }
+}
+
+impl fmt::Display for SpanId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_hex(f, &self.0)
+    }
+}
+
+impl fmt::Debug for TraceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TraceId({self})")
+    }
+}
+
+impl fmt::Debug for SpanId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SpanId({self})")
+    }
+}
+
+impl Serialize for TraceId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl Serialize for SpanId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}

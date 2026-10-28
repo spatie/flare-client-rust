@@ -1,0 +1,59 @@
+use std::time::Duration;
+
+use super::{Request, Response, Transport, TransportError};
+
+/// We only read the response body for debug output, so we read at most 16 KB of it.
+const MAX_BODY_BYTES: u64 = 16 * 1024;
+
+/// The default transport. Sends requests with the `ureq` HTTP client.
+#[derive(Debug)]
+pub(crate) struct UreqTransport {
+    agent: ureq::Agent,
+}
+
+impl UreqTransport {
+    /// Creates a transport whose requests time out after `timeout`.
+    pub(crate) fn new(timeout: Duration) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+
+        Self { agent }
+    }
+}
+
+impl Transport for UreqTransport {
+    fn send(&self, request: &Request) -> Result<Response, TransportError> {
+        let mut builder = self.agent.post(&request.url);
+        for (name, value) in &request.headers {
+            builder = builder.header(*name, value.as_str());
+        }
+
+        let mut response = builder
+            .send(request.body.as_slice())
+            .map_err(TransportError::new)?;
+
+        let mut result = Response::new(response.status().as_u16());
+
+        if let Some(value) = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+        {
+            result = result.with_retry_after_header(value);
+        }
+
+        // Reading the body lets ureq reuse the connection for the next request. If
+        // reading fails, nothing changes, because we already have the status.
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
+
+        Ok(result.with_body(body))
+    }
+}

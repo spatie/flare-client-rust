@@ -1,0 +1,39 @@
+//! The OTLP data model for the Flare client: the types that describe log records and
+//! spans, and their JSON encoding.
+//!
+//! OTLP is the OpenTelemetry protocol, the standard format for logs and traces. The
+//! types follow `opentelemetry-proto` version 1.11. The JSON follows the OTLP/JSON
+//! rules, with two choices that Flare's ingress requires. Every OTLP receiver
+//! accepts them too.
+//!
+//! - 64-bit integers, like timestamps, are written as JSON numbers, not as strings.
+//! - Fields with default values are always written: empty lists, zero counts, and
+//!   `parentSpanId: null` for a span without a parent.
+//!
+//! Applications don't use this crate directly. It is used by `flareapp-core` and the
+//! Flare integrations.
+
+mod common;
+mod ids;
+mod logs;
+mod trace;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use common::{AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, Resource};
+pub use ids::{SpanId, TraceId};
+pub use logs::{LogRecord, Severity, encode_logs};
+pub use trace::{Event, Link, Span, SpanKind, Status, StatusCode, encode_traces};
+
+/// Returns the current time in nanoseconds since 1 January 1970, the Unix epoch.
+/// Returns `0` when the system clock is set to a date before 1970.
+pub fn now_unix_nanos() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+        })
+}
+
+#[cfg(test)]
+mod tests;

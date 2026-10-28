@@ -1,0 +1,26 @@
+[package]
+name = "flareapp-core"
+description = "The core of the Flare client: config, the client, and the worker thread that sends data."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+fastrand.workspace = true
+flareapp-otlp.workspace = true
+gethostname.workspace = true
+httpdate.workspace = true
+pin-project-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+error: expected `true` or `false`
+ --> tests/ui/fail/wrong_value_type.rs:1:26
+  |
+1 | #[flareapp::main(debug = "yes")]
+  |                          ^^^^^

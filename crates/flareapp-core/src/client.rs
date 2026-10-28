@@ -1,0 +1,525 @@
+use std::fmt;
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::config::{BeforeSend, Config};
+use crate::debug::flare_debug;
+use crate::report::{Report, ReportId};
+use crate::scope;
+use crate::time::later;
+use crate::worker::{Message, Worker};
+use flareapp_otlp::{LogRecord, Span};
+
+/// The global Flare client.
+///
+/// [`init`] stores the client here, and public functions like [`flush`] read it
+/// from here. It is `None` before `init` runs, after the [`Guard`] is dropped,
+/// and when Flare is disabled.
+static CLIENT: RwLock<Option<Arc<Client>>> = RwLock::new(None);
+
+/// A function that sees every report before it is queued. See
+/// [`set_report_listener`].
+static REPORT_LISTENER: OnceLock<fn(&Report)> = OnceLock::new();
+
+/// Sets a function that sees every report on the thread that made it, just before
+/// the report is queued. Only the first call has an effect.
+///
+/// The `tracing` integration uses this to add the error to the current span.
+pub fn set_report_listener(listener: fn(&Report)) {
+    let _ = REPORT_LISTENER.set(listener);
+}
+
+/// The name of the worker thread.
+const WORKER_THREAD_NAME: &str = "flare-worker";
+
+/// Hands telemetry to the worker thread and controls the thread's lifetime.
+///
+/// The client puts records on a queue. The worker thread takes them off the
+/// queue, groups them into batches and sends them to Flare.
+///
+/// Applications use [`init`], which creates the global client. Integrations get
+/// it with [`current`].
+pub struct Client {
+    sender: SyncSender<Message>,
+    debug: bool,
+    shutdown_timeout: Duration,
+    before_send: Option<BeforeSend>,
+    app_crates: Vec<String>,
+    application_path: Option<String>,
+    traces_sample_rate: f64,
+    worker: Mutex<Option<WorkerThread>>,
+}
+
+/// The worker thread, kept so the client can wait for it to stop.
+#[derive(Debug)]
+struct WorkerThread {
+    handle: JoinHandle<()>,
+    /// Gets a message when the worker thread has finished.
+    stopped: Receiver<()>,
+}
+
+impl Client {
+    /// Starts the worker thread and returns a client that sends to it.
+    ///
+    /// Returns `None` when Flare can't send anything: when no API key is set, when
+    /// no transport is set, or when the thread can't be started.
+    pub fn start(mut config: Config) -> Option<Self> {
+        let Some(api_key) = config.api_key_if_set().map(str::to_owned) else {
+            flare_debug!(config.debug, "no API key set, Flare is disabled");
+            return None;
+        };
+
+        let Some(transport) = config.transport.take() else {
+            flare_debug!(config.debug, "no transport set, Flare is disabled");
+            return None;
+        };
+
+        let worker = Worker::new(&config, transport, &api_key);
+        let (sender, messages) = mpsc::sync_channel(config.queue_capacity);
+        let (stop_signal, stopped) = mpsc::sync_channel(1);
+
+        let spawned = thread::Builder::new()
+            .name(WORKER_THREAD_NAME.to_owned())
+            .spawn(move || {
+                worker.run(&messages);
+                let _ = stop_signal.send(());
+            });
+
+        match spawned {
+            Ok(handle) => Some(Self {
+                sender,
+                debug: config.debug,
+                shutdown_timeout: config.shutdown_timeout,
+                before_send: config.before_send,
+                app_crates: config.app_crates,
+                application_path: config.application_path,
+                traces_sample_rate: config.traces_sample_rate,
+                worker: Mutex::new(Some(WorkerThread { handle, stopped })),
+            }),
+            Err(error) => {
+                flare_debug!(config.debug, "could not start the worker thread: {error}");
+                None
+            }
+        }
+    }
+
+    /// Queues a log record for sending. Returns right away.
+    pub fn send_log(&self, record: LogRecord) {
+        self.send(Message::Log(record));
+    }
+
+    /// Queues all finished spans of one trace for sending. Returns right away.
+    ///
+    /// Flare drops a span when its parent isn't in the same request, so the
+    /// spans of a trace always go out together.
+    pub fn send_trace(&self, spans: Vec<Span>) {
+        if !spans.is_empty() {
+            self.send(Message::Trace(spans));
+        }
+    }
+
+    /// Returns the share of traces to send, from 0.0 (none) to 1.0 (all).
+    pub fn traces_sample_rate(&self) -> f64 {
+        self.traces_sample_rate
+    }
+
+    /// Queues an error report for sending. Returns right away.
+    ///
+    /// Adds the current scope first, then runs the `before_send` hook. Returns the
+    /// tracking id, or `None` when the hook dropped the report.
+    pub fn send_report(&self, mut report: Report) -> Option<ReportId> {
+        report.attach(scope::current_scope(), self.application_path.clone());
+
+        if let Some(before_send) = &self.before_send
+            && !before_send(&mut report)
+        {
+            return None;
+        }
+
+        if let Some(listener) = REPORT_LISTENER.get() {
+            listener(&report);
+        }
+
+        let id = report.id();
+        self.send(Message::Report(Box::new(report)));
+        Some(id)
+    }
+
+    /// Queues an error report and waits until it is sent, or until the shutdown
+    /// timeout has passed.
+    ///
+    /// The panic integration uses this: after a panic, the process may end right
+    /// away.
+    pub fn send_report_and_wait(&self, report: Report) -> Option<ReportId> {
+        let id = self.send_report(report)?;
+        self.flush(self.shutdown_timeout);
+        Some(id)
+    }
+
+    /// Returns the crates whose frames count as application code.
+    pub fn app_crates(&self) -> &[String] {
+        &self.app_crates
+    }
+
+    /// Returns the root folder of the application, when it is known.
+    pub fn application_path(&self) -> Option<&str> {
+        self.application_path.as_deref()
+    }
+
+    /// Puts a message on the queue without waiting.
+    ///
+    /// When the queue is full, the message is dropped. That way, a slow network
+    /// never slows down the application.
+    fn send(&self, message: Message) {
+        if let Err(TrySendError::Full(_)) = self.sender.try_send(message) {
+            flare_debug!(self.debug, "queue full, dropped a record");
+        }
+    }
+
+    /// Waits until the worker thread has sent everything in the queue, or until
+    /// `timeout` has passed. Returns `true` when everything was sent.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        self.flush_until(later(Instant::now(), timeout))
+    }
+
+    /// Same as [`Client::flush`], but with an end time instead of a duration.
+    fn flush_until(&self, deadline: Instant) -> bool {
+        let (done, finished) = mpsc::sync_channel(1);
+        let mut message = Message::Flush { done, deadline };
+
+        // The queue can be full. The worker thread empties it while it works, so
+        // we try again until the deadline.
+        loop {
+            match self.sender.try_send(message) {
+                Ok(()) => break,
+                Err(TrySendError::Full(returned)) if Instant::now() < deadline => {
+                    message = returned;
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return false,
+            }
+        }
+
+        finished
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok()
+    }
+
+    /// Sends everything that is still queued, then stops the worker thread.
+    ///
+    /// Waits at most `shutdown_timeout` in total. When the worker thread is still
+    /// busy after that, for example on a slow network, it is left to finish on
+    /// its own.
+    fn close(&self) {
+        let deadline = later(Instant::now(), self.shutdown_timeout);
+
+        if !self.flush_until(deadline) {
+            flare_debug!(
+                self.debug,
+                "shutdown timeout reached, some data was not sent"
+            );
+        }
+
+        let _ = self.sender.try_send(Message::Shutdown);
+
+        let worker = self
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+
+        if let Some(worker) = worker {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if worker.stopped.recv_timeout(remaining).is_ok() {
+                let _ = worker.handle.join();
+            }
+        }
+    }
+}
+
+/// Returns `true` on the worker thread. Integrations use this to skip their work
+/// there: waiting on the worker from the worker itself would hang.
+pub fn is_worker_thread() -> bool {
+    thread::current().name() == Some(WORKER_THREAD_NAME)
+}
+
+/// Returns the global client, or `None` when Flare isn't running.
+pub fn current() -> Option<Arc<Client>> {
+    CLIENT
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Starts Flare and returns a guard that keeps it running.
+///
+/// Without an API key, Flare stays disabled. All functions still work, but they
+/// do nothing.
+///
+/// Keep the guard until your program ends. When the guard is dropped, it sends
+/// the queued data and stops Flare.
+///
+/// The config needs a [`Transport`](crate::Transport). The `flareapp` crate sets
+/// its default HTTP client before it calls this function.
+pub fn init(config: Config) -> Guard {
+    let client = Client::start(config).map(Arc::new);
+
+    CLIENT
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone_from(&client);
+
+    Guard { client }
+}
+
+/// Waits until all queued logs and spans are sent, or until `timeout` has passed.
+///
+/// Returns `true` when everything was sent. When Flare is disabled, nothing is
+/// queued, so it also returns `true`.
+pub fn flush(timeout: Duration) -> bool {
+    current().is_none_or(|client| client.flush(timeout))
+}
+
+/// Keeps Flare running until it is dropped. [`init`] returns it.
+///
+/// When the guard is dropped, it sends the queued data, waiting at most
+/// [`Config::shutdown_timeout`], and then stops Flare.
+#[must_use = "Flare stops when the guard is dropped; keep it with `let _flare = …`"]
+pub struct Guard {
+    client: Option<Arc<Client>>,
+}
+
+impl Guard {
+    /// Returns `true` when Flare is running. Flare is disabled when no API key is set.
+    pub fn is_enabled(&self) -> bool {
+        self.client.is_some()
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let Some(client) = self.client.take() else {
+            return;
+        };
+
+        {
+            let mut installed = CLIENT.write().unwrap_or_else(PoisonError::into_inner);
+            // When `init` was called again, the global client is a newer one.
+            // Only remove the global client when it is still ours.
+            if installed
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &client))
+            {
+                *installed = None;
+            }
+        }
+
+        client.close();
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("debug", &self.debug)
+            .field("shutdown_timeout", &self.shutdown_timeout)
+            .field("before_send", &self.before_send.is_some())
+            .field("app_crates", &self.app_crates)
+            .field("application_path", &self.application_path)
+            .field("traces_sample_rate", &self.traces_sample_rate)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Guard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Guard")
+            .field("enabled", &self.is_enabled())
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flareapp_otlp::Severity;
+
+    use crate::test_support::{FakeTransport, json, span};
+    use crate::transport::{Response, Signal};
+    use crate::worker::RetryPolicy;
+
+    const WAIT: Duration = Duration::from_secs(2);
+
+    fn config(transport: &FakeTransport) -> Config {
+        Config::new()
+            .api_key("secret")
+            .endpoint("https://ingress.test/")
+            .batch_interval(Duration::from_secs(60))
+            .transport(transport.clone())
+            .retry(RetryPolicy {
+                max_retries: 3,
+                base_delay: Duration::from_millis(1),
+                max_delay: Duration::from_millis(1),
+            })
+    }
+
+    fn log(body: &str) -> LogRecord {
+        LogRecord::new(Severity::Info, body.to_owned())
+    }
+
+    fn record_count(request: &crate::transport::Request) -> usize {
+        json(request)["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            .as_array()
+            .map_or(0, Vec::len)
+    }
+
+    #[test]
+    fn is_disabled_without_an_api_key() {
+        let transport = FakeTransport::default();
+
+        assert!(Client::start(config(&transport).api_key("")).is_none());
+    }
+
+    #[test]
+    fn sends_logs_in_one_batch_on_flush() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+        client.send_log(log("two"));
+        client.send_log(log("three"));
+
+        assert!(client.flush(WAIT));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].signal, Signal::Logs);
+        assert_eq!(requests[0].url, "https://ingress.test/v1/logs");
+        assert!(
+            requests[0]
+                .headers
+                .contains(&("x-api-token", "secret".to_owned()))
+        );
+        assert!(
+            requests[0]
+                .headers
+                .contains(&("content-type", "application/json".to_owned()))
+        );
+        assert_eq!(record_count(&requests[0]), 3);
+    }
+
+    #[test]
+    fn sends_full_batches_without_waiting() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport).batch_size(2)).unwrap();
+
+        for body in ["one", "two", "three", "four"] {
+            client.send_log(log(body));
+        }
+
+        let requests = transport.wait_for_requests(2, WAIT);
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| record_count(request) == 2));
+    }
+
+    #[test]
+    fn sends_after_the_batch_interval() {
+        let transport = FakeTransport::default();
+        let client =
+            Client::start(config(&transport).batch_interval(Duration::from_millis(20))).unwrap();
+
+        client.send_log(log("one"));
+
+        assert_eq!(transport.wait_for_requests(1, WAIT).len(), 1);
+    }
+
+    #[test]
+    fn sends_spans_to_the_traces_endpoint() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_trace(vec![span()]);
+
+        assert!(client.flush(WAIT));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url, "https://ingress.test/v1/traces");
+        assert!(json(&requests[0])["resourceSpans"][0]["scopeSpans"][0]["spans"][0].is_object());
+    }
+
+    #[test]
+    fn retries_temporary_failures() {
+        let transport = FakeTransport::default();
+        transport
+            .respond_with(Response::new(503))
+            .fail_with("connection reset");
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.body == requests[0].body)
+        );
+    }
+
+    #[test]
+    fn gives_up_after_three_retries() {
+        let transport = FakeTransport::default();
+        for _ in 0..5 {
+            transport.respond_with(Response::new(503));
+        }
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
+        assert_eq!(transport.requests().len(), 4);
+    }
+
+    #[test]
+    fn does_not_retry_rejected_requests() {
+        let transport = FakeTransport::default();
+        transport.respond_with(Response::new(422));
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
+        assert_eq!(transport.requests().len(), 1);
+    }
+
+    #[test]
+    fn waits_for_retry_after_without_blocking() {
+        let transport = FakeTransport::default();
+        transport.respond_with(Response::new(429).with_retry_after_header("60"));
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+        assert!(!client.flush(Duration::from_millis(100)));
+
+        // The worker still answers while it waits to retry.
+        client.send_trace(vec![span()]);
+        assert!(!client.flush(Duration::from_millis(100)));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].signal, Signal::Traces);
+    }
+
+    #[test]
+    fn dropping_the_guard_sends_queued_data() {
+        let transport = FakeTransport::default();
+        let guard = init(config(&transport));
+
+        current().unwrap().send_log(log("one"));
+        drop(guard);
+
+        assert_eq!(transport.requests().len(), 1);
+        assert!(current().is_none());
+    }
+}
