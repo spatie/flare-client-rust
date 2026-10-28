@@ -41,6 +41,7 @@ pub struct Config {
     pub(crate) before_send: Option<BeforeSend>,
     pub(crate) app_crates: Vec<String>,
     pub(crate) application_path: Option<String>,
+    pub(crate) traces_sample_rate: f64,
 }
 
 impl Config {
@@ -65,6 +66,7 @@ impl Config {
             before_send: None,
             app_crates: Vec::new(),
             application_path: None,
+            traces_sample_rate: 0.0,
         }
     }
 
@@ -190,6 +192,20 @@ impl Config {
         self
     }
 
+    /// Turns tracing on and sets the share of traces to send: from 0.0 (none, the
+    /// default) to 1.0 (all). Flare's PHP client uses 0.1.
+    ///
+    /// The decision is made once per trace, at its first span. When an incoming
+    /// request carries a `traceparent` header, the caller's decision wins.
+    pub fn traces_sample_rate(mut self, rate: f64) -> Self {
+        self.traces_sample_rate = if rate.is_nan() {
+            0.0
+        } else {
+            rate.clamp(0.0, 1.0)
+        };
+        self
+    }
+
     /// Sets the transport that `make` creates, but only when no transport is set.
     ///
     /// `make` gets the request timeout from [`Config::timeout`]. The `flareapp`
@@ -241,6 +257,7 @@ impl fmt::Debug for Config {
             .field("before_send", &self.before_send.is_some())
             .field("app_crates", &self.app_crates)
             .field("application_path", &self.application_path)
+            .field("traces_sample_rate", &self.traces_sample_rate)
             .finish_non_exhaustive()
     }
 }

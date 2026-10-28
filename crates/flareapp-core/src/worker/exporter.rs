@@ -161,6 +161,7 @@ impl Exporter {
 mod tests {
     use super::*;
     use crate::test_support::FakeTransport;
+    use crate::worker::Trace;
     use flareapp_otlp::{LogRecord, Severity};
 
     fn exporter() -> Exporter {
@@ -181,6 +182,33 @@ mod tests {
         };
 
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn splits_batches_between_traces_not_inside_them() {
+        let span = |name: &str| {
+            let mut span = crate::test_support::span();
+            span.name = name.to_owned().into();
+            span
+        };
+        let big = "x".repeat(MAX_BATCH_BYTES / 2);
+        let traces = [
+            Trace(vec![span(&big), span("child")]),
+            Trace(vec![span(&big), span("child")]),
+        ];
+
+        let Encoded::Body { count, body } = exporter().encode(&traces) else {
+            panic!("expected a body");
+        };
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(
+            json["resourceSpans"][0]["scopeSpans"][0]["spans"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
     }
 
     #[test]

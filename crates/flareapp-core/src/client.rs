@@ -1,6 +1,6 @@
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,18 @@ use flareapp_otlp::{LogRecord, Span};
 /// and when Flare is disabled.
 static CLIENT: RwLock<Option<Arc<Client>>> = RwLock::new(None);
 
+/// A function that sees every report before it is queued. See
+/// [`set_report_listener`].
+static REPORT_LISTENER: OnceLock<fn(&Report)> = OnceLock::new();
+
+/// Sets a function that sees every report on the thread that made it, just before
+/// the report is queued. Only the first call has an effect.
+///
+/// The `tracing` integration uses this to add the error to the current span.
+pub fn set_report_listener(listener: fn(&Report)) {
+    let _ = REPORT_LISTENER.set(listener);
+}
+
 /// The name of the worker thread.
 const WORKER_THREAD_NAME: &str = "flare-worker";
 
@@ -36,6 +48,7 @@ pub struct Client {
     before_send: Option<BeforeSend>,
     app_crates: Vec<String>,
     application_path: Option<String>,
+    traces_sample_rate: f64,
     worker: Mutex<Option<WorkerThread>>,
 }
 
@@ -82,6 +95,7 @@ impl Client {
                 before_send: config.before_send,
                 app_crates: config.app_crates,
                 application_path: config.application_path,
+                traces_sample_rate: config.traces_sample_rate,
                 worker: Mutex::new(Some(WorkerThread { handle, stopped })),
             }),
             Err(error) => {
@@ -96,9 +110,19 @@ impl Client {
         self.send(Message::Log(record));
     }
 
-    /// Queues a finished span for sending. Returns right away.
-    pub fn send_span(&self, span: Span) {
-        self.send(Message::Span(span));
+    /// Queues all finished spans of one trace for sending. Returns right away.
+    ///
+    /// Flare drops a span when its parent isn't in the same request, so the
+    /// spans of a trace always go out together.
+    pub fn send_trace(&self, spans: Vec<Span>) {
+        if !spans.is_empty() {
+            self.send(Message::Trace(spans));
+        }
+    }
+
+    /// Returns the share of traces to send, from 0.0 (none) to 1.0 (all).
+    pub fn traces_sample_rate(&self) -> f64 {
+        self.traces_sample_rate
     }
 
     /// Queues an error report for sending. Returns right away.
@@ -112,6 +136,10 @@ impl Client {
             && !before_send(&mut report)
         {
             return None;
+        }
+
+        if let Some(listener) = REPORT_LISTENER.get() {
+            listener(&report);
         }
 
         let id = report.id();
@@ -300,6 +328,7 @@ impl fmt::Debug for Client {
             .field("before_send", &self.before_send.is_some())
             .field("app_crates", &self.app_crates)
             .field("application_path", &self.application_path)
+            .field("traces_sample_rate", &self.traces_sample_rate)
             .finish_non_exhaustive()
     }
 }
@@ -410,7 +439,7 @@ mod tests {
         let transport = FakeTransport::default();
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_span(span());
+        client.send_trace(vec![span()]);
 
         assert!(client.flush(WAIT));
         let requests = transport.requests();
@@ -475,7 +504,7 @@ mod tests {
         assert!(!client.flush(Duration::from_millis(100)));
 
         // The worker still answers while it waits to retry.
-        client.send_span(span());
+        client.send_trace(vec![span()]);
         assert!(!client.flush(Duration::from_millis(100)));
         let requests = transport.requests();
         assert_eq!(requests.len(), 2);

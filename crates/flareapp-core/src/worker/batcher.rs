@@ -64,7 +64,12 @@ impl Batchable for Report {
     }
 }
 
-impl Batchable for Span {
+/// All finished spans of one trace. Flare drops a span when its parent isn't in
+/// the same request, so a trace is never split over two requests.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Trace(pub(crate) Vec<Span>);
+
+impl Batchable for Trace {
     const SIGNAL: Signal = Signal::Traces;
     // Flare accepts 15 trace requests per minute for each API key.
     const MIN_INTERVAL: Duration = Duration::from_secs(5);
@@ -74,7 +79,7 @@ impl Batchable for Span {
         scope: &InstrumentationScope,
         records: &[Self],
     ) -> serde_json::Result<Vec<u8>> {
-        encode_traces(resource, scope, records)
+        encode_traces(resource, scope, records.iter().flat_map(|trace| &trace.0))
     }
 }
 
@@ -275,12 +280,14 @@ mod tests {
     #[test]
     fn waits_between_trace_requests() {
         let now = Instant::now();
-        let mut batcher = Batcher::<Span>::new(&config().batch_size(1));
+        let mut batcher = Batcher::<Trace>::new(&config().batch_size(1));
         batcher.last_sent = Some(now);
         batcher.oldest = Some(now);
-        batcher.records.push_back(crate::test_support::span());
+        batcher
+            .records
+            .push_back(Trace(vec![crate::test_support::span()]));
 
-        assert_eq!(batcher.next_send_at(false), Some(now + Span::MIN_INTERVAL));
+        assert_eq!(batcher.next_send_at(false), Some(now + Trace::MIN_INTERVAL));
     }
 
     #[test]

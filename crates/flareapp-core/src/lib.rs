@@ -23,7 +23,7 @@ mod worker;
 #[cfg(test)]
 mod test_support;
 
-pub use client::{Client, Guard, current, flush, init, is_worker_thread};
+pub use client::{Client, Guard, current, flush, init, is_worker_thread, set_report_listener};
 pub use config::Config;
 pub use level::Level;
 pub use log_line::{LogLine, u64_field};
