@@ -1,0 +1,33 @@
+[package]
+name = "flareapp-tower"
+description = "Tower middleware that gives each request its own Flare scope and trace."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+axum = ["dep:axum"]
+
+[dependencies]
+axum = { workspace = true, optional = true }
+flareapp-core.workspace = true
+flareapp-tracing.workspace = true
+http.workspace = true
+pin-project-lite.workspace = true
+serde_json.workspace = true
+tower-layer.workspace = true
+tower-service.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+tracing-subscriber = { workspace = true, features = ["registry"] }
+
+[lints]
+workspace = true
