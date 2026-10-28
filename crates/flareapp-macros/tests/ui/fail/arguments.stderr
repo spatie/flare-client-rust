@@ -1,0 +1,5 @@
+error: `#[flareapp::main]` only works on functions without arguments, like `main`
+ --> tests/ui/fail/arguments.rs:2:10
+  |
+2 | fn start(port: u16) {
+  |          ^^^^^^^^^

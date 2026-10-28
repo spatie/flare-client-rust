@@ -1,0 +1,5 @@
+error: the sample rate must be between 0.0 and 1.0
+ --> tests/ui/fail/sample_rate_out_of_range.rs:1:39
+  |
+1 | #[flareapp::main(traces_sample_rate = 1.5)]
+  |                                       ^^^

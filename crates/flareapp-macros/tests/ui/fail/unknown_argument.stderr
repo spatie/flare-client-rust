@@ -1,0 +1,5 @@
+error: unknown argument `enviroment`, expected one of: environment, traces_sample_rate, debug, config, crate
+ --> tests/ui/fail/unknown_argument.rs:1:18
+  |
+1 | #[flareapp::main(enviroment = "production")]
+  |                  ^^^^^^^^^^
