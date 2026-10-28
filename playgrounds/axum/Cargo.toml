@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 axum = "0.8.9"
 dotenvy = "0.15.7"
-flareapp = { path = "../../crates/flareapp" }
+flareapp = { path = "../../crates/flareapp", features = ["tracing"] }
 serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
 tracing = "0.1.44"

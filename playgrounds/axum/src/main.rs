@@ -10,12 +10,21 @@ use axum::Router;
 use axum::routing::get;
 use flareapp::{Level, User};
 use serde_json::json;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     // `.env` is optional: the variables may also come from the shell.
     let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(LevelFilter::INFO))
+        .with(
+            flareapp::tracing::layer()
+                .send_logs(tracing::Level::INFO)
+                .report_errors(true),
+        )
+        .init();
 
     let mut config = flareapp::config!().environment("local").debug(true);
     if let Ok(endpoint) = env::var("FLARE_ENDPOINT") {
@@ -39,7 +48,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/", get(|| async { "ok" }))
         .route("/error", get(error))
         .route("/panic", get(panic))
-        .route("/message", get(message));
+        .route("/message", get(message))
+        .route("/log", get(log));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     tracing::info!("listening on http://127.0.0.1:3000");
@@ -98,6 +108,18 @@ async fn message() -> String {
     let id = flareapp::report_message("Stock for TSHIRT-M is low", Level::Warning);
 
     format!("reported a message, id: {}", display_id(id))
+}
+
+/// Writes logs at every level. INFO and above are sent as logs and kept as
+/// breadcrumbs, and the `error!` line also becomes an error report.
+async fn log() -> &'static str {
+    tracing::trace!("looking up the cart");
+    tracing::debug!(items = 3, "cart loaded");
+    tracing::info!(order_id = 7, total = 49.95, "order placed");
+    tracing::warn!(order_id = 7, attempt = 2, "payment provider is slow");
+    tracing::error!(order_id = 7, provider = "mollie", "payment failed");
+
+    "wrote logs at every level"
 }
 
 fn display_id(id: Option<flareapp::ReportId>) -> String {
