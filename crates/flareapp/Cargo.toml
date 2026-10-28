@@ -1,0 +1,26 @@
+[package]
+name = "flareapp"
+description = "Report errors, logs and traces from Rust applications to Flare."
+documentation = "https://docs.rs/flareapp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["ureq"]
+ureq = ["dep:ureq"]
+
+[dependencies]
+flareapp-core.workspace = true
+ureq = { workspace = true, optional = true }
+
+[dev-dependencies]
+flareapp-otlp.workspace = true
+
+[lints]
+workspace = true
