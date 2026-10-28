@@ -1,8 +1,10 @@
+# WIP: Do not use yet
+
+See [`docs/design.md`](docs/design.md) for the design and the plan.
+
 # Flare client for Rust
 
 Report errors, logs and traces from Rust applications to [Flare](https://flareapp.io).
-
-> Work in progress. See [`docs/design.md`](docs/design.md) for the design and the plan.
 
 ## Usage
 
