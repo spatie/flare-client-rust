@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "playgrounds/axum"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/spatie/flare-client-rust"
+readme = "README.md"
+keywords = ["flare", "error-reporting", "opentelemetry", "logging", "tracing"]
+categories = ["development-tools::debugging"]
+
+[workspace.dependencies]
+flareapp-core = { path = "crates/flareapp-core", version = "0.1.0" }
+flareapp-otlp = { path = "crates/flareapp-otlp", version = "0.1.0" }
+
+fastrand = "2.5.0"
+gethostname = "1.1.0"
+httpdate = "1.0.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
+
+insta = { version = "1.49.0", features = ["json"] }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "logs"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unsafe_code = "deny"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.rustdoc]
+missing_crate_level_docs = "warn"
+unescaped_backticks = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+must_use_candidate = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+multiple_crate_versions = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+indexing_slicing = "warn"
+string_slice = "warn"
+exit = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+map_err_ignore = "warn"
+impl_trait_in_params = "warn"
