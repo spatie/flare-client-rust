@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::debug::flare_debug;
 use crate::report::Report;
 use crate::transport::Transport;
 use crate::worker::RetryPolicy;
@@ -46,12 +47,26 @@ pub struct Config {
 }
 
 impl Config {
-    /// Creates a config with the default settings.
+    /// Creates a config with the default settings, filled in from these
+    /// environment variables when they are set:
     ///
-    /// Reads the API key from the `FLARE_KEY` environment variable, when it is set.
+    /// | Variable | Setting |
+    /// |---|---|
+    /// | `FLARE_KEY` | [`Config::api_key`] |
+    /// | `FLARE_ENVIRONMENT` | [`Config::environment`] |
+    /// | `FLARE_TRACES_SAMPLE_RATE` | [`Config::traces_sample_rate`], like `0.1` |
+    /// | `FLARE_ENDPOINT` | [`Config::endpoint`] |
+    /// | `FLARE_DEBUG` | [`Config::debug`]: `true` or `1` |
+    ///
+    /// Settings you make in code afterwards win over these variables. The variables
+    /// are read here, so load a `.env` file before calling this.
     pub fn new() -> Self {
+        Self::defaults().with_environment(|name| env::var(name).ok())
+    }
+
+    fn defaults() -> Self {
         Self {
-            api_key: env::var("FLARE_KEY").ok(),
+            api_key: None,
             endpoint: DEFAULT_ENDPOINT.to_owned(),
             service_name: None,
             service_version: None,
@@ -238,6 +253,33 @@ impl Config {
     }
 
     /// Returns the API key, or `None` when it is missing or empty.
+    /// Fills in settings from environment variables. `lookup` reads one variable;
+    /// tests pass their own, so they don't change the real environment.
+    fn with_environment<F: Fn(&str) -> Option<String>>(mut self, lookup: F) -> Self {
+        if let Some(key) = lookup("FLARE_KEY") {
+            self = self.api_key(key);
+        }
+        if let Some(environment) = lookup("FLARE_ENVIRONMENT") {
+            self = self.environment(environment);
+        }
+        if let Some(endpoint) = lookup("FLARE_ENDPOINT") {
+            self = self.endpoint(endpoint);
+        }
+        if let Some(debug) = lookup("FLARE_DEBUG") {
+            self.debug = matches!(debug.trim(), "true" | "1");
+        }
+        if let Some(rate) = lookup("FLARE_TRACES_SAMPLE_RATE") {
+            match rate.trim().parse::<f64>() {
+                Ok(rate) => self = self.traces_sample_rate(rate),
+                Err(_) => flare_debug!(
+                    self.debug,
+                    "FLARE_TRACES_SAMPLE_RATE is not a number, ignored: {rate}"
+                ),
+            }
+        }
+        self
+    }
+
     pub(crate) fn api_key_if_set(&self) -> Option<&str> {
         self.api_key.as_deref().filter(|key| !key.is_empty())
     }
@@ -270,5 +312,54 @@ impl fmt::Debug for Config {
             .field("traces_sample_rate", &self.traces_sample_rate)
             .field("framework", &self.framework)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn from<const N: usize>(variables: [(&str, &str); N]) -> Config {
+        Config::defaults().with_environment(|name| {
+            variables
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn reads_settings_from_environment_variables() {
+        let config = from([
+            ("FLARE_KEY", "secret"),
+            ("FLARE_ENVIRONMENT", "staging"),
+            ("FLARE_TRACES_SAMPLE_RATE", "0.25"),
+            ("FLARE_ENDPOINT", "http://localhost:4318/"),
+            ("FLARE_DEBUG", "1"),
+        ]);
+
+        assert_eq!(config.api_key_if_set(), Some("secret"));
+        assert_eq!(config.environment.as_deref(), Some("staging"));
+        assert!((config.traces_sample_rate - 0.25).abs() < f64::EPSILON);
+        assert_eq!(config.endpoint, "http://localhost:4318");
+        assert!(config.debug);
+    }
+
+    #[test]
+    fn ignores_invalid_values() {
+        let config = from([
+            ("FLARE_TRACES_SAMPLE_RATE", "often"),
+            ("FLARE_DEBUG", "yes"),
+        ]);
+
+        assert!(config.traces_sample_rate.abs() < f64::EPSILON);
+        assert!(!config.debug);
+    }
+
+    #[test]
+    fn code_wins_over_environment_variables() {
+        let config = from([("FLARE_ENVIRONMENT", "staging")]).environment("production");
+
+        assert_eq!(config.environment.as_deref(), Some("production"));
     }
 }
