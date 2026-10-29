@@ -59,12 +59,14 @@ let _flare = flareapp::init(flareapp::config!());
 
 ### Release builds
 
-Flare resolves stack traces in your application, so release builds need debug line info. Without it, frames have function names but no files or lines.
+Flare resolves stack traces in your application, so release builds need debug info. Without it, frames have function names but no files or lines.
 
 ```toml
 [profile.release]
-debug = "line-tables-only"
+debug = "limited"
 ```
+
+`"line-tables-only"` gives smaller binaries, but function names then lose their module, like `create` instead of `my_app::orders::OrderService::create`.
 
 ## Logs: `tracing` and `log`
 

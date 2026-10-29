@@ -6,15 +6,18 @@
 //! turns them into function names, files and lines, and decides which frames are
 //! your code.
 //!
-//! Release builds need debug line info for files and lines:
+//! Release builds need debug info for files, lines and full function names:
 //!
 //! ```toml
 //! [profile.release]
-//! debug = "line-tables-only"
+//! debug = "limited"
 //! ```
 //!
-//! Without it, frames still have function names.
+//! Without it, frames still have function names. With `"line-tables-only"`,
+//! frames have files and lines, but function names lose their module, like
+//! `create` instead of `my_app::orders::OrderService::create`.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use flareapp_core::{Client, Frame, ResolveFrames};
@@ -39,8 +42,14 @@ const INTERNAL_PREFIXES: &[&str] = &[
     "__rustc::",
 ];
 
+/// Crates whose frames are removed from the top of the stack, also when their
+/// function names have no module path.
+const INTERNAL_CRATES: &[&str] = &["backtrace", "anyhow"];
+
 /// Paths of source files that belong to the standard library or to dependencies.
-const DEPENDENCY_PATHS: &[&str] = &["/rustc/", "/.cargo/registry/", "/.cargo/git/", "/rustlib/"];
+/// Cargo's folders are matched without `.cargo`, because Docker images put them
+/// in `/usr/local/cargo`.
+const DEPENDENCY_PATHS: &[&str] = &["/rustc/", "/registry/src/", "/git/checkouts/", "/rustlib/"];
 
 /// A captured stack trace that isn't resolved yet.
 #[derive(Debug)]
@@ -100,7 +109,7 @@ impl ResolveFrames for Backtrace {
                     .map_or_else(|| "<unknown>".to_owned(), |name| format!("{name:#}"));
                 (name, symbol)
             })
-            .skip_while(|(name, _)| is_internal(name))
+            .skip_while(|(name, symbol)| is_internal(name, symbol.filename()))
             .map(|(name, symbol)| {
                 self.frames
                     .frame(&name, symbol.filename(), symbol.lineno(), symbol.colno())
@@ -113,7 +122,7 @@ impl ResolveFrames for TextBacktrace {
     fn resolve(self: Box<Self>) -> Vec<Frame> {
         parse_std_backtrace(&self.text)
             .into_iter()
-            .skip_while(|symbol| is_internal(&symbol.name))
+            .skip_while(|symbol| is_internal(&symbol.name, symbol.file.as_deref().map(Path::new)))
             .map(|symbol| {
                 self.frames.frame(
                     &symbol.name,
@@ -215,12 +224,13 @@ impl FrameBuilder {
     }
 }
 
-fn is_internal(name: &str) -> bool {
+fn is_internal(name: &str, file: Option<&Path>) -> bool {
     // Methods show up as `<backtrace::Backtrace>::create` or
     // `<&&flareapp::main_error::MainError<E> as …>::report`, so ignore the leading
     // `<` and `&`.
     let path = name.trim_start_matches(['<', '&']);
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
+        || file.is_some_and(is_internal_file)
         // The panic hook is called through `Box<dyn Fn>`.
         || (name.starts_with("<alloc::boxed::Box<") && name.contains("core::ops::function::Fn"))
         // anyhow's trait methods, like `<Result<T, E> as anyhow::Context<T, E>>::context`.
@@ -267,6 +277,33 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
 }
 
 /// Returns the crate a function belongs to: the first part of its name.
+/// Whether `file` is part of a dependency that captures stack traces, like the
+/// `backtrace` crate or Flare itself. Builds with `debug = "line-tables-only"`
+/// need this, because their function names have no module path.
+fn is_internal_file(file: &Path) -> bool {
+    is_dependency(file)
+        && crate_folder(file)
+            .is_some_and(|name| INTERNAL_CRATES.contains(&name) || name.starts_with("flareapp"))
+}
+
+fn is_dependency(file: &Path) -> bool {
+    let file = file.to_string_lossy();
+    DEPENDENCY_PATHS.iter().any(|path| file.contains(path))
+}
+
+/// The name of the crate folder that `file` is in, without the version, like
+/// `tokio` for `…/registry/src/index/tokio-1.54.1/src/runtime/park.rs`.
+fn crate_folder(file: &Path) -> Option<&str> {
+    let parts: Vec<&str> = file.iter().filter_map(OsStr::to_str).collect();
+    let src = parts.iter().rposition(|part| *part == "src")?;
+    let folder = *parts.get(src.checked_sub(1)?)?;
+
+    match folder.rsplit_once('-') {
+        Some((name, version)) if version.starts_with(|c: char| c.is_ascii_digit()) => Some(name),
+        _ => Some(folder),
+    }
+}
+
 fn crate_name(name: &str) -> &str {
     let name = name.trim_start_matches(['<', '&']);
     name.split("::").next().unwrap_or(name)
@@ -277,8 +314,7 @@ fn crate_name(name: &str) -> &str {
 /// for one of your types. Without a file, the crate name decides.
 fn is_application_frame(name: &str, file: Option<&Path>, app_crates: &[String]) -> bool {
     if let Some(file) = file {
-        let file = file.to_string_lossy();
-        return !DEPENDENCY_PATHS.iter().any(|path| file.contains(path));
+        return !is_dependency(file);
     }
 
     app_crates
@@ -350,26 +386,63 @@ mod tests {
 
     #[test]
     fn detects_internal_frames() {
-        assert!(is_internal("backtrace::backtrace::trace"));
+        assert!(is_internal("backtrace::backtrace::trace", None));
         assert!(is_internal(
-            "<backtrace::capture::Backtrace>::new_unresolved"
+            "<backtrace::capture::Backtrace>::new_unresolved",
+            None
         ));
-        assert!(is_internal("std::panicking::begin_panic_handler"));
-        assert!(is_internal("flareapp::report_error_with"));
+        assert!(is_internal("std::panicking::begin_panic_handler", None));
+        assert!(is_internal("flareapp::report_error_with", None));
         assert!(is_internal(
-            "flareapp_anyhow::report_with::<flareapp_anyhow::report::{closure#0}>"
+            "flareapp_anyhow::report_with::<flareapp_anyhow::report::{closure#0}>",
+            None
         ));
         assert!(is_internal(
-            "<alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call"
+            "<alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call",
+            None
         ));
-        assert!(!is_internal("my_app::main"));
+        assert!(!is_internal("my_app::main", None));
+    }
+
+    #[test]
+    fn frames_of_internal_crates_are_internal_without_a_module_path() {
+        let registry = "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
+        let backtrace = format!("{registry}/backtrace-0.3.77/src/backtrace/libunwind.rs");
+        let flareapp = format!("{registry}/flareapp-backtrace-0.1.0/src/lib.rs");
+        let tokio = format!("{registry}/tokio-1.54.1/src/runtime/park.rs");
+
+        assert!(is_internal("trace", Some(Path::new(&backtrace))));
+        assert!(is_internal("capture", Some(Path::new(&flareapp))));
+        assert!(!is_internal("block_on", Some(Path::new(&tokio))));
+        assert!(!is_internal("main", Some(Path::new("/app/src/main.rs"))));
+    }
+
+    #[test]
+    fn app_crates_with_an_internal_name_are_not_internal() {
+        let app = Path::new("/home/me/flareapp-demo/src/main.rs");
+
+        assert!(!is_internal("main", Some(app)));
+    }
+
+    #[test]
+    fn finds_the_crate_folder_of_a_file() {
+        let tokio =
+            Path::new("/home/me/.cargo/registry/src/index/tokio-1.54.1/src/runtime/park.rs");
+
+        assert_eq!(crate_folder(tokio), Some("tokio"));
+        assert_eq!(
+            crate_folder(Path::new("/app/crates/flareapp/src/lib.rs")),
+            Some("flareapp")
+        );
+        assert_eq!(crate_folder(Path::new("/app/main.rs")), None);
     }
 
     #[test]
     fn reporting_the_error_of_main_is_internal() {
         assert!(is_internal(
             "<&&flareapp::main_error::MainError<my_app::Failed> as \
-             flareapp::main_error::ReportMainError>::report"
+             flareapp::main_error::ReportMainError>::report",
+            None
         ));
     }
 
@@ -403,6 +476,13 @@ mod tests {
     #[test]
     fn dependencies_are_not_application_code() {
         let registry = Path::new("/home/me/.cargo/registry/src/tokio-1.54.1/src/lib.rs");
+
+        assert!(!is_application_frame("tokio::run", Some(registry), &[]));
+    }
+
+    #[test]
+    fn dependencies_in_docker_images_are_not_application_code() {
+        let registry = Path::new("/usr/local/cargo/registry/src/index/tokio-1.54.1/src/lib.rs");
 
         assert!(!is_application_frame("tokio::run", Some(registry), &[]));
     }

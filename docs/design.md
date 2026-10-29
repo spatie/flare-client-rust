@@ -253,18 +253,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 **Stack frames**:
 - **Capture**: the caller thread only takes raw addresses (`backtrace::Backtrace::new_unresolved`), which is cheap. Resolving names, files and lines happens on the worker thread.
 - **Names**: demangled. `app::orders::OrderService::create::h1a2b…` becomes module `app::orders::OrderService` and function `create`.
-- **In-app**: a frame is not in-app when its path is under `/rustc/` (std) or `~/.cargo/registry` / `~/.cargo/git` (dependencies). Frames from the panic and backtrace machinery are dropped. Config `in_app_include` / `in_app_exclude` lets users override this by crate name.
+- **In-app**: a frame is not in-app when its path contains `/rustc/` or `/rustlib/` (std) or `/registry/src/` / `/git/checkouts/` (dependencies). Cargo's folder is matched without `.cargo`, because Docker images use `/usr/local/cargo`. Frames from the panic and backtrace machinery are dropped. Config `in_app_include` / `in_app_exclude` lets users override this by crate name.
 - **Snippets**: not sent. A deployed app doesn't have its source files, so `codeSnippet` is always `null`. Code can only be shown once Flare has a debug-file and source upload (see "Parked").
 - **Arguments**: not possible, because Rust has no runtime reflection.
 
-**Release builds**: Flare has no debug-file upload for Rust, so frames are resolved in the client, and apps must ship with debug line info:
+**Release builds**: Flare has no debug-file upload for Rust, so frames are resolved in the client, and apps must ship with debug info:
 
 ```toml
 [profile.release]
-debug = "line-tables-only"
+debug = "limited"
 ```
 
-Without it, frames still have function names (release builds keep the symbol table), but no files or lines. Sentry needs debug info at build time too, but lets you strip it from the binary and upload it with `sentry-cli`; Sentry's servers then resolve the frames and show code from the uploaded sources. See "Parked" in section 16.
+Without it, frames still have function names (release builds keep the symbol table), but no files or lines. With `"line-tables-only"`, frames have files and lines, but function names have no module path (`create` instead of `my_app::orders::OrderService::create`). The internal frames at the top of the stack are then found by the crate folder of their file instead. Sentry needs debug info at build time too, but lets you strip it from the binary and upload it with `sentry-cli`; Sentry's servers then resolve the frames and show code from the uploaded sources. See "Parked" in section 16.
 
 ## 7. The `tracing` layer
 
