@@ -549,9 +549,14 @@ cargo clippy --workspace --all-targets --locked
 cargo clippy -p flareapp --all-targets --no-default-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
 cargo test --workspace --all-features --locked
+
+# Every feature alone and every pair of features, per crate.
+cargo hack clippy --workspace --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
+# Builds with Rust 1.88, the `rust-version` in Cargo.toml.
+cargo hack check --workspace --exclude axum-playground --rust-version --all-features --locked
 ```
 
-Later: `cargo hack clippy --workspace --feature-powerset --depth 2` for every pair of features, and `cargo hack check --workspace --rust-version` for the MSRV.
+The other checks only build a few feature sets. Code behind `#[cfg(feature = "…")]` can still break in a combination nobody built, like `tracing` without `backtrace`. The MSRV check proves that the `rust-version` we promise is true. It fails when we, or a dependency update, use something from a newer Rust.
 
 ## 14. Testing and docs
 

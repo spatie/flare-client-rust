@@ -46,6 +46,40 @@ jobs:
       - name: No default features
         run: cargo clippy -p flareapp --all-targets --no-default-features --locked
 
+  features:
+    name: Feature combinations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - uses: Swatinem/rust-cache@v2
+      # Every feature alone and every pair of features, per crate.
+      - run: cargo hack clippy --workspace --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
+
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-latest
+    env:
+      # Old compilers don't know all our lints, so only build errors count here.
+      CARGO_BUILD_WARNINGS: warn
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.88
+      # Installed last, so cargo-hack itself runs on stable.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - uses: Swatinem/rust-cache@v2
+      # Builds with the `rust-version` from Cargo.toml. The playground isn't
+      # published, so it has no minimum version.
+      - run: cargo hack check --workspace --exclude axum-playground --rust-version --all-features --locked
+
   docs:
     name: Docs
     runs-on: ubuntu-latest
