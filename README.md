@@ -140,5 +140,7 @@ cargo clippy --all-targets       # lint
 cargo run -p axum-playground     # run the test app on http://127.0.0.1:3000
 ```
 
+CI runs formatting, clippy, docs and tests on every pull request, and fails on warnings. See `.github/workflows/ci.yml` for the exact commands.
+
 The playground reads `FLARE_KEY` and `FLARE_ENDPOINT` from `playgrounds/axum/.env`.
 Copy `playgrounds/axum/.env.example` to get started.

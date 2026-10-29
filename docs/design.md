@@ -539,17 +539,19 @@ use_field_init_shorthand = true
 use_try_shorthand = true
 ```
 
-CI:
+CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
 
 ```sh
 export CARGO_BUILD_WARNINGS=deny     # fail on warnings without breaking the build cache
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked
-cargo hack clippy --workspace --feature-powerset --depth 2 --locked
-cargo hack check --workspace --rust-version
+cargo clippy --workspace --all-targets --locked
+cargo clippy -p flareapp --all-targets --no-default-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
 cargo test --workspace --all-features --locked
-cargo doc --workspace --no-deps --all-features
 ```
+
+Later: `cargo hack clippy --workspace --feature-powerset --depth 2` for every pair of features, and `cargo hack check --workspace --rust-version` for the MSRV.
 
 ## 14. Testing and docs
 
