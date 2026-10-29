@@ -25,7 +25,7 @@
 use std::backtrace::BacktraceStatus;
 use std::panic::Location;
 
-use flareapp_core::{Report, ReportId};
+use flareapp_core::{Report, ReportId, erased_exception_class};
 
 /// Reports an `anyhow::Error`.
 ///
@@ -63,25 +63,10 @@ pub fn report_with<F: FnOnce(&mut Report)>(
     client.send_report(report)
 }
 
-/// Returns the exception class of the root cause.
-///
-/// `std::io::Error` is common enough to recognize by type. For other errors, it is
-/// the first word of the `Debug` output, which is the struct or enum variant name
-/// for derived `Debug`. A message error prints as a quoted string, so it falls back
-/// to `anyhow::Error`.
+/// Returns the exception class of the root cause. A message error, made with
+/// `anyhow!("…")`, has no type, so it gets `anyhow::Error`.
 fn exception_class(error: &anyhow::Error) -> String {
-    let root_cause = error.root_cause();
-    if root_cause.is::<std::io::Error>() {
-        return std::any::type_name::<std::io::Error>().to_owned();
-    }
-
-    let debug = format!("{root_cause:?}");
-    debug
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .next()
-        .filter(|word| !word.is_empty())
-        .unwrap_or("anyhow::Error")
-        .to_owned()
+    erased_exception_class(error.root_cause()).unwrap_or_else(|| "anyhow::Error".to_owned())
 }
 
 #[cfg(test)]

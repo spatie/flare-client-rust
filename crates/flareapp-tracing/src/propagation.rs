@@ -40,9 +40,10 @@ pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
         return None;
     }
 
-    let flags = u8::from_str_radix(flags, 16)
-        .ok()
-        .filter(|_| flags.len() == 2)?;
+    if flags.len() != 2 {
+        return None;
+    }
+    let flags = u8::from_str_radix(flags, 16).ok()?;
 
     Some(RemoteParent {
         trace_id,

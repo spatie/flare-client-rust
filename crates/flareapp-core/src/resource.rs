@@ -34,7 +34,7 @@ pub(crate) fn detect(config: &Config) -> Resource {
         KeyValue::new("process.runtime.name", "rustc"),
         KeyValue::new("process.runtime.version", env!("FLARE_RUSTC_VERSION")),
         KeyValue::new("process.pid", i64::from(std::process::id())),
-        KeyValue::new("process.command_args", env::args().collect::<Vec<_>>()),
+        KeyValue::new("process.command_args", crate::command_args().to_vec()),
         KeyValue::new(
             "host.name",
             gethostname::gethostname().to_string_lossy().into_owned(),

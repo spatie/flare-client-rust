@@ -2,7 +2,6 @@
 //! OTLP span.
 
 use std::borrow::Cow;
-use std::env;
 use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -122,7 +121,10 @@ impl SpanData {
 
     /// Adds a log line as a `rust_log` span event.
     pub(crate) fn add_log_event(&mut self, line: &LogLine) {
-        let Some(recording) = self.recording.as_mut().filter(|_| self.sampled) else {
+        if !self.sampled {
+            return;
+        }
+        let Some(recording) = &mut self.recording else {
             return;
         };
 
@@ -145,7 +147,10 @@ impl SpanData {
     /// Adds a report as a `rust_exception` span event. A panic also marks the span
     /// as failed.
     pub(crate) fn add_exception(&mut self, report: &Report) {
-        let Some(recording) = self.recording.as_mut().filter(|_| self.sampled) else {
+        if !self.sampled {
+            return;
+        }
+        let Some(recording) = &mut self.recording else {
             return;
         };
 
@@ -192,12 +197,14 @@ impl SpanData {
         }
 
         let mut recording = self.recording.take()?;
-        let span_type = recording.span_type(self.is_local_root);
-        if let Some(span_type) = &span_type {
-            recording.set_attribute("flare.span_type", span_type.clone());
+        // A `flare.span_type` field wins over the mapped type.
+        if !recording.has_attribute("flare.span_type")
+            && let Some(span_type) = recording.mapped_span_type(self.is_local_root)
+        {
+            recording.set_attribute("flare.span_type", span_type);
         }
         if self.is_local_root {
-            recording.add_entry_point(span_type.as_deref());
+            recording.add_entry_point();
         }
 
         let mut span = Span::new(
@@ -330,24 +337,19 @@ impl Recording {
         self.attributes.iter().any(|attribute| attribute.key == key)
     }
 
-    /// Picks the Flare span type. A `flare.span_type` field wins. Root spans that
-    /// match nothing become `rust_command`, so Flare treats them as a container.
-    fn span_type(&self, is_local_root: bool) -> Option<String> {
-        let explicit = self
-            .attributes
+    /// Returns the value of a string attribute.
+    fn string_attribute(&self, key: &str) -> Option<&str> {
+        self.attributes
             .iter()
             .find_map(|attribute| match &attribute.value {
-                AnyValue::String(span_type) if attribute.key == "flare.span_type" => {
-                    Some(span_type)
-                }
+                AnyValue::String(value) if attribute.key == key => Some(value.as_str()),
                 _ => None,
-            });
-
-        explicit
-            .cloned()
-            .or_else(|| self.mapped_span_type(is_local_root).map(str::to_owned))
+            })
     }
 
+    /// Picks the Flare span type from the span's kind and attributes. Root spans
+    /// that match nothing become `rust_command`, so Flare treats them as a
+    /// container.
     fn mapped_span_type(&self, is_local_root: bool) -> Option<&'static str> {
         if self.kind == SpanKind::Server && self.has_attribute("http.request.method") {
             Some("rust_request")
@@ -362,23 +364,29 @@ impl Recording {
         }
     }
 
-    /// Adds the entry point that Flare reads from the root span of a trace.
-    fn add_entry_point(&mut self, span_type: Option<&str>) {
-        let command_line = env::args().collect::<Vec<_>>().join(" ");
-        let entry_point_type = if span_type == Some("rust_request") {
-            "web"
-        } else {
-            "cli"
-        };
+    /// Adds the entry point that Flare reads from the root span of a trace: the URL
+    /// for a request, the command line otherwise.
+    fn add_entry_point(&mut self) {
+        let span_type = self.string_attribute("flare.span_type");
+        let is_request = span_type == Some("rust_request");
+        let is_command = span_type == Some("rust_command");
 
-        self.set_attribute("flare.entry_point.type", entry_point_type);
+        self.set_attribute(
+            "flare.entry_point.type",
+            if is_request { "web" } else { "cli" },
+        );
+
         if !self.has_attribute("flare.entry_point.value") {
-            self.set_attribute("flare.entry_point.value", command_line);
+            let value = match self.string_attribute("url.full") {
+                Some(url) if is_request => url.to_owned(),
+                _ => flareapp_core::command_line().to_owned(),
+            };
+            self.set_attribute("flare.entry_point.value", value);
         }
 
-        if span_type == Some("rust_command") && !self.has_attribute("process.command") {
-            let command = env::args().next().unwrap_or_default();
-            self.set_attribute("process.command", command);
+        if is_command && !self.has_attribute("process.command") {
+            let program = flareapp_core::command_args().first().cloned();
+            self.set_attribute("process.command", program.unwrap_or_default());
         }
     }
 }

@@ -217,6 +217,24 @@ impl Scope {
         self.glows.push_back(glow);
     }
 
+    /// Takes everything from `other` that [`configure_scope`] can change. The glows
+    /// and breadcrumbs stay, because they may have been added in the meantime.
+    fn replace_settings(&mut self, other: Self) {
+        let Self {
+            user,
+            context,
+            glows: _,
+            breadcrumbs: _,
+            attributes,
+            entry_point,
+        } = other;
+
+        self.user = user;
+        self.context = context;
+        self.attributes = attributes;
+        self.entry_point = entry_point;
+    }
+
     /// Puts `layer` on top of this scope. Values in `layer` win.
     fn merge(&mut self, layer: &Scope) {
         if let Some(user) = &layer.user {
@@ -257,12 +275,14 @@ impl Scope {
 /// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
-    // The layer is taken out while `configure` runs, so no borrow or lock is held.
+    // `configure` changes a copy, so no borrow or lock is held while it runs.
+    // Glows and breadcrumbs that were added in the meantime are kept.
     if let Some(mut layer) = with_layers(|layers| layers.last_mut().map(mem::take)).flatten() {
         configure(&mut layer);
         with_layers(|layers| {
             if let Some(slot) = layers.last_mut() {
-                *slot = layer;
+                let added_meanwhile = mem::replace(slot, layer);
+                slot.merge(&added_meanwhile);
             }
         });
         return;
@@ -273,7 +293,10 @@ pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     configure(&mut scope);
-    *GLOBAL.write().unwrap_or_else(PoisonError::into_inner) = scope;
+    GLOBAL
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace_settings(scope);
 }
 
 /// Runs `work` with an extra scope on the current thread, and removes that scope
@@ -602,15 +625,47 @@ mod tests {
     }
 
     #[test]
-    fn calling_flare_inside_configure_scope_does_not_deadlock() {
-        with_scope(
+    fn glows_added_inside_configure_scope_are_kept() {
+        let inside = with_scope(
             |_| {},
             || {
+                glow("before", Level::Debug, Value::Null);
                 configure_scope(|scope| {
                     glow("nested", Level::Debug, Value::Null);
                     scope.set_context("nested", true);
                 });
+                current_scope()
             },
         );
+
+        assert_eq!(glow_names(&inside), ["before", "nested"]);
+    }
+
+    #[test]
+    fn replacing_settings_keeps_the_glows() {
+        let mut scope = Scope::default();
+        scope.add_glow(Glow {
+            name: "added meanwhile".to_owned(),
+            level: Level::Info,
+            context: Value::Null,
+            time_unix_nano: 0,
+        });
+        let mut configured = Scope::default();
+        configured.set_user(User::new("42"));
+
+        scope.replace_settings(configured);
+
+        assert_eq!(glow_names(&scope), ["added meanwhile"]);
+    }
+
+    #[test]
+    fn replacing_settings_takes_the_new_user() {
+        let mut scope = Scope::default();
+        let mut configured = Scope::default();
+        configured.set_user(User::new("42"));
+
+        scope.replace_settings(configured);
+
+        assert_eq!(scope.user().map(User::id), Some("42"));
     }
 }

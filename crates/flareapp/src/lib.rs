@@ -187,6 +187,10 @@ where
 #[track_caller]
 pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<ReportId> {
     let client = flareapp_core::current()?;
+    #[cfg_attr(
+        not(feature = "backtrace"),
+        expect(unused_mut, reason = "only the backtrace feature adds frames")
+    )]
     let mut report = Report::from_message(message, level, Location::caller());
 
     #[cfg(feature = "backtrace")]
@@ -217,6 +221,7 @@ macro_rules! config {
 }
 
 #[cfg(test)]
+#[cfg(feature = "ureq")]
 mod tests {
     use std::time::Duration;
 
@@ -226,7 +231,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(feature = "ureq")]
     #[ignore = "sends a real log to Flare; needs FLARE_KEY"]
     fn sends_a_log_to_flare() {
         let config = Config::new()

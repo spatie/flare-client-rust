@@ -175,6 +175,10 @@ fn requests_continue_the_incoming_trace() {
         attribute(span, "flare.entry_point.type"),
         Some(&json!({ "stringValue": "web" }))
     );
+    assert_eq!(
+        attribute(span, "flare.entry_point.value"),
+        Some(&json!({ "stringValue": "http://shop.test/users/7?tab=orders" }))
+    );
     assert_eq!(span["events"][0]["name"], "Exception - my_app::Failed");
 }
 

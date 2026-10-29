@@ -290,6 +290,38 @@ fn reads_the_special_otel_fields() {
 }
 
 #[test]
+fn request_traces_use_the_url_as_entry_point() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _request = tracing::info_span!(
+            "request",
+            otel.kind = "server",
+            http.request.method = "GET",
+            url.full = "https://shop.test/orders",
+        )
+        .entered();
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(
+        attribute(&spans[0], "flare.entry_point.value"),
+        Some(&text("https://shop.test/orders"))
+    );
+}
+
+#[test]
+fn other_traces_use_the_command_line_as_entry_point() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _import = tracing::info_span!("import").entered();
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(
+        attribute(&spans[0], "flare.entry_point.value"),
+        Some(&text(flareapp_core::command_line()))
+    );
+}
+
+#[test]
 fn an_explicit_span_type_wins() {
     let recorder = run_traced(1.0, layer(), || {
         let _job = tracing::info_span!("send mail", flare.span_type = "rust_job").entered();

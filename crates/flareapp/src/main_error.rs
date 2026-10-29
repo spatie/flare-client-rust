@@ -18,7 +18,7 @@ use std::error::Error;
 use std::fmt::Debug;
 use std::panic::Location;
 
-use flareapp_core::Report;
+use flareapp_core::{Report, erased_exception_class};
 
 /// The error that `main` returned.
 #[derive(Debug)]
@@ -34,15 +34,26 @@ pub trait ReportMainError {
 impl ReportMainError for &&MainError<'_, Box<dyn Error>> {
     #[track_caller]
     fn report(&self) {
-        crate::report_error(self.0.as_ref());
+        report_boxed(self.0.as_ref());
     }
 }
 
 impl ReportMainError for &&MainError<'_, Box<dyn Error + Send + Sync>> {
     #[track_caller]
     fn report(&self) {
-        crate::report_error(self.0.as_ref());
+        report_boxed(self.0.as_ref());
     }
+}
+
+/// Reports a boxed error. Its type is hidden, so the class comes from
+/// [`erased_exception_class`].
+#[track_caller]
+fn report_boxed(error: &(dyn Error + 'static)) {
+    crate::report_error_with(error, |report| {
+        if let Some(class) = erased_exception_class(error) {
+            report.set_exception_class(class);
+        }
+    });
 }
 
 #[cfg(feature = "anyhow")]
@@ -69,6 +80,10 @@ impl<E: Debug + ?Sized> ReportMainError for MainError<'_, E> {
             return;
         };
 
+        #[cfg_attr(
+            not(feature = "backtrace"),
+            expect(unused_mut, reason = "only the backtrace feature adds frames")
+        )]
         let mut report = Report::new(
             std::any::type_name::<E>(),
             format!("{:?}", self.0),
@@ -172,7 +187,12 @@ mod tests {
 
         let reports = reports_of(main);
 
-        assert_eq!(reports[0]["message"], "disk full");
+        assert!(
+            reports[0]["exceptionClass"]
+                .as_str()
+                .unwrap()
+                .ends_with("io::error::Error")
+        );
     }
 
     #[test]
@@ -191,6 +211,31 @@ mod tests {
                 .ends_with("ExitCode")
         );
         assert_eq!(reports[0]["message"], "ExitCode(3)");
+    }
+
+    #[test]
+    fn the_stack_trace_starts_at_main() {
+        #[crate::main(crate = "crate", config = test_config)]
+        fn main() -> Result<(), ExitCode> {
+            Err(ExitCode(3))
+        }
+
+        let reports = reports_of(main);
+
+        assert_eq!(reports[0]["stacktrace"][0]["method"], "main");
+    }
+
+    #[test]
+    fn the_stack_trace_of_a_boxed_error_starts_at_main() {
+        #[crate::main(crate = "crate", config = test_config)]
+        fn main() -> Result<(), Box<dyn Error>> {
+            Err(std::io::Error::other("disk full"))?;
+            Ok(())
+        }
+
+        let reports = reports_of(main);
+
+        assert_eq!(reports[0]["stacktrace"][0]["method"], "main");
     }
 
     #[test]

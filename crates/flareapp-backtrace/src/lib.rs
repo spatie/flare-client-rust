@@ -37,6 +37,8 @@ const INTERNAL_PREFIXES: &[&str] = &[
     "anyhow::",
     "flareapp_backtrace::capture",
     "flareapp::report_",
+    "flareapp::main_error::MainError",
+    "flareapp::main_error::report_boxed",
     "flareapp_panic::",
     "flareapp_anyhow::",
     "std::panicking::",
@@ -244,8 +246,10 @@ impl FrameBuilder {
 }
 
 fn is_internal(name: &str) -> bool {
-    // Methods show up as `<backtrace::Backtrace>::create`, so ignore the leading `<`.
-    let path = name.trim_start_matches('<');
+    // Methods show up as `<backtrace::Backtrace>::create` or
+    // `<&&flareapp::main_error::MainError<E> as …>::report`, so ignore the leading
+    // `<` and `&`.
+    let path = name.trim_start_matches(['<', '&']);
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
         // The panic hook is called through `Box<dyn Fn>`.
         || (name.starts_with("<alloc::boxed::Box<") && name.contains("core::ops::function::Fn"))
@@ -294,7 +298,7 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
 
 /// Returns the crate a function belongs to: the first part of its name.
 fn crate_name(name: &str) -> &str {
-    let name = name.trim_start_matches('<');
+    let name = name.trim_start_matches(['<', '&']);
     name.split("::").next().unwrap_or(name)
 }
 
@@ -412,6 +416,14 @@ mod tests {
             "<alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call"
         ));
         assert!(!is_internal("my_app::main"));
+    }
+
+    #[test]
+    fn reporting_the_error_of_main_is_internal() {
+        assert!(is_internal(
+            "<&&flareapp::main_error::MainError<my_app::Failed> as \
+             flareapp::main_error::ReportMainError>::report"
+        ));
     }
 
     #[test]
