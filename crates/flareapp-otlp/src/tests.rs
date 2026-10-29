@@ -158,6 +158,19 @@ fn values_use_otlp_typed_fields() {
 }
 
 #[test]
+fn small_unsigned_numbers_are_integers() {
+    assert_eq!(AnyValue::from(7_u64), AnyValue::Int(7));
+}
+
+#[test]
+fn huge_unsigned_numbers_become_text() {
+    assert_eq!(
+        AnyValue::from(u64::MAX),
+        AnyValue::String(u64::MAX.to_string())
+    );
+}
+
+#[test]
 fn traces_match_the_snapshot() {
     let value: serde_json::Value = serde_json::from_slice(&encoded_traces()).unwrap();
 

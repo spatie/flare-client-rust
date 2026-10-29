@@ -18,7 +18,7 @@
 //!   get `flare.framework.name: axum`. No feature is needed for that.
 //! - **Starts a `rust_request` root span** when tracing is on. It continues the
 //!   trace of an incoming `traceparent` header, records the response status, and
-//!   marks the span as failed on a 5xx response.
+//!   marks the span as failed on a 5xx response or an error.
 //!
 //! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
 //! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
@@ -129,12 +129,18 @@ where
         let this = self.project();
         let result = this.span.in_scope(|| this.future.poll(context));
 
-        if let Poll::Ready(Ok(response)) = &result {
-            let status = response.status().as_u16();
-            this.span.record("http.response.status_code", status);
-            if status >= 500 {
+        match &result {
+            Poll::Ready(Ok(response)) => {
+                let status = response.status().as_u16();
+                this.span.record("http.response.status_code", status);
+                if status >= 500 {
+                    this.span.record("otel.status_code", "error");
+                }
+            }
+            Poll::Ready(Err(_)) => {
                 this.span.record("otel.status_code", "error");
             }
+            Poll::Pending => {}
         }
 
         result

@@ -97,6 +97,24 @@ impl Service<Request<()>> for ReportingHandler {
     }
 }
 
+/// A handler that fails without a response.
+#[derive(Debug, Clone)]
+struct FailingHandler;
+
+impl Service<Request<()>> for FailingHandler {
+    type Response = Response<()>;
+    type Error = &'static str;
+    type Future = std::future::Ready<Result<Response<()>, &'static str>>;
+
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), &'static str>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _request: Request<()>) -> Self::Future {
+        std::future::ready(Err("connection lost"))
+    }
+}
+
 fn request() -> Request<()> {
     Request::builder()
         .uri("/users/7?tab=orders")
@@ -180,6 +198,18 @@ fn requests_continue_the_incoming_trace() {
         Some(&json!({ "stringValue": "http://shop.test/users/7?tab=orders" }))
     );
     assert_eq!(span["events"][0]["name"], "Exception - my_app::Failed");
+}
+
+#[test]
+fn errors_mark_the_span_as_failed() {
+    let recorder = run(|| {
+        let mut service = layer().layer(FailingHandler);
+        assert!(block_on(service.call(request())).is_err());
+    });
+
+    let traces = recorder.bodies("/v1/traces");
+    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(span["status"]["code"], 2);
 }
 
 #[test]

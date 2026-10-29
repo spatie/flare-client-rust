@@ -102,6 +102,13 @@ pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json:
 
     wire.stacktrace.truncate(MAX_TRIMMED_FRAMES);
     wire.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
+    let body = serde_json::to_vec(&wire)?;
+    if body.len() <= MAX_REPORT_BYTES {
+        return Ok(body);
+    }
+
+    // The timeline is the last thing to go. Flare still needs the `events` list.
+    wire.events.clear();
     serde_json::to_vec(&wire)
 }
 
@@ -455,5 +462,30 @@ mod tests {
         assert!(body.len() <= MAX_REPORT_BYTES);
         assert!(json["stacktrace"][0]["codeSnippet"].is_null());
         assert_eq!(json["stacktrace"].as_array().map(Vec::len), Some(200));
+    }
+
+    #[test]
+    fn drops_the_timeline_when_nothing_else_helps() {
+        let scope = crate::scope::with_scope(
+            |_| {},
+            || {
+                for _ in 0..100 {
+                    crate::scope::add_log_breadcrumb(
+                        "x".repeat(10_000),
+                        Level::Info,
+                        BTreeMap::new(),
+                    );
+                }
+                crate::scope::current_scope()
+            },
+        );
+        let mut report = report();
+        report.attach(scope, None);
+
+        let body = encode_report(&report, &resource()).unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert!(body.len() <= MAX_REPORT_BYTES);
+        assert_eq!(json["events"], json!([]));
     }
 }

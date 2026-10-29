@@ -1,10 +1,9 @@
 //! Reads the fields of `tracing` events and spans into typed attributes.
 
-use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 
-use flareapp_core::{Level as FlareLevel, u64_field};
+use flareapp_core::Level as FlareLevel;
 use flareapp_otlp::{AnyValue, KeyValue, Severity};
 use tracing::Level;
 use tracing::field::{Field, Visit};
@@ -40,8 +39,7 @@ impl Visit for Fields {
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        let attribute = u64_field(Cow::Borrowed(field.name()), value);
-        self.push(field, attribute.value);
+        self.push(field, AnyValue::from(value));
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {

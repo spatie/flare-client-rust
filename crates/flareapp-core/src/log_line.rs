@@ -4,12 +4,11 @@
 //! The `tracing` and `log` integrations both turn their log lines into a
 //! [`LogLine`], so the conversion lives in one place.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::panic::Location;
 use std::thread;
 
-use flareapp_otlp::{AnyValue, KeyValue, LogRecord, Severity};
+use flareapp_otlp::{KeyValue, LogRecord, Severity};
 use serde_json::Value;
 
 use crate::level::Level;
@@ -71,17 +70,16 @@ impl LogLine {
     pub fn to_report(&self) -> Report {
         let mut report = Report::from_message(self.message.clone(), self.level, Location::caller());
 
-        if let Some(file) = &self.file {
-            report.set_location(Frame {
-                file: file.clone(),
-                line_number: self.line.unwrap_or(0),
-                column_number: None,
-                method: None,
-                class: None,
-                code_snippet: None,
-                is_application_frame: true,
-            });
-        }
+        // Flare needs at least one frame, also when the source file is unknown.
+        report.set_location(Frame {
+            file: self.file.clone().unwrap_or_else(|| "<unknown>".to_owned()),
+            line_number: self.line.unwrap_or(0),
+            column_number: None,
+            method: None,
+            class: None,
+            code_snippet: None,
+            is_application_frame: self.file.is_some(),
+        });
 
         if !self.fields.is_empty() {
             report.set_context("log", Value::Object(self.context().into_iter().collect()));
@@ -98,17 +96,9 @@ impl LogLine {
     }
 }
 
-/// Creates a field from a name and a value. Whole numbers above `i64::MAX` don't
-/// fit an OTLP integer, so they are sent as text.
-pub fn u64_field(name: Cow<'static, str>, value: u64) -> KeyValue {
-    match i64::try_from(value) {
-        Ok(value) => KeyValue::new(name, value),
-        Err(_) => KeyValue::new(name, AnyValue::String(value.to_string())),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use flareapp_otlp::AnyValue;
     use serde_json::json;
 
     use super::*;
@@ -173,11 +163,19 @@ mod tests {
     }
 
     #[test]
-    fn huge_numbers_become_text() {
-        assert_eq!(u64_field("count".into(), 7).value, AnyValue::Int(7));
-        assert_eq!(
-            u64_field("count".into(), u64::MAX).value,
-            AnyValue::String(u64::MAX.to_string())
-        );
+    fn reports_without_a_file_have_no_application_frame() {
+        let mut line = line();
+        line.file = None;
+
+        let mut report = line.to_report();
+        report.resolve_frames();
+        let resource = flareapp_otlp::Resource {
+            attributes: Vec::new(),
+            dropped_attributes_count: 0,
+        };
+        let body = crate::report::encode_report(&report, &resource).unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(json["stacktrace"][0]["isApplicationFrame"], false);
     }
 }
