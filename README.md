@@ -68,13 +68,6 @@ debug = "line-tables-only"
 
 ## Logs: `tracing` and `log`
 
-Rust has two logging libraries, and most applications end up with both:
-
-- **`log`** is the original, from 2015. It is only an interface, like PSR-3 in PHP: libraries call `log::info!(…)`, and the application picks an implementation like `env_logger`. A log line is a level, a message and a target.
-- **`tracing`** is newer, from the tokio team. Its events are log lines with typed fields, like `info!(order_id = 7, "order placed")`. It also has spans: a stretch of time with a start and an end, like "handling request 42". Spans tell you which log line belongs to which request in async code, and they are what traces are made of.
-
-An application has both because each dependency picked one. axum and tower log with `tracing`; ureq and rustls log with `log`. `tracing-subscriber` turns `log` lines into `tracing` events by default, so a `tracing` application sees everything in one place.
-
 Which Flare integration to use:
 
 - **Your app uses `tracing`** (anything built on tokio, axum, actix or sqlx): use `flareapp-tracing`. It also gets your dependencies' `log` lines through that bridge, and it is the only way to send traces.
