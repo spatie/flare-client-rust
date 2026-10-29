@@ -56,7 +56,10 @@ pub fn report_with<F: FnOnce(&mut Report)>(
             &client,
         )));
     } else {
-        report.set_frames(Box::new(flareapp_backtrace::capture(&client)));
+        report.set_frames(Box::new(flareapp_backtrace::capture(
+            &client,
+            Location::caller(),
+        )));
     }
 
     configure(&mut report);

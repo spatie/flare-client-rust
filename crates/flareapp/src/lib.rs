@@ -174,7 +174,10 @@ where
     let mut report = Report::from_error(error, Location::caller());
 
     #[cfg(feature = "backtrace")]
-    report.set_frames(Box::new(flareapp_backtrace::capture(&client)));
+    report.set_frames(Box::new(flareapp_backtrace::capture(
+        &client,
+        Location::caller(),
+    )));
 
     configure(&mut report);
     client.send_report(report)
@@ -194,7 +197,10 @@ pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<Repor
     let mut report = Report::from_message(message, level, Location::caller());
 
     #[cfg(feature = "backtrace")]
-    report.set_frames(Box::new(flareapp_backtrace::capture(&client)));
+    report.set_frames(Box::new(flareapp_backtrace::capture(
+        &client,
+        Location::caller(),
+    )));
 
     client.send_report(report)
 }

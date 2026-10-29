@@ -18,6 +18,7 @@
 //! `create` instead of `my_app::orders::OrderService::create`.
 
 use std::ffi::OsStr;
+use std::panic::Location;
 use std::path::Path;
 
 use flareapp_core::{Client, Frame, ResolveFrames};
@@ -56,6 +57,7 @@ const DEPENDENCY_PATHS: &[&str] = &["/rustc/", "/registry/src/", "/git/checkouts
 pub struct Backtrace {
     inner: backtrace::Backtrace,
     frames: FrameBuilder,
+    location: Frame,
 }
 
 /// A stack trace in the text format of Rust's standard library, read on the worker
@@ -76,10 +78,17 @@ struct FrameBuilder {
 /// Captures the stack trace of the current thread.
 ///
 /// Uses the client's settings to decide later which frames are application code.
-pub fn capture(client: &Client) -> Backtrace {
+/// `location` is the place where the report was made, from `#[track_caller]` or
+/// the panic. Optimized builds can lose the frame of that place when the compiler
+/// inlined it, like the body of an `async fn`, so the stack trace gets it back on
+/// top when it is missing.
+pub fn capture(client: &Client, location: &Location<'_>) -> Backtrace {
+    let frames = FrameBuilder::new(client);
+
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
-        frames: FrameBuilder::new(client),
+        location: frames.location(location),
+        frames,
     }
 }
 
@@ -99,7 +108,8 @@ impl ResolveFrames for Backtrace {
 
         // One address can hold several functions when the compiler inlined them, so
         // every symbol becomes its own frame.
-        self.inner
+        let frames = self
+            .inner
             .frames()
             .iter()
             .flat_map(backtrace::BacktraceFrame::symbols)
@@ -114,7 +124,9 @@ impl ResolveFrames for Backtrace {
                 self.frames
                     .frame(&name, symbol.filename(), symbol.lineno(), symbol.colno())
             })
-            .collect()
+            .collect();
+
+        with_location_on_top(frames, self.location)
     }
 }
 
@@ -200,6 +212,19 @@ impl FrameBuilder {
         }
     }
 
+    /// Turns the place where a report was made into a frame. `#[track_caller]`
+    /// only knows the file, line and column, not the function.
+    fn location(&self, location: &Location<'_>) -> Frame {
+        Frame {
+            is_application_frame: is_application_frame(
+                "",
+                Some(Path::new(location.file())),
+                &self.app_crates,
+            ),
+            ..Frame::from_location(location)
+        }
+    }
+
     fn frame(
         &self,
         name: &str,
@@ -222,6 +247,23 @@ impl FrameBuilder {
             is_application_frame,
         }
     }
+}
+
+/// Puts the frame of the report location on top of the stack trace, unless the
+/// stack trace already has a frame for that place.
+fn with_location_on_top(mut frames: Vec<Frame>, location: Frame) -> Vec<Frame> {
+    if !frames.iter().any(|frame| is_same_place(frame, &location)) {
+        frames.insert(0, location);
+    }
+
+    frames
+}
+
+/// Whether a frame points at the same line as the report location. Debug info has
+/// full paths, but `#[track_caller]` gives workspace members a relative one, like
+/// `src/main.rs`, so only the end of the path has to match.
+fn is_same_place(frame: &Frame, location: &Frame) -> bool {
+    frame.line_number == location.line_number && Path::new(&frame.file).ends_with(&location.file)
 }
 
 fn is_internal(name: &str, file: Option<&Path>) -> bool {
@@ -577,6 +619,7 @@ mod tests {
             frames: FrameBuilder {
                 app_crates: vec!["flareapp_backtrace".to_owned()],
             },
+            location: Frame::from_location(Location::caller()),
         });
 
         let frames = backtrace.resolve();
@@ -599,5 +642,35 @@ mod tests {
                 .unwrap_or("")
                 .starts_with("backtrace::")
         );
+    }
+
+    fn located_frame(file: &str, line_number: u32) -> Frame {
+        Frame {
+            file: file.to_owned(),
+            line_number,
+            column_number: None,
+            method: None,
+            class: None,
+            is_application_frame: true,
+        }
+    }
+
+    #[test]
+    fn puts_the_report_location_on_top_when_the_stack_trace_lost_it() {
+        let frames = vec![located_frame("<unknown>", 0)];
+        let location = located_frame("src/main.rs", 90);
+
+        let frames = with_location_on_top(frames, location.clone());
+
+        assert_eq!(frames, vec![location, located_frame("<unknown>", 0)]);
+    }
+
+    #[test]
+    fn keeps_the_stack_trace_when_it_has_the_report_location() {
+        let frames = vec![located_frame("/app/src/main.rs", 90)];
+
+        let frames = with_location_on_top(frames, located_frame("src/main.rs", 90));
+
+        assert_eq!(frames, vec![located_frame("/app/src/main.rs", 90)]);
     }
 }

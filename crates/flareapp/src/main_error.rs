@@ -91,7 +91,10 @@ impl<E: Debug + ?Sized> ReportMainError for MainError<'_, E> {
         );
 
         #[cfg(feature = "backtrace")]
-        report.set_frames(Box::new(flareapp_backtrace::capture(&client)));
+        report.set_frames(Box::new(flareapp_backtrace::capture(
+            &client,
+            Location::caller(),
+        )));
 
         client.send_report(report);
     }
@@ -215,19 +218,23 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_trace_starts_at_main() {
+    fn the_stack_trace_starts_at_the_main_attribute() {
+        let attribute_line = line!() + 1;
         #[crate::main(crate = "crate", config = test_config)]
         fn main() -> Result<(), ExitCode> {
             Err(ExitCode(3))
         }
 
         let reports = reports_of(main);
+        let frames = &reports[0]["stacktrace"];
 
-        assert_eq!(reports[0]["stacktrace"][0]["method"], "main");
+        assert_eq!(frames[0]["lineNumber"], attribute_line);
+        assert_eq!(frames[1]["method"], "main");
     }
 
     #[test]
-    fn the_stack_trace_of_a_boxed_error_starts_at_main() {
+    fn the_stack_trace_of_a_boxed_error_starts_at_the_main_attribute() {
+        let attribute_line = line!() + 1;
         #[crate::main(crate = "crate", config = test_config)]
         fn main() -> Result<(), Box<dyn Error>> {
             Err(std::io::Error::other("disk full"))?;
@@ -235,8 +242,10 @@ mod tests {
         }
 
         let reports = reports_of(main);
+        let frames = &reports[0]["stacktrace"];
 
-        assert_eq!(reports[0]["stacktrace"][0]["method"], "main");
+        assert_eq!(frames[0]["lineNumber"], attribute_line);
+        assert_eq!(frames[1]["method"], "main");
     }
 
     #[test]
