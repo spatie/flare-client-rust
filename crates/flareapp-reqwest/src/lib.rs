@@ -17,12 +17,13 @@
 //! `flareapp_tracing::current_traceparent()`.
 
 use async_trait::async_trait;
-use flareapp_tracing::SpanExt;
 use http::{Extensions, HeaderValue};
 use reqwest::{Request, Response};
 use reqwest_middleware::{Middleware, Next};
 use tracing::Instrument;
 use tracing::field::Empty;
+
+use flareapp_tracing::SpanExt;
 
 /// A `reqwest-middleware` middleware that adds a span and a `traceparent` header to
 /// every call.
@@ -85,11 +86,12 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use flareapp_core::{Config, Request as FlareRequest, Response as FlareResponse};
-    use flareapp_core::{Transport, TransportError};
     use reqwest_middleware::ClientWithMiddleware;
     use serde_json::{Value, json};
     use tracing_subscriber::prelude::*;
+
+    use flareapp_core::{Config, Request as FlareRequest, Response as FlareResponse};
+    use flareapp_core::{Transport, TransportError};
 
     use super::*;
 

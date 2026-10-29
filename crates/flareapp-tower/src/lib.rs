@@ -27,8 +27,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use flareapp_core::{EntryPoint, Scope, ScopeFutureExt, WithScope};
-use flareapp_tracing::SpanExt;
 use http::{HeaderMap, Request, Response};
 use pin_project_lite::pin_project;
 use serde_json::{Map, Value};
@@ -36,6 +34,9 @@ use tower_layer::Layer;
 use tower_service::Service;
 use tracing::Span;
 use tracing::field::Empty;
+
+use flareapp_core::{EntryPoint, Scope, ScopeFutureExt, WithScope};
+use flareapp_tracing::SpanExt;
 
 /// Headers whose values are replaced with `<CENSORED>`. The same defaults as the
 /// PHP client.

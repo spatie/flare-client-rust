@@ -4,13 +4,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use flareapp_otlp::{LogRecord, Span};
+
 use crate::config::{BeforeSend, Config};
 use crate::debug::flare_debug;
 use crate::report::{Report, ReportId};
 use crate::scope;
 use crate::time::later;
 use crate::worker::{Message, Worker};
-use flareapp_otlp::{LogRecord, Span};
 
 /// The global Flare client.
 ///
@@ -274,7 +275,8 @@ pub fn init(config: Config) -> Guard {
     Guard { client }
 }
 
-/// Waits until all queued logs and spans are sent, or until `timeout` has passed.
+/// Waits until all queued logs, spans and error reports are sent, or until
+/// `timeout` has passed.
 ///
 /// Returns `true` when everything was sent. When Flare is disabled, nothing is
 /// queued, so it also returns `true`.
@@ -343,9 +345,9 @@ impl fmt::Debug for Guard {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use flareapp_otlp::Severity;
 
+    use super::*;
     use crate::test_support::{FakeTransport, json, span};
     use crate::transport::{Response, Signal};
     use crate::worker::RetryPolicy;

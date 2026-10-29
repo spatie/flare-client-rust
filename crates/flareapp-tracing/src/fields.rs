@@ -3,10 +3,11 @@
 use std::error::Error;
 use std::fmt;
 
-use flareapp_core::Level as FlareLevel;
-use flareapp_otlp::{AnyValue, KeyValue, Severity};
 use tracing::Level;
 use tracing::field::{Field, Visit};
+
+use flareapp_core::Level as FlareLevel;
+use flareapp_otlp::{AnyValue, KeyValue, Severity};
 
 /// The fields of an event or a span: the `message` field, and all others as typed
 /// attributes.

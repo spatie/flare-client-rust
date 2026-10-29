@@ -113,8 +113,9 @@ mod tests {
     use std::error::Error;
     use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
     use serde_json::Value;
+
+    use flareapp_core::{Config, Request, Response, Transport, TransportError};
 
     /// The tests share the global Flare client, so they run one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());

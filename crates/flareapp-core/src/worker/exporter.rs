@@ -3,13 +3,14 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use flareapp_otlp::{InstrumentationScope, Resource};
+
 use super::batcher::{Batchable, Batcher};
 use super::retry::{Outcome, RetryPolicy, classify};
 use crate::config::Config;
 use crate::debug::flare_debug;
 use crate::transport::{Request, Signal, Transport};
 use crate::{SDK_NAME, SDK_VERSION, resource};
-use flareapp_otlp::{InstrumentationScope, Resource};
 
 /// The largest JSON body we send. A batch that is bigger is split in half until
 /// each part fits.
@@ -159,10 +160,11 @@ impl Exporter {
 
 #[cfg(test)]
 mod tests {
+    use flareapp_otlp::{LogRecord, Severity};
+
     use super::*;
     use crate::test_support::FakeTransport;
-    use crate::worker::Trace;
-    use flareapp_otlp::{LogRecord, Severity};
+    use crate::worker::batcher::Trace;
 
     fn exporter() -> Exporter {
         Exporter::new(&Config::new(), Arc::new(FakeTransport::default()), "key")

@@ -8,9 +8,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use flareapp_otlp::{AnyValue, Resource};
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
+
+use flareapp_otlp::{AnyValue, Resource};
 
 use super::{Frame, Report};
 use crate::entry_point::EntryPoint;
@@ -253,8 +254,9 @@ pub(crate) fn to_json(value: &AnyValue) -> Value {
 mod tests {
     use std::panic::Location;
 
-    use flareapp_otlp::KeyValue;
     use serde_json::json;
+
+    use flareapp_otlp::KeyValue;
 
     use super::*;
     use crate::scope::{Scope, User};
@@ -293,6 +295,17 @@ mod tests {
 
     fn encode(report: &Report) -> Value {
         serde_json::from_slice(&encode_report(report, &resource()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reports_match_the_snapshot() {
+        let mut json = encode(&report());
+        // These values change on every run.
+        json["seenAtUnixNano"] = json!("[time]");
+        json["trackingUuid"] = json!("[uuid]");
+        json["attributes"]["flare.entry_point.value"] = json!("[command line]");
+
+        insta::assert_json_snapshot!(json);
     }
 
     #[test]

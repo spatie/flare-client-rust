@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use serde::{Serialize, Serializer};
 
-use super::{InstrumentationScope, KeyValue, Resource, SpanId, TraceId};
+use crate::{InstrumentationScope, KeyValue, Resource, SpanId, TraceId};
 
 /// What role a span plays, like handling an incoming request (`Server`) or making
 /// an outgoing call (`Client`).

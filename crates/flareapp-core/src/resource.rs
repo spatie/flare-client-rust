@@ -6,9 +6,10 @@
 use std::env;
 use std::path::PathBuf;
 
+use flareapp_otlp::{KeyValue, Resource};
+
 use crate::config::Config;
 use crate::{SDK_NAME, SDK_VERSION};
-use flareapp_otlp::{KeyValue, Resource};
 
 /// Builds the resource for this process from the config and the system.
 pub(crate) fn detect(config: &Config) -> Resource {
@@ -106,8 +107,9 @@ fn os_type(os: &'static str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use flareapp_otlp::AnyValue;
+
+    use super::*;
 
     fn value<'a>(resource: &'a Resource, key: &str) -> Option<&'a AnyValue> {
         resource

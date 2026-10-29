@@ -20,16 +20,13 @@ use std::time::Instant;
 
 use flareapp_otlp::{LogRecord, Span};
 
-pub(crate) use self::batcher::Trace;
-
+use self::batcher::{Batcher, Trace};
+use self::exporter::Exporter;
+pub(crate) use self::retry::RetryPolicy;
 use crate::config::Config;
 use crate::debug::flare_debug;
 use crate::report::Report;
 use crate::transport::Transport;
-
-use self::batcher::Batcher;
-use self::exporter::Exporter;
-pub(crate) use self::retry::RetryPolicy;
 
 /// A message from the application to the worker thread.
 pub(crate) enum Message {

@@ -16,9 +16,10 @@ use std::pin::Pin;
 use std::sync::{PoisonError, RwLock};
 use std::task::{Context as TaskContext, Poll};
 
-use flareapp_otlp::now_unix_nanos;
 use pin_project_lite::pin_project;
 use serde_json::Value;
+
+use flareapp_otlp::now_unix_nanos;
 
 use crate::entry_point::EntryPoint;
 use crate::level::Level;

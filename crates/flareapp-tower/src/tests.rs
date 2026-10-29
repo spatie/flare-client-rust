@@ -3,10 +3,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
 use std::time::Duration;
 
-use flareapp_core::{Config, Report, Request as FlareRequest, Response as FlareResponse};
-use flareapp_core::{Transport, TransportError};
 use serde_json::json;
 use tracing_subscriber::prelude::*;
+
+use flareapp_core::{Config, Report, Request as FlareRequest, Response as FlareResponse};
+use flareapp_core::{Transport, TransportError};
 
 use super::*;
 

@@ -64,8 +64,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
     use serde_json::Value;
+
+    use flareapp_core::{Config, Request, Response, Transport, TransportError};
 
     use super::*;
 

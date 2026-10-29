@@ -52,9 +52,10 @@
 
 use std::fmt;
 
+use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
+
 use flareapp_core::{Level as FlareLevel, LogLine};
 use flareapp_otlp::{KeyValue, Severity};
-use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 
 /// A `log` logger that sends records to Flare, and passes them on to another
 /// logger.
@@ -254,8 +255,9 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
     use serde_json::{Value, json};
+
+    use flareapp_core::{Config, Request, Response, Transport, TransportError};
 
     use super::*;
 

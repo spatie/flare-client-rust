@@ -9,8 +9,9 @@ use std::fmt;
 use std::io;
 use std::panic::Location;
 
-use flareapp_otlp::now_unix_nanos;
 use serde_json::Value;
+
+use flareapp_otlp::now_unix_nanos;
 
 pub(crate) use self::encode::{encode_report, to_json};
 use crate::level::Level;

@@ -6,12 +6,13 @@ use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use tracing::span::{Attributes, Record};
+
 use flareapp_core::{LogLine, Report};
 use flareapp_otlp::{
     AnyValue, Event, KeyValue, KeyValueList, Span, SpanId, SpanKind, Status, StatusCode, TraceId,
     now_unix_nanos,
 };
-use tracing::span::{Attributes, Record};
 
 use crate::fields::Fields;
 use crate::propagation::RemoteParent;

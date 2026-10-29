@@ -35,12 +35,13 @@ mod fields;
 mod propagation;
 mod spans;
 
-use flareapp_core::LogLine;
-use flareapp_otlp::KeyValue;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
+
+use flareapp_core::LogLine;
+use flareapp_otlp::KeyValue;
 
 use crate::fields::{Fields, flare_level, severity};
 pub use crate::propagation::{SpanExt, current_traceparent};

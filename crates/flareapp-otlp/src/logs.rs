@@ -2,8 +2,7 @@ use std::borrow::Cow;
 
 use serde::{Serialize, Serializer};
 
-use super::{AnyValue, InstrumentationScope, KeyValue, Resource, SpanId, TraceId};
-use crate::now_unix_nanos;
+use crate::{AnyValue, InstrumentationScope, KeyValue, Resource, SpanId, TraceId, now_unix_nanos};
 
 /// How serious a log record is.
 ///

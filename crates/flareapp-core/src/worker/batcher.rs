@@ -3,12 +3,13 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use flareapp_otlp::{InstrumentationScope, LogRecord, Resource, Span, encode_logs, encode_traces};
+
 use super::retry::RetryPolicy;
 use crate::config::Config;
 use crate::report::{Report, encode_report};
 use crate::time::later;
 use crate::transport::Signal;
-use flareapp_otlp::{InstrumentationScope, LogRecord, Resource, Span, encode_logs, encode_traces};
 
 /// A kind of record that the worker thread sends in batches: log records or spans.
 pub(super) trait Batchable: Sized {
@@ -219,8 +220,9 @@ impl<T> Batcher<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use flareapp_otlp::Severity;
+
+    use super::*;
 
     fn config() -> Config {
         Config::new()

@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use std::panic::Location;
 use std::thread;
 
-use flareapp_otlp::{KeyValue, LogRecord, Severity};
 use serde_json::Value;
+
+use flareapp_otlp::{KeyValue, LogRecord, Severity};
 
 use crate::level::Level;
 use crate::report::{Frame, Report, to_json};
@@ -98,8 +99,9 @@ impl LogLine {
 
 #[cfg(test)]
 mod tests {
-    use flareapp_otlp::AnyValue;
     use serde_json::json;
+
+    use flareapp_otlp::AnyValue;
 
     use super::*;
 

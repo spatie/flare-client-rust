@@ -253,7 +253,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 - **Capture**: the caller thread only takes raw addresses (`backtrace::Backtrace::new_unresolved`), which is cheap. Resolving names, files and lines happens on the worker thread.
 - **Names**: demangled. `app::orders::OrderService::create::h1a2b…` becomes module `app::orders::OrderService` and function `create`.
 - **In-app**: a frame is not in-app when its path is under `/rustc/` (std) or `~/.cargo/registry` / `~/.cargo/git` (dependencies). Frames from the panic and backtrace machinery are dropped. Config `in_app_include` / `in_app_exclude` lets users override this by crate name.
-- **Snippets**: read from disk when the source file exists, with a cache. They are skipped when the file is missing, which is normal in containers.
+- **Snippets**: read on the worker thread when the source file exists, for application frames only. They are skipped when the file is missing, which is normal in containers.
 - **Arguments**: not possible, because Rust has no runtime reflection.
 
 **Release builds**: Flare has no debug-file upload for Rust, so frames are resolved in the client, and apps must ship with debug line info:

@@ -1,4 +1,5 @@
-//! Sends encoded data to Flare over HTTP.
+//! The [`Transport`] trait that sends requests to Flare, and the request and
+//! response types it uses.
 
 use std::error::Error;
 use std::fmt;
@@ -100,6 +101,22 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
 ///
 /// Flare handles retries and rate limits itself. A transport only sends one
 /// request and returns the response.
+///
+/// ```
+/// use flareapp_core::{Config, Request, Response, Transport, TransportError};
+///
+/// #[derive(Debug)]
+/// struct MyHttpClient;
+///
+/// impl Transport for MyHttpClient {
+///     fn send(&self, request: &Request) -> Result<Response, TransportError> {
+///         // Send `request.body` to `request.url` with `request.headers`.
+///         Ok(Response::new(201))
+///     }
+/// }
+///
+/// let config = Config::new().transport(MyHttpClient);
+/// ```
 pub trait Transport: Send + Sync + fmt::Debug + 'static {
     /// Sends one request and returns the response.
     ///

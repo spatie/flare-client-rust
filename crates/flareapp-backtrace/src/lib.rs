@@ -2,8 +2,9 @@
 //!
 //! [`capture`] only records the raw addresses of the stack, which takes
 //! microseconds. [`from_std_backtrace`] reads a stack trace that Rust's standard
-//! library captured, like the one in an `anyhow::Error`. The worker thread later turns them into function names, files and
-//! lines, decides which frames are your code, and reads code snippets.
+//! library captured, like the one in an `anyhow::Error`. The worker thread later
+//! turns them into function names, files and lines, decides which frames are your
+//! code, and reads code snippets.
 //!
 //! Release builds need debug line info for files and lines:
 //!
