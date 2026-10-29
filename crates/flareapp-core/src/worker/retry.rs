@@ -47,7 +47,7 @@ impl RetryPolicy {
 }
 
 /// What the response to a request means for the batch that was sent.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Outcome {
     /// The server accepted the batch.
     Sent,
@@ -97,24 +97,38 @@ mod tests {
         assert_eq!(RetryPolicy::default().delay(0, Some(secs(60))), secs(60));
     }
 
-    #[test]
-    fn classifies_responses_the_otlp_way() {
-        let status = |code| Ok(Response::new(code));
+    fn outcomes(codes: &[u16]) -> Vec<Outcome> {
+        codes
+            .iter()
+            .map(|code| classify(&Ok(Response::new(*code))))
+            .collect()
+    }
 
-        assert_eq!(classify(&status(200)), Outcome::Sent);
-        assert_eq!(classify(&status(201)), Outcome::Sent);
-        assert_eq!(classify(&status(400)), Outcome::Rejected);
-        assert_eq!(classify(&status(401)), Outcome::Rejected);
-        assert_eq!(classify(&status(422)), Outcome::Rejected);
-        assert_eq!(classify(&status(500)), Outcome::Rejected);
-        assert_eq!(classify(&status(429)), Outcome::Retry(None));
-        assert_eq!(classify(&status(502)), Outcome::Retry(None));
-        assert_eq!(classify(&status(503)), Outcome::Retry(None));
-        assert_eq!(classify(&status(504)), Outcome::Retry(None));
+    #[test]
+    fn success_codes_are_sent() {
+        assert_eq!(outcomes(&[200, 201]), [Outcome::Sent, Outcome::Sent]);
+    }
+
+    #[test]
+    fn other_client_and_server_errors_are_rejected() {
+        assert_eq!(outcomes(&[400, 401, 422, 500]), [Outcome::Rejected; 4]);
+    }
+
+    #[test]
+    fn throttling_and_gateway_errors_are_retried() {
+        assert_eq!(outcomes(&[429, 502, 503, 504]), [Outcome::Retry(None); 4]);
+    }
+
+    #[test]
+    fn retries_wait_for_retry_after() {
         assert_eq!(
             classify(&Ok(Response::new(429).with_retry_after_header("60"))),
             Outcome::Retry(Some(secs(60)))
         );
+    }
+
+    #[test]
+    fn connection_errors_are_retried() {
         assert_eq!(
             classify(&Err(TransportError::new("connection refused"))),
             Outcome::Retry(None)

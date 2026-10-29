@@ -115,23 +115,29 @@ impl Logger {
     ///
     /// Returns an error when another global logger is already installed.
     pub fn install(self) -> Result<(), SetLoggerError> {
-        let max_level = if self.destination.is_some() {
-            LevelFilter::Trace
-        } else {
-            [
-                self.send_logs,
-                self.breadcrumbs,
-                self.report_errors.then_some(Level::Error),
-            ]
-            .into_iter()
-            .flatten()
-            .max()
-            .map_or(LevelFilter::Off, |level| level.to_level_filter())
-        };
-
+        let max_level = self.max_level();
         log::set_boxed_logger(Box::new(self))?;
         log::set_max_level(max_level);
         Ok(())
+    }
+
+    /// Returns the most detailed level this logger needs. The `log` macros skip
+    /// records above it before they reach the logger.
+    fn max_level(&self) -> LevelFilter {
+        if self.destination.is_some() {
+            return LevelFilter::Trace;
+        }
+
+        // In `log`, a more detailed level is a bigger value, so `max` picks it.
+        [
+            self.send_logs,
+            self.breadcrumbs,
+            self.report_errors.then_some(Level::Error),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .map_or(LevelFilter::Off, |level| level.to_level_filter())
     }
 
     fn capture(&self, record: &Record<'_>) {
@@ -377,6 +383,36 @@ mod tests {
             .map(|event| &event["attributes"]["log.message"])
             .collect();
         assert_eq!(messages, [&json!("checkout started")]);
+    }
+
+    #[test]
+    fn lets_every_level_through_to_a_destination() {
+        let logger = Logger::new().forward_to(Counter::default());
+
+        assert_eq!(logger.max_level(), LevelFilter::Trace);
+    }
+
+    #[test]
+    fn lets_the_most_detailed_flare_level_through() {
+        let logger = Logger::new()
+            .send_logs(Level::Warn)
+            .breadcrumbs(Some(Level::Debug));
+
+        assert_eq!(logger.max_level(), LevelFilter::Debug);
+    }
+
+    #[test]
+    fn lets_only_errors_through_when_only_reporting_errors() {
+        let logger = Logger::new().breadcrumbs(None).report_errors(true);
+
+        assert_eq!(logger.max_level(), LevelFilter::Error);
+    }
+
+    #[test]
+    fn lets_nothing_through_when_everything_is_off() {
+        let logger = Logger::new().breadcrumbs(None);
+
+        assert_eq!(logger.max_level(), LevelFilter::Off);
     }
 
     #[test]

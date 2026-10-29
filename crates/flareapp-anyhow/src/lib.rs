@@ -106,14 +106,23 @@ mod tests {
 
     #[test]
     fn names_errors_after_their_root_cause() {
-        let typed = anyhow::Error::new(ConfigMissing).context("starting the app");
-        let message = anyhow::anyhow!("something broke");
+        let error = anyhow::Error::new(ConfigMissing).context("starting the app");
 
-        assert_eq!(exception_class(&typed), "ConfigMissing");
-        assert_eq!(exception_class(&message), "anyhow::Error");
+        assert_eq!(exception_class(&error), "ConfigMissing");
+    }
 
-        let io = anyhow::Error::new(std::io::Error::other("disk full")).context("saving");
-        assert!(exception_class(&io).ends_with("io::error::Error"));
+    #[test]
+    fn names_message_errors_anyhow_error() {
+        let error = anyhow::anyhow!("something broke");
+
+        assert_eq!(exception_class(&error), "anyhow::Error");
+    }
+
+    #[test]
+    fn names_io_errors_after_their_type() {
+        let error = anyhow::Error::new(std::io::Error::other("disk full")).context("saving");
+
+        assert!(exception_class(&error).ends_with("io::error::Error"));
     }
 
     #[test]

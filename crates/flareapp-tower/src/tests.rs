@@ -137,14 +137,32 @@ fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
         .map(|attribute| &attribute["value"])
 }
 
-#[test]
-fn reports_get_the_request_data_and_entry_point() {
+/// Sends `request()` to a handler that reports an error and answers with `status`,
+/// and returns the attributes of the error report.
+fn report_attributes(status: u16) -> Value {
     let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status: 200 });
+        let mut service = layer().layer(ReportingHandler { status });
         block_on(service.call(request())).unwrap();
     });
 
-    let attributes = &recorder.bodies("/v1/errors")[0]["attributes"];
+    recorder.bodies("/v1/errors")[0]["attributes"].clone()
+}
+
+/// Sends `request()` to a handler that reports an error and answers with `status`,
+/// and returns the request's span.
+fn request_span(status: u16) -> Value {
+    let recorder = run(|| {
+        let mut service = layer().layer(ReportingHandler { status });
+        block_on(service.call(request())).unwrap();
+    });
+
+    recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone()
+}
+
+#[test]
+fn reports_get_the_request_data() {
+    let attributes = report_attributes(200);
+
     assert_eq!(attributes["http.request.method"], "GET");
     assert_eq!(
         attributes["url.full"],
@@ -154,49 +172,92 @@ fn reports_get_the_request_data_and_entry_point() {
     assert_eq!(attributes["url.query"], "tab=orders");
     assert_eq!(attributes["server.address"], "shop.test");
     assert_eq!(attributes["user_agent.original"], "curl/8.0");
+}
+
+#[test]
+fn reports_get_the_request_headers() {
+    let attributes = report_attributes(200);
+
+    assert_eq!(attributes["http.request.headers"]["user-agent"], "curl/8.0");
+}
+
+#[test]
+fn sensitive_headers_are_redacted() {
+    let attributes = report_attributes(200);
+
     assert_eq!(
         attributes["http.request.headers"]["authorization"],
         "<CENSORED>"
     );
-    assert_eq!(attributes["http.request.headers"]["user-agent"], "curl/8.0");
+}
+
+#[test]
+fn reports_get_the_url_as_web_entry_point() {
+    let attributes = report_attributes(200);
+
     assert_eq!(attributes["flare.entry_point.type"], "web");
     assert_eq!(
         attributes["flare.entry_point.value"],
         "http://shop.test/users/7?tab=orders"
     );
+}
+
+#[test]
+fn other_services_have_no_framework() {
+    let attributes = report_attributes(200);
+
     assert!(attributes.get("flare.framework.name").is_none());
 }
 
 #[test]
 fn requests_continue_the_incoming_trace() {
-    let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status: 500 });
-        block_on(service.call(request())).unwrap();
-    });
+    let span = request_span(200);
 
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(span["name"], "GET /users/7");
-    assert_eq!(span["kind"], 2);
     assert_eq!(span["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
     assert_eq!(span["parentSpanId"], "051a2b3c4d5e6f70");
-    assert_eq!(span["status"]["code"], 2);
+}
+
+#[test]
+fn request_spans_are_rust_request_server_spans() {
+    let span = request_span(200);
+
+    assert_eq!(span["name"], "GET /users/7");
+    assert_eq!(span["kind"], 2);
     assert_eq!(
-        attribute(span, "flare.span_type"),
+        attribute(&span, "flare.span_type"),
         Some(&json!({ "stringValue": "rust_request" }))
     );
+}
+
+#[test]
+fn request_spans_get_the_url_as_web_entry_point() {
+    let span = request_span(200);
+
     assert_eq!(
-        attribute(span, "http.response.status_code"),
-        Some(&json!({ "intValue": 500 }))
-    );
-    assert_eq!(
-        attribute(span, "flare.entry_point.type"),
+        attribute(&span, "flare.entry_point.type"),
         Some(&json!({ "stringValue": "web" }))
     );
     assert_eq!(
-        attribute(span, "flare.entry_point.value"),
+        attribute(&span, "flare.entry_point.value"),
         Some(&json!({ "stringValue": "http://shop.test/users/7?tab=orders" }))
     );
+}
+
+#[test]
+fn server_errors_mark_the_span_as_failed() {
+    let span = request_span(500);
+
+    assert_eq!(
+        attribute(&span, "http.response.status_code"),
+        Some(&json!({ "intValue": 500 }))
+    );
+    assert_eq!(span["status"]["code"], 2);
+}
+
+#[test]
+fn reports_during_a_request_become_span_events() {
+    let span = request_span(200);
+
     assert_eq!(span["events"][0]["name"], "Exception - my_app::Failed");
 }
 

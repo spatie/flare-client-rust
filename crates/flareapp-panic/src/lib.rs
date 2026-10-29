@@ -82,14 +82,23 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_panic_message() {
+    fn reads_a_static_panic_message() {
         assert_eq!(panic_message(&"boom"), "boom");
-        assert_eq!(panic_message(&"boom".to_owned()), "boom");
-        assert_eq!(panic_message(&42), "Box<dyn Any>");
     }
 
     #[test]
-    fn reports_a_panic_before_the_previous_hook_runs() {
+    fn reads_a_formatted_panic_message() {
+        assert_eq!(panic_message(&"boom".to_owned()), "boom");
+    }
+
+    #[test]
+    fn names_other_panic_payloads_by_their_type() {
+        assert_eq!(panic_message(&42), "Box<dyn Any>");
+    }
+
+    /// Only one test may install the hook and start Flare, because both are global.
+    #[test]
+    fn sends_the_panic_report_before_the_thread_ends() {
         let recorder = Recorder::default();
         let _flare = flareapp_core::init(
             Config::new()

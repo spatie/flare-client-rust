@@ -446,14 +446,28 @@ mod tests {
     }
 
     #[test]
-    fn dependencies_and_std_are_not_application_code() {
+    fn std_is_not_application_code() {
         let std = Path::new("/rustc/b940084d7/library/std/src/rt.rs");
-        let registry = Path::new("/home/me/.cargo/registry/src/tokio-1.54.1/src/lib.rs");
-        let app = Path::new("/app/src/main.rs");
 
         assert!(!is_application_frame("std::rt::lang_start", Some(std), &[]));
+    }
+
+    #[test]
+    fn dependencies_are_not_application_code() {
+        let registry = Path::new("/home/me/.cargo/registry/src/tokio-1.54.1/src/lib.rs");
+
         assert!(!is_application_frame("tokio::run", Some(registry), &[]));
+    }
+
+    #[test]
+    fn other_files_are_application_code() {
+        let app = Path::new("/app/src/main.rs");
+
         assert!(is_application_frame("other::run", Some(app), &[]));
+    }
+
+    #[test]
+    fn frames_without_a_file_or_app_crate_are_not_application_code() {
         assert!(!is_application_frame("other::run", None, &[]));
     }
 
@@ -517,10 +531,18 @@ mod tests {
             parse_location("src/main.rs:12"),
             ("src/main.rs", Some(12), None)
         );
+    }
+
+    #[test]
+    fn reads_locations_with_a_colon_in_the_path() {
         assert_eq!(
             parse_location("C:/app/src/main.rs:12:9"),
             ("C:/app/src/main.rs", Some(12), Some(9))
         );
+    }
+
+    #[test]
+    fn keeps_locations_without_numbers_as_they_are() {
         assert_eq!(parse_location("<unknown>"), ("<unknown>", None, None));
     }
 

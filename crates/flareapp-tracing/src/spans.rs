@@ -415,13 +415,83 @@ fn parse_status_code(code: &str) -> Option<StatusCode> {
 mod tests {
     use super::*;
 
+    fn recording() -> Recording {
+        Recording {
+            name: Cow::Borrowed("checkout"),
+            kind: SpanKind::Internal,
+            start_time_unix_nano: 0,
+            attributes: Vec::new(),
+            dropped_attributes_count: 0,
+            events: Vec::new(),
+            dropped_events_count: 0,
+            status: Status {
+                message: None,
+                code: StatusCode::Unset,
+            },
+            status_is_explicit: false,
+        }
+    }
+
     #[test]
-    fn parses_otel_kinds_and_status_codes() {
+    fn parses_otel_kinds_in_any_case() {
         assert_eq!(parse_kind("server"), Some(SpanKind::Server));
         assert_eq!(parse_kind("CLIENT"), Some(SpanKind::Client));
+    }
+
+    #[test]
+    fn ignores_unknown_otel_kinds() {
         assert_eq!(parse_kind("sideways"), None);
+    }
+
+    #[test]
+    fn parses_otel_status_codes_in_any_case() {
         assert_eq!(parse_status_code("Error"), Some(StatusCode::Error));
         assert_eq!(parse_status_code("ok"), Some(StatusCode::Ok));
+    }
+
+    #[test]
+    fn ignores_unknown_otel_status_codes() {
         assert_eq!(parse_status_code("maybe"), None);
+    }
+
+    #[test]
+    fn counts_the_attributes_above_the_limit() {
+        let mut recording = recording();
+
+        for index in 0..MAX_ATTRIBUTES + 2 {
+            recording.set_attribute(format!("field_{index}"), 1_i64);
+        }
+
+        assert_eq!(
+            (
+                recording.attributes.len(),
+                recording.dropped_attributes_count
+            ),
+            (MAX_ATTRIBUTES, 2)
+        );
+    }
+
+    #[test]
+    fn replacing_an_attribute_keeps_room_for_others() {
+        let mut recording = recording();
+
+        recording.set_attribute("status", 200_i64);
+        recording.set_attribute("status", 500_i64);
+
+        assert_eq!(recording.attributes.len(), 1);
+    }
+
+    #[test]
+    fn counts_the_events_above_the_limit() {
+        let mut recording = recording();
+
+        for _ in 0..MAX_EVENTS + 2 {
+            recording.add_event("Log entry", Vec::new());
+        }
+
+        assert_eq!(
+            (recording.events.len(), recording.dropped_events_count),
+            (MAX_EVENTS, 2)
+        );
     }
 }

@@ -146,6 +146,10 @@ mod tests {
     #[test]
     fn retry_after_in_seconds() {
         assert_eq!(parse_retry_after("60"), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn retry_after_ignores_whitespace() {
         assert_eq!(parse_retry_after(" 5 "), Some(Duration::from_secs(5)));
     }
 

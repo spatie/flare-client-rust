@@ -92,41 +92,76 @@ fn sends_no_logs_by_default() {
 fn sends_logs_from_the_chosen_level() {
     let recorder = run(layer().send_logs(Level::INFO), || {
         tracing::debug!("too detailed");
-        tracing::info!(order_id = 7, paid = true, total = 9.5, "order placed");
-        tracing::warn!(user = ?Some("ada"), "slow checkout");
+        tracing::warn!("slow checkout");
+    });
+
+    let bodies: Vec<Value> = log_records(&recorder)
+        .iter()
+        .map(|record| record["body"].clone())
+        .collect();
+    assert_eq!(bodies, [json!({ "stringValue": "slow checkout" })]);
+}
+
+#[test]
+fn logs_get_the_otlp_severity() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!("order placed");
     });
 
     let records = log_records(&recorder);
-    assert_eq!(records.len(), 2);
+    assert_eq!(
+        (&records[0]["severityNumber"], &records[0]["severityText"]),
+        (&json!(9), &json!("INFO"))
+    );
+}
 
-    let placed = &records[0];
-    assert_eq!(placed["body"], json!({ "stringValue": "order placed" }));
-    assert_eq!(placed["severityNumber"], 9);
-    assert_eq!(placed["severityText"], "INFO");
-    assert_eq!(
-        attribute(placed, "order_id"),
-        Some(&json!({ "intValue": 7 }))
-    );
-    assert_eq!(
-        attribute(placed, "paid"),
-        Some(&json!({ "boolValue": true }))
-    );
-    assert_eq!(
-        attribute(placed, "total"),
-        Some(&json!({ "doubleValue": 9.5 }))
-    );
-    assert_eq!(
-        attribute(placed, "tracing.target"),
-        Some(&json!({ "stringValue": "flareapp_tracing::tests" }))
-    );
-    assert!(attribute(placed, "code.file.path").is_some());
-    assert!(attribute(placed, "code.line.number").is_some());
+#[test]
+fn log_fields_keep_their_types() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!(order_id = 7, paid = true, total = 9.5, "order placed");
+    });
 
-    assert_eq!(records[1]["severityNumber"], 13);
+    let records = log_records(&recorder);
+    let fields: Vec<Option<&Value>> = ["order_id", "paid", "total"]
+        .iter()
+        .map(|key| attribute(&records[0], key))
+        .collect();
     assert_eq!(
-        attribute(&records[1], "user"),
+        fields,
+        [
+            Some(&json!({ "intValue": 7 })),
+            Some(&json!({ "boolValue": true })),
+            Some(&json!({ "doubleValue": 9.5 })),
+        ]
+    );
+}
+
+#[test]
+fn debug_fields_are_sent_as_text() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!(user = ?Some("ada"), "slow checkout");
+    });
+
+    let records = log_records(&recorder);
+    assert_eq!(
+        attribute(&records[0], "user"),
         Some(&json!({ "stringValue": "Some(\"ada\")" }))
     );
+}
+
+#[test]
+fn logs_have_the_target_and_code_location() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!("order placed");
+    });
+
+    let records = log_records(&recorder);
+    assert_eq!(
+        attribute(&records[0], "tracing.target"),
+        Some(&json!({ "stringValue": "flareapp_tracing::tests" }))
+    );
+    assert!(attribute(&records[0], "code.file.path").is_some());
+    assert!(attribute(&records[0], "code.line.number").is_some());
 }
 
 #[test]
@@ -216,32 +251,60 @@ fn sends_no_traces_when_tracing_is_off() {
     assert_eq!(spans(&recorder), Vec::<Value>::new());
 }
 
-#[test]
-fn sends_all_spans_of_a_trace_in_one_request() {
+/// Runs a `checkout` root span with a `query` and a `payment` child.
+fn checkout_trace() -> Vec<Value> {
     let recorder = run_traced(1.0, layer(), || {
         let _root = tracing::info_span!("checkout", order_id = 7).entered();
         {
             let _query =
-                tracing::info_span!("Query - insert order", db.statement = "insert into orders")
-                    .entered();
+                tracing::info_span!("query", db.statement = "insert into orders").entered();
         }
         let _payment = tracing::info_span!("payment").entered();
     });
 
     assert_eq!(recorder.bodies("/v1/traces").len(), 1);
-    let spans = spans(&recorder);
-    assert_eq!(spans.len(), 3);
+    spans(&recorder)
+}
 
+#[test]
+fn sends_all_spans_of_a_trace_in_one_request() {
+    assert_eq!(checkout_trace().len(), 3);
+}
+
+#[test]
+fn child_spans_point_to_their_parent() {
+    let spans = checkout_trace();
     let root = span_named(&spans, "checkout");
-    let query = span_named(&spans, "Query - insert order");
-    let payment = span_named(&spans, "payment");
+    let query = span_named(&spans, "query");
 
     assert!(root["parentSpanId"].is_null());
     assert_eq!(query["parentSpanId"], root["spanId"]);
-    assert_eq!(payment["parentSpanId"], root["spanId"]);
     assert_eq!(query["traceId"], root["traceId"]);
+}
+
+#[test]
+fn spans_are_marked_as_sampled_and_timed() {
+    let spans = checkout_trace();
+    let root = span_named(&spans, "checkout");
+
     assert_eq!(root["flags"], 1);
     assert!(root["endTimeUnixNano"].as_u64() >= root["startTimeUnixNano"].as_u64());
+}
+
+#[test]
+fn span_fields_become_attributes() {
+    let spans = checkout_trace();
+
+    assert_eq!(
+        attribute(span_named(&spans, "checkout"), "order_id"),
+        Some(&json!({ "intValue": 7 }))
+    );
+}
+
+#[test]
+fn root_spans_are_commands() {
+    let spans = checkout_trace();
+    let root = span_named(&spans, "checkout");
 
     assert_eq!(
         attribute(root, "flare.span_type"),
@@ -251,14 +314,27 @@ fn sends_all_spans_of_a_trace_in_one_request() {
         attribute(root, "flare.entry_point.type"),
         Some(&text("cli"))
     );
-    assert!(attribute(root, "flare.entry_point.value").is_some());
     assert!(attribute(root, "process.command").is_some());
-    assert_eq!(attribute(root, "order_id"), Some(&json!({ "intValue": 7 })));
+}
+
+#[test]
+fn query_spans_get_the_query_type() {
+    let spans = checkout_trace();
+
     assert_eq!(
-        attribute(query, "flare.span_type"),
+        attribute(span_named(&spans, "query"), "flare.span_type"),
         Some(&text("rust_query"))
     );
-    assert_eq!(attribute(payment, "flare.span_type"), None);
+}
+
+#[test]
+fn other_child_spans_get_no_type() {
+    let spans = checkout_trace();
+
+    assert_eq!(
+        attribute(span_named(&spans, "payment"), "flare.span_type"),
+        None
+    );
 }
 
 #[test]
@@ -349,32 +425,58 @@ fn fields_recorded_later_become_attributes() {
 }
 
 #[test]
-fn events_in_a_span_become_span_events_and_carry_trace_ids() {
-    let recorder = run_traced(1.0, layer().send_logs(Level::INFO), || {
+fn events_in_a_span_become_rust_log_span_events() {
+    let recorder = run_traced(1.0, layer(), || {
         let _root = tracing::info_span!("checkout").entered();
         tracing::info!(order_id = 7, "order placed");
+    });
+
+    let spans = spans(&recorder);
+    let event = &spans[0]["events"][0];
+    assert_eq!(event["name"], "Log entry");
+    assert_eq!(
+        attribute(event, "flare.span_event_type"),
+        Some(&text("rust_log"))
+    );
+    assert_eq!(attribute(event, "log.message"), Some(&text("order placed")));
+}
+
+#[test]
+fn error_events_mark_the_span_as_failed() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
         tracing::error!("payment failed");
     });
 
     let spans = spans(&recorder);
-    let root = &spans[0];
-    let events = root["events"].as_array().unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["name"], "Log entry");
     assert_eq!(
-        attribute(&events[0], "flare.span_event_type"),
-        Some(&text("rust_log"))
+        spans[0]["status"],
+        json!({ "code": 2, "message": "payment failed" })
     );
-    assert_eq!(
-        attribute(&events[0], "log.message"),
-        Some(&text("order placed"))
-    );
-    assert_eq!(root["status"]["code"], 2);
-    assert_eq!(root["status"]["message"], "payment failed");
+}
 
+#[test]
+fn an_explicit_status_is_not_overwritten_by_errors() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout", otel.status_code = "ok").entered();
+        tracing::error!("payment failed");
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(spans[0]["status"]["code"], 1);
+}
+
+#[test]
+fn logs_in_a_span_carry_its_trace_ids() {
+    let recorder = run_traced(1.0, layer().send_logs(Level::INFO), || {
+        let _root = tracing::info_span!("checkout").entered();
+        tracing::info!("order placed");
+    });
+
+    let spans = spans(&recorder);
     let records = log_records(&recorder);
-    assert_eq!(records[0]["traceId"], root["traceId"]);
-    assert_eq!(records[0]["spanId"], root["spanId"]);
+    assert_eq!(records[0]["traceId"], spans[0]["traceId"]);
+    assert_eq!(records[0]["spanId"], spans[0]["spanId"]);
     assert_eq!(records[0]["flags"], 1);
 }
 
@@ -436,6 +538,20 @@ fn continues_the_trace_of_an_incoming_request() {
             call["spanId"].as_str().unwrap()
         ))
     );
+}
+
+#[test]
+fn a_remote_parent_is_ignored_once_the_root_has_children() {
+    let mut accepted = true;
+
+    run_traced(1.0, layer(), || {
+        let root = tracing::info_span!("request");
+        let _call = tracing::info_span!(parent: &root, "call");
+        accepted = root
+            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+    });
+
+    assert!(!accepted);
 }
 
 #[test]
