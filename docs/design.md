@@ -539,17 +539,24 @@ use_field_init_shorthand = true
 use_try_shorthand = true
 ```
 
-CI:
+CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`:
 
 ```sh
 export CARGO_BUILD_WARNINGS=deny     # fail on warnings without breaking the build cache
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked
-cargo hack clippy --workspace --feature-powerset --depth 2 --locked
-cargo hack check --workspace --rust-version
+cargo clippy --workspace --all-targets --locked
+cargo clippy -p flareapp --all-targets --no-default-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
 cargo test --workspace --all-features --locked
-cargo doc --workspace --no-deps --all-features
+
+# Every feature alone and every pair of features, per crate.
+cargo hack clippy --workspace --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
+# Builds with Rust 1.88, the `rust-version` in Cargo.toml.
+cargo hack check --workspace --exclude axum-playground --rust-version --all-features --locked
 ```
+
+The other checks only build a few feature sets. Code behind `#[cfg(feature = "…")]` can still break in a combination nobody built, like `tracing` without `backtrace`. The MSRV check proves that the `rust-version` we promise is true. It fails when we, or a dependency update, use something from a newer Rust.
 
 ## 14. Testing and docs
 
