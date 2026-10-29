@@ -68,12 +68,12 @@ impl Client {
     /// no transport is set, or when the thread can't be started.
     pub fn start(mut config: Config) -> Option<Self> {
         let Some(api_key) = config.api_key_if_set().map(str::to_owned) else {
-            flare_debug!(config.debug, "no API key set, Flare is disabled");
+            flare_debug!(config.debug, WARN, "no API key set, Flare is disabled");
             return None;
         };
 
         let Some(transport) = config.transport.take() else {
-            flare_debug!(config.debug, "no transport set, Flare is disabled");
+            flare_debug!(config.debug, WARN, "no transport set, Flare is disabled");
             return None;
         };
 
@@ -100,7 +100,11 @@ impl Client {
                 worker: Mutex::new(Some(WorkerThread { handle, stopped })),
             }),
             Err(error) => {
-                flare_debug!(config.debug, "could not start the worker thread: {error}");
+                flare_debug!(
+                    config.debug,
+                    ERROR,
+                    "could not start the worker thread: {error}"
+                );
                 None
             }
         }
@@ -164,18 +168,13 @@ impl Client {
         &self.app_crates
     }
 
-    /// Returns the root folder of the application, when it is known.
-    pub fn application_path(&self) -> Option<&str> {
-        self.application_path.as_deref()
-    }
-
     /// Puts a message on the queue without waiting.
     ///
     /// When the queue is full, the message is dropped. That way, a slow network
     /// never slows down the application.
     fn send(&self, message: Message) {
         if let Err(TrySendError::Full(_)) = self.sender.try_send(message) {
-            flare_debug!(self.debug, "queue full, dropped a record");
+            flare_debug!(self.debug, WARN, "queue full, dropped a record");
         }
     }
 
@@ -219,6 +218,7 @@ impl Client {
         if !self.flush_until(deadline) {
             flare_debug!(
                 self.debug,
+                WARN,
                 "shutdown timeout reached, some data was not sent"
             );
         }

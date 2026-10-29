@@ -46,7 +46,7 @@ trybuild = "1.0.122"
 tower-service = "0.3.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std"] }
-ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
+ureq = { version = "3.5.0", default-features = false, features = ["rustls", "platform-verifier"] }
 
 insta = { version = "1.49.0", features = ["json"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "logs"] }

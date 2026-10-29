@@ -72,6 +72,7 @@ impl Exporter {
                 Encoded::Skip { count, reason } => {
                     flare_debug!(
                         self.debug,
+                        WARN,
                         "dropped {count} {:?} record(s): {reason}",
                         T::SIGNAL
                     );
@@ -83,6 +84,7 @@ impl Exporter {
                         if !batcher.schedule_retry(now, retry_after, &self.retry) {
                             flare_debug!(
                                 self.debug,
+                                ERROR,
                                 "gave up sending {count} {:?} record(s)",
                                 T::SIGNAL
                             );
@@ -137,20 +139,30 @@ impl Exporter {
         if self.debug {
             match (&result, &outcome) {
                 (Ok(response), Outcome::Sent) if response.body.contains("partialSuccess") => {
-                    flare_debug!(true, "{signal:?} partly rejected: {}", response.body);
+                    flare_debug!(true, WARN, "{signal:?} partly rejected: {}", response.body);
                 }
                 (Ok(response), Outcome::Sent) => {
-                    flare_debug!(true, "sent {signal:?} ({})", response.status);
+                    flare_debug!(true, DEBUG, "sent {signal:?} ({})", response.status);
                 }
-                (Ok(response), _) => {
+                (Ok(response), Outcome::Rejected) => {
                     flare_debug!(
                         true,
+                        ERROR,
                         "{signal:?} failed with {}: {}",
                         response.status,
                         response.body
                     );
                 }
-                (Err(error), _) => flare_debug!(true, "{signal:?} failed: {error}"),
+                (Ok(response), _) => {
+                    flare_debug!(
+                        true,
+                        WARN,
+                        "{signal:?} failed with {}: {}",
+                        response.status,
+                        response.body
+                    );
+                }
+                (Err(error), _) => flare_debug!(true, WARN, "{signal:?} failed: {error}"),
             }
         }
 

@@ -27,10 +27,7 @@ expression: json
     {
       "arguments": null,
       "class": "my_app::orders::OrderService",
-      "codeSnippet": {
-        "11": "fn create() {",
-        "12": "    fail()"
-      },
+      "codeSnippet": null,
       "columnNumber": 5,
       "file": "/app/src/orders.rs",
       "isApplicationFrame": true,

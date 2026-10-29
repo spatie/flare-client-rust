@@ -22,7 +22,8 @@ Non-goals for v1: metrics, profiling, `no_std`, WebAssembly.
 | OTLP types | Our **own serde structs** that mirror the OTLP proto 1:1. `opentelemetry-proto` is used only as a dev-dependency, to validate our output. | `opentelemetry-proto` pulls in the whole OpenTelemetry SDK, serializes every default value and has 2–4 breaking releases a year. |
 | Instrumentation | A **`tracing` layer** is the main way we collect logs and spans. | `tracing` is the de facto standard for logging and tracing in Rust. |
 | Concurrency | **One background worker thread** fed by a bounded channel. No async runtime required. | Works in sync and async apps. The app never waits on the network. |
-| HTTP | `ureq` 3 (blocking, rustls) on the worker thread, behind a `Transport` trait. | Small, no tokio. The trait lets tests swap in a fake transport. |
+| HTTP | `ureq` 3 (blocking, rustls) on the worker thread, behind a `Transport` trait. Certificates are checked against the trust store of the operating system. | Small, no tokio. The trait lets tests swap in a fake transport. The OS trust store also trusts local development certificates and company proxies. |
+| Debug output | `tracing-subscriber`'s `fmt` format on stderr, like `2026-10-29T15:14:36.078094Z  WARN flareapp: queue full`. Events go straight to our own subscriber, never to the app's. | Looks the same as the logs of an app that uses `tracing`. The app's subscriber would send our messages to Flare through our own layer, which creates new messages forever. |
 | Packaging | **A workspace of small crates**, like Sentry. Users install only `flareapp` and turn on integrations with features. | The compiler enforces the boundaries between parts, each crate only pulls in the dependencies it needs, and crates build in parallel. See section 12. |
 | Edition and MSRV | Edition 2024, `rust-version = "1.88"`. | 1.88 is the MSRV of `backtrace` 0.3.77. Current stable is 1.99.1. |
 
@@ -253,7 +254,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 - **Capture**: the caller thread only takes raw addresses (`backtrace::Backtrace::new_unresolved`), which is cheap. Resolving names, files and lines happens on the worker thread.
 - **Names**: demangled. `app::orders::OrderService::create::h1a2b…` becomes module `app::orders::OrderService` and function `create`.
 - **In-app**: a frame is not in-app when its path is under `/rustc/` (std) or `~/.cargo/registry` / `~/.cargo/git` (dependencies). Frames from the panic and backtrace machinery are dropped. Config `in_app_include` / `in_app_exclude` lets users override this by crate name.
-- **Snippets**: read on the worker thread when the source file exists, for application frames only. They are skipped when the file is missing, which is normal in containers.
+- **Snippets**: not sent. A deployed app doesn't have its source files, so `codeSnippet` is always `null`. Code can only be shown once Flare has a debug-file and source upload (see "Parked").
 - **Arguments**: not possible, because Rust has no runtime reflection.
 
 **Release builds**: Flare has no debug-file upload for Rust, so frames are resolved in the client, and apps must ship with debug line info:
@@ -354,6 +355,7 @@ All of this happens on the worker thread.
   - Honor `Retry-After` (seconds or an HTTP date).
   - Never retry other status codes or a partial success.
   - Each request times out after 10 seconds.
+- **TLS**: certificates are checked against the trust store of the operating system (`rustls-platform-verifier`), not a built-in root list. Local stacks with their own certificates, like `https://flareapp.io.test`, work without extra setup.
 - **Rate limits** (Flare, per API key):
   - errors: 100/min, plus spike protection at 60/min per project
   - traces: **15/min**
@@ -361,7 +363,7 @@ All of this happens on the worker thread.
 
   A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. Records that don't fit in the bounded buffer are dropped and counted. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch.
 - **Partial success**: a 200 response with `rejectedSpans` / `rejectedLogRecords` is logged in debug mode only.
-- **Size**: an error report is trimmed to 512 KB: drop code snippets, then frames from the bottom of the stack, then shorten the message. Flare rejects error bodies over 550,000 bytes.
+- **Size**: an error report is trimmed to 512 KB: drop frames from the bottom of the stack and shorten the message, then drop the timeline. Flare rejects error bodies over 550,000 bytes.
 - **gzip** (feature `gzip`): `Content-Encoding: gzip`. Not supported by Flare's ingress today, so it waits for the backend.
 - **Auth**: `x-api-token` header. Traces and logs need the **private** API key.
 - **Flush**: `flush(timeout)` and the drop guard wait for pending sends. The default is 2 seconds.
@@ -390,8 +392,7 @@ crates/
                         sets the default ureq transport, and turns on
                         integrations with features.
   -- later phases --
-  flareapp-backtrace/   capture stack frames, resolve them, in-app detection,
-                        code snippets                                     (phase 2)
+  flareapp-backtrace/   capture stack frames, resolve them, in-app detection  (phase 2)
   flareapp-panic/       the panic hook                                    (phase 2)
   flareapp-tracing/     the tracing layer: logs, spans, breadcrumbs       (phase 3, 4)
   flareapp-log/         the log crate bridge                              (phase 3)

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use ureq::tls::{RootCerts, TlsConfig};
+
 use super::{Request, Response, Transport, TransportError};
 
 /// We only read the response body for debug output, so we read at most 16 KB of it.
@@ -13,10 +15,18 @@ pub(crate) struct UreqTransport {
 
 impl UreqTransport {
     /// Creates a transport whose requests time out after `timeout`.
+    ///
+    /// Certificates are checked against the trust store of the operating system,
+    /// so local development certificates and company proxies work too.
     pub(crate) fn new(timeout: Duration) -> Self {
+        let tls = TlsConfig::builder()
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
+
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
+            .tls_config(tls)
             .build()
             .new_agent();
 

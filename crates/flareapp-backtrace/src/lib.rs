@@ -3,8 +3,8 @@
 //! [`capture`] only records the raw addresses of the stack, which takes
 //! microseconds. [`from_std_backtrace`] reads a stack trace that Rust's standard
 //! library captured, like the one in an `anyhow::Error`. The worker thread later
-//! turns them into function names, files and lines, decides which frames are your
-//! code, and reads code snippets.
+//! turns them into function names, files and lines, and decides which frames are
+//! your code.
 //!
 //! Release builds need debug line info for files and lines:
 //!
@@ -15,20 +15,9 @@
 //!
 //! Without it, frames still have function names.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use flareapp_core::{Client, Frame, ResolveFrames};
-
-/// How many lines a code snippet shows before and after the line of a frame.
-const SNIPPET_LINES_AROUND: u32 = 15;
-
-/// Lines longer than this are cut in code snippets.
-const MAX_SNIPPET_LINE_CHARS: usize = 1000;
-
-/// Source files bigger than this are not read for snippets.
-const MAX_SOURCE_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Function name prefixes of frames that are part of capturing the stack trace or
 /// of the panic machinery. These frames are removed from the top of the stack.
@@ -73,7 +62,6 @@ pub struct TextBacktrace {
 #[derive(Debug)]
 struct FrameBuilder {
     app_crates: Vec<String>,
-    application_path: Option<PathBuf>,
 }
 
 /// Captures the stack trace of the current thread.
@@ -200,7 +188,6 @@ impl FrameBuilder {
     fn new(client: &Client) -> Self {
         Self {
             app_crates: client.app_crates().to_vec(),
-            application_path: client.application_path().map(PathBuf::from),
         }
     }
 
@@ -213,34 +200,17 @@ impl FrameBuilder {
     ) -> Frame {
         let (class, method) = split_name(name);
         let is_application_frame = is_application_frame(name, file, &self.app_crates);
-        let line_number = line.unwrap_or(0);
-
-        let code_snippet = match file {
-            Some(file) if is_application_frame && line_number > 0 => {
-                read_snippet(&self.source_path(file), line_number)
-            }
-            _ => None,
-        };
 
         Frame {
             file: file.map_or_else(
                 || "<unknown>".to_owned(),
                 |file| file.to_string_lossy().into_owned(),
             ),
-            line_number,
+            line_number: line.unwrap_or(0),
             column_number: column,
             method: Some(method.to_owned()),
             class: class.map(str::to_owned),
-            code_snippet,
             is_application_frame,
-        }
-    }
-
-    /// Relative paths in debug info are relative to the folder the app was built in.
-    fn source_path(&self, file: &Path) -> PathBuf {
-        match &self.application_path {
-            Some(root) if file.is_relative() => root.join(file),
-            _ => file.to_path_buf(),
         }
     }
 }
@@ -316,31 +286,8 @@ fn is_application_frame(name: &str, file: Option<&Path>, app_crates: &[String]) 
         .any(|app_crate| app_crate == crate_name(name))
 }
 
-/// Reads the lines around `line` from a source file, when the file exists.
-fn read_snippet(path: &Path, line: u32) -> Option<BTreeMap<u32, String>> {
-    let metadata = fs::metadata(path).ok()?;
-    if metadata.len() > MAX_SOURCE_FILE_BYTES {
-        return None;
-    }
-
-    let source = fs::read_to_string(path).ok()?;
-    let first = line.saturating_sub(SNIPPET_LINES_AROUND).max(1);
-    let last = line.saturating_add(SNIPPET_LINES_AROUND);
-
-    let snippet: BTreeMap<u32, String> = (1..)
-        .zip(source.lines())
-        .skip_while(|(number, _)| *number < first)
-        .take_while(|(number, _)| *number <= last)
-        .map(|(number, text)| (number, text.chars().take(MAX_SNIPPET_LINE_CHARS).collect()))
-        .collect();
-
-    (!snippet.is_empty()).then_some(snippet)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use super::*;
 
     #[test]
@@ -473,34 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_lines_around_a_frame() {
-        let path = std::env::temp_dir().join(format!("flareapp-snippet-{}.rs", std::process::id()));
-        let mut file = fs::File::create(&path).unwrap();
-        for number in 1..=40 {
-            writeln!(file, "line {number}").unwrap();
-        }
-
-        let snippet = read_snippet(&path, 20).unwrap();
-        fs::remove_file(&path).unwrap();
-
-        assert_eq!(snippet.keys().next(), Some(&5));
-        assert_eq!(snippet.keys().last(), Some(&35));
-        assert_eq!(snippet.get(&20).map(String::as_str), Some("line 20"));
-    }
-
-    #[test]
-    fn snippets_start_at_the_first_line() {
-        let path = std::env::temp_dir().join(format!("flareapp-start-{}.rs", std::process::id()));
-        fs::write(&path, "fn main() {\n    panic!()\n}\n").unwrap();
-
-        let snippet = read_snippet(&path, 2).unwrap();
-        fs::remove_file(&path).unwrap();
-
-        assert_eq!(snippet.len(), 3);
-        assert_eq!(snippet.get(&1).map(String::as_str), Some("fn main() {"));
-    }
-
-    #[test]
     fn reads_the_std_backtrace_format() {
         let text = "   0: std::backtrace::Backtrace::create
              at /rustc/abc/library/std/src/backtrace.rs:331:13
@@ -560,7 +479,6 @@ mod tests {
             text: text.to_owned(),
             frames: FrameBuilder {
                 app_crates: vec!["my_app".to_owned()],
-                application_path: None,
             },
         });
 
@@ -573,17 +491,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_files_have_no_snippet() {
-        assert_eq!(read_snippet(Path::new("/does/not/exist.rs"), 3), None);
-    }
-
-    #[test]
     fn resolves_a_real_stack_trace() {
         let backtrace = Box::new(Backtrace {
             inner: backtrace::Backtrace::new_unresolved(),
             frames: FrameBuilder {
                 app_crates: vec!["flareapp_backtrace".to_owned()],
-                application_path: Some(env!("CARGO_MANIFEST_DIR").into()),
             },
         });
 
@@ -600,7 +512,6 @@ mod tests {
         assert!(this_test.is_application_frame);
         assert!(this_test.file.ends_with("lib.rs"));
         assert!(this_test.line_number > 0);
-        assert!(this_test.code_snippet.is_some());
         assert!(
             !frames[0]
                 .class

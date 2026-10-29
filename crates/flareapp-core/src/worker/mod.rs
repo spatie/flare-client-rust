@@ -98,18 +98,26 @@ impl Worker {
             match message {
                 Some(Message::Log(record)) => {
                     if !self.logs.push(record, now) {
-                        flare_debug!(self.debug, "log buffer full, dropped the oldest log");
+                        flare_debug!(self.debug, WARN, "log buffer full, dropped the oldest log");
                     }
                 }
                 Some(Message::Trace(spans)) => {
                     if !self.traces.push(Trace(spans), now) {
-                        flare_debug!(self.debug, "trace buffer full, dropped the oldest trace");
+                        flare_debug!(
+                            self.debug,
+                            WARN,
+                            "trace buffer full, dropped the oldest trace"
+                        );
                     }
                 }
                 Some(Message::Report(mut report)) => {
                     report.resolve_frames();
                     if !self.reports.push(*report, now) {
-                        flare_debug!(self.debug, "report buffer full, dropped the oldest report");
+                        flare_debug!(
+                            self.debug,
+                            WARN,
+                            "report buffer full, dropped the oldest report"
+                        );
                     }
                 }
                 Some(Message::Flush { done, deadline }) => {

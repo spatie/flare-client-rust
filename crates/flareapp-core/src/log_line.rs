@@ -78,7 +78,6 @@ impl LogLine {
             column_number: None,
             method: None,
             class: None,
-            code_snippet: None,
             is_application_frame: self.file.is_some(),
         });
 

@@ -55,7 +55,8 @@ struct WireFrame<'a> {
     column_number: Option<u32>,
     method: Option<&'a str>,
     class: Option<&'a str>,
-    code_snippet: Option<&'a BTreeMap<u32, String>>,
+    /// Always `null`: a deployed app doesn't have its source files.
+    code_snippet: (),
     /// Always `null`: Rust can't read function arguments at runtime.
     arguments: (),
     is_application_frame: bool,
@@ -93,14 +94,6 @@ pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json:
         return Ok(body);
     }
 
-    for frame in &mut wire.stacktrace {
-        frame.code_snippet = None;
-    }
-    let body = serde_json::to_vec(&wire)?;
-    if body.len() <= MAX_REPORT_BYTES {
-        return Ok(body);
-    }
-
     wire.stacktrace.truncate(MAX_TRIMMED_FRAMES);
     wire.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
     let body = serde_json::to_vec(&wire)?;
@@ -120,7 +113,7 @@ fn wire_frame(frame: &Frame) -> WireFrame<'_> {
         column_number: frame.column_number,
         method: frame.method.as_deref(),
         class: frame.class.as_deref(),
-        code_snippet: frame.code_snippet.as_ref(),
+        code_snippet: (),
         arguments: (),
         is_application_frame: frame.is_application_frame,
     }
@@ -279,10 +272,6 @@ mod tests {
             column_number: Some(5),
             method: Some("create".to_owned()),
             class: Some("my_app::orders::OrderService".to_owned()),
-            code_snippet: Some(BTreeMap::from([
-                (11, "fn create() {".to_owned()),
-                (12, "    fail()".to_owned()),
-            ])),
             is_application_frame: true,
         }]);
 
@@ -335,7 +324,7 @@ mod tests {
                 "columnNumber": 5,
                 "method": "create",
                 "class": "my_app::orders::OrderService",
-                "codeSnippet": { "11": "fn create() {", "12": "    fail()" },
+                "codeSnippet": null,
                 "arguments": null,
                 "isApplicationFrame": true,
             })
@@ -460,21 +449,18 @@ mod tests {
     #[test]
     fn trims_large_reports() {
         let mut report = report();
-        let frame = report.frames()[0].clone();
-        let mut frames = vec![frame; 200];
-        let big_snippet: BTreeMap<u32, String> =
-            (0..30).map(|line| (line, "x".repeat(200))).collect();
-        for frame in &mut frames {
-            frame.code_snippet = Some(big_snippet.clone());
-        }
-        report.frames = super::super::Frames::Resolved(frames);
+        let mut frame = report.frames()[0].clone();
+        frame.method = Some("x".repeat(10_000));
+        report.frames = super::super::Frames::Resolved(vec![frame; 200]);
 
         let body = encode_report(&report, &resource()).unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();
 
         assert!(body.len() <= MAX_REPORT_BYTES);
-        assert!(json["stacktrace"][0]["codeSnippet"].is_null());
-        assert_eq!(json["stacktrace"].as_array().map(Vec::len), Some(200));
+        assert_eq!(
+            json["stacktrace"].as_array().map(Vec::len),
+            Some(MAX_TRIMMED_FRAMES)
+        );
     }
 
     #[test]

@@ -72,8 +72,6 @@ pub struct Frame {
     pub method: Option<String>,
     /// The module or type the function belongs to, like `my_app::orders::OrderService`.
     pub class: Option<String>,
-    /// The code around the line, keyed by line number.
-    pub code_snippet: Option<BTreeMap<u32, String>>,
     /// Whether the frame is part of your application, not of a dependency or the
     /// standard library.
     pub is_application_frame: bool,
@@ -88,7 +86,6 @@ impl Frame {
             column_number: Some(location.column()),
             method: None,
             class: None,
-            code_snippet: None,
             is_application_frame: true,
         }
     }

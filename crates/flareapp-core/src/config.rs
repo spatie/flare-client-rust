@@ -272,6 +272,7 @@ impl Config {
                 Ok(rate) => self = self.traces_sample_rate(rate),
                 Err(_) => flare_debug!(
                     self.debug,
+                    WARN,
                     "FLARE_TRACES_SAMPLE_RATE is not a number, ignored: {rate}"
                 ),
             }
