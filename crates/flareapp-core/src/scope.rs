@@ -33,8 +33,9 @@ const MAX_BREADCRUMBS: usize = 100;
 static GLOBAL: RwLock<Scope> = RwLock::new(Scope::empty());
 
 thread_local! {
-    /// The scopes that [`with_scope`] added on this thread, innermost last.
-    static LAYERS: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
+    /// The scopes that [`with_scope`] and [`WithScope`] pushed on this thread,
+    /// innermost last.
+    static SCOPE_STACK: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The user that was logged in when an error happened.
@@ -236,30 +237,28 @@ impl Scope {
         self.entry_point = entry_point;
     }
 
-    /// Puts `layer` on top of this scope. Values in `layer` win.
-    fn merge(&mut self, layer: &Scope) {
-        if let Some(user) = &layer.user {
+    /// Puts `top` on top of this scope. Values in `top` win.
+    fn merge(&mut self, top: &Scope) {
+        if let Some(user) = &top.user {
             self.user = Some(user.clone());
         }
         self.context.extend(
-            layer
-                .context
+            top.context
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
-        for glow in &layer.glows {
+        for glow in &top.glows {
             self.add_glow(glow.clone());
         }
-        for breadcrumb in &layer.breadcrumbs {
+        for breadcrumb in &top.breadcrumbs {
             self.add_breadcrumb(breadcrumb.clone());
         }
         self.attributes.extend(
-            layer
-                .attributes
+            top.attributes
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
-        if let Some(entry_point) = &layer.entry_point {
+        if let Some(entry_point) = &top.entry_point {
             self.entry_point = Some(entry_point.clone());
         }
     }
@@ -278,11 +277,12 @@ impl Scope {
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
     // `configure` changes a copy, so no borrow or lock is held while it runs.
     // Glows and breadcrumbs that were added in the meantime are kept.
-    if let Some(mut layer) = with_layers(|layers| layers.last_mut().map(mem::take)).flatten() {
-        configure(&mut layer);
-        with_layers(|layers| {
-            if let Some(slot) = layers.last_mut() {
-                let added_meanwhile = mem::replace(slot, layer);
+    if let Some(mut innermost) = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten()
+    {
+        configure(&mut innermost);
+        with_scope_stack(|stack| {
+            if let Some(slot) = stack.last_mut() {
+                let added_meanwhile = mem::replace(slot, innermost);
                 slot.merge(&added_meanwhile);
             }
         });
@@ -316,11 +316,11 @@ where
     C: FnOnce(&mut Scope),
     W: FnOnce() -> R,
 {
-    let mut layer = Scope::default();
-    configure(&mut layer);
-    with_layers(|layers| layers.push(layer));
+    let mut scope = Scope::default();
+    configure(&mut scope);
+    with_scope_stack(|stack| stack.push(scope));
 
-    let _pop = PopLayerOnDrop;
+    let _pop = PopScopeOnDrop;
     work()
 }
 
@@ -340,11 +340,11 @@ pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) 
     };
 
     let mut glow = Some(glow);
-    with_layers(|layers| {
-        if let Some(layer) = layers.last_mut()
+    with_scope_stack(|stack| {
+        if let Some(scope) = stack.last_mut()
             && let Some(glow) = glow.take()
         {
-            layer.add_glow(glow);
+            scope.add_glow(glow);
         }
     });
 
@@ -370,11 +370,11 @@ pub fn add_log_breadcrumb<M: Into<String>>(
         time_unix_nano: now_unix_nanos(),
     });
 
-    with_layers(|layers| {
-        if let Some(layer) = layers.last_mut()
+    with_scope_stack(|stack| {
+        if let Some(scope) = stack.last_mut()
             && let Some(breadcrumb) = breadcrumb.take()
         {
-            layer.add_breadcrumb(breadcrumb);
+            scope.add_breadcrumb(breadcrumb);
         }
     });
 
@@ -406,7 +406,7 @@ impl<F: Future> Future for WithScope<F> {
 
         // An async task can run on another thread after every `.await`, so the
         // scope is put on the current thread for each poll, and taken back after.
-        with_layers(|layers| layers.push(this.scope.take().unwrap_or_default()));
+        with_scope_stack(|stack| stack.push(this.scope.take().unwrap_or_default()));
         let _restore = RestoreScopeOnDrop { scope: this.scope };
         this.future.poll(context)
     }
@@ -419,7 +419,7 @@ struct RestoreScopeOnDrop<'a> {
 
 impl Drop for RestoreScopeOnDrop<'_> {
     fn drop(&mut self) {
-        *self.scope = with_layers(Vec::pop).flatten();
+        *self.scope = with_scope_stack(Vec::pop).flatten();
     }
 }
 
@@ -452,34 +452,29 @@ pub(crate) fn current_scope() -> Scope {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    with_layers(|layers| {
-        for layer in layers.iter() {
-            scope.merge(layer);
+    with_scope_stack(|stack| {
+        for nested in stack.iter() {
+            scope.merge(nested);
         }
     });
     scope
 }
 
-/// Runs `f` with the scopes of this thread. Returns `None` when the thread is
+/// Runs `f` with the scope stack of this thread. Returns `None` when the thread is
 /// shutting down and its scopes are already gone.
-fn with_layers<R, F: FnOnce(&mut Vec<Scope>) -> R>(f: F) -> Option<R> {
-    LAYERS
-        .try_with(|layers| {
-            layers
-                .try_borrow_mut()
-                .ok()
-                .map(|mut layers| f(&mut layers))
-        })
+fn with_scope_stack<R, F: FnOnce(&mut Vec<Scope>) -> R>(f: F) -> Option<R> {
+    SCOPE_STACK
+        .try_with(|stack| stack.try_borrow_mut().ok().map(|mut stack| f(&mut stack)))
         .ok()
         .flatten()
 }
 
 /// Removes the innermost scope of this thread when it goes out of scope.
-struct PopLayerOnDrop;
+struct PopScopeOnDrop;
 
-impl Drop for PopLayerOnDrop {
+impl Drop for PopScopeOnDrop {
     fn drop(&mut self) {
-        with_layers(Vec::pop);
+        with_scope_stack(Vec::pop);
     }
 }
 
@@ -537,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn with_scope_adds_a_layer_for_the_work_only() {
+    fn with_scope_adds_a_scope_for_the_work_only() {
         let inside = with_scope(
             |scope| {
                 scope.set_user(User::new("42"));
@@ -552,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn configure_scope_inside_with_scope_changes_that_layer() {
+    fn configure_scope_inside_with_scope_changes_that_scope() {
         let inside = with_scope(
             |_| {},
             || {
@@ -568,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn the_layer_is_removed_when_the_work_panics() {
+    fn the_scope_is_removed_when_the_work_panics() {
         let result = std::panic::catch_unwind(|| {
             with_scope(|scope| scope.set_context("doomed", true), || panic!("boom"));
         });
