@@ -60,8 +60,9 @@ impl LogLine {
     }
 
     /// Records the line as a breadcrumb in the current scope.
-    pub fn record_breadcrumb(&self) {
-        add_log_breadcrumb(self.message.clone(), self.level, self.context());
+    pub fn record_breadcrumb(self) {
+        let context = self.context();
+        add_log_breadcrumb(self.message, self.level, context);
     }
 
     /// Turns the line into an error report, like [`Report::from_message`]. The

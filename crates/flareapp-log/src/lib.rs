@@ -135,11 +135,6 @@ impl Logger {
     }
 
     fn capture(&self, record: &Record<'_>) {
-        // The worker thread's HTTP client logs too. Capturing that would loop.
-        if flareapp_core::is_worker_thread() {
-            return;
-        }
-
         let level = record.level();
         // In `log`, a more serious level is a smaller value: Error < Warn < Info.
         let send_log = self.send_logs.is_some_and(|minimum| level <= minimum);
@@ -147,6 +142,11 @@ impl Logger {
         let report = self.report_errors && level == Level::Error;
 
         if !(send_log || breadcrumb || report) {
+            return;
+        }
+
+        // The worker thread's HTTP client logs too. Capturing that would loop.
+        if flareapp_core::is_worker_thread() {
             return;
         }
 

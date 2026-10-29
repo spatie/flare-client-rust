@@ -113,9 +113,8 @@ impl ResolveFrames for Backtrace {
             })
             .skip_while(|(name, _)| is_internal(name))
             .map(|(name, symbol)| {
-                let file = symbol.filename().map(Path::to_path_buf);
                 self.frames
-                    .frame(&name, file.as_deref(), symbol.lineno(), symbol.colno())
+                    .frame(&name, symbol.filename(), symbol.lineno(), symbol.colno())
             })
             .collect()
     }

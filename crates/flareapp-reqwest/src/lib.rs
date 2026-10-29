@@ -37,16 +37,16 @@ impl Middleware for TracePropagation {
         extensions: &mut Extensions,
         next: Next<'_>,
     ) -> reqwest_middleware::Result<Response> {
-        let method = request.method().as_str().to_owned();
-        let host = request.url().host_str().unwrap_or_default().to_owned();
+        let method = request.method().as_str();
+        let host = request.url().host_str().unwrap_or_default();
         let span = tracing::info_span!(
             "http request",
-            otel.name = %format!("{method} {host}"),
+            otel.name = %format_args!("{method} {host}"),
             otel.kind = "client",
             otel.status_code = Empty,
-            http.request.method = %method,
+            http.request.method = method,
             http.response.status_code = Empty,
-            server.address = %host,
+            server.address = host,
             url.full = %request.url(),
         );
 
