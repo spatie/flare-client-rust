@@ -1,6 +1,6 @@
 # Conventions
 
-How we write documentation and comments in this project. The goal: a developer who is new to this codebase, and maybe new to Rust, understands the code from reading it.
+How we write documentation, comments and imports in this project. The goal: a developer who is new to this codebase, and maybe new to Rust, understands the code from reading it.
 
 ## Doc comments (`///` and `//!`)
 
@@ -68,6 +68,28 @@ static CLIENT: RwLock<Option<Arc<Client>>> = RwLock::new(None);
 - Explain **why** the code does something, when the code can't say it: a workaround, a Flare quirk, a rule from a spec.
 - Keep them short: one or two lines.
 - Add one only when it gives the reader something the code doesn't. Clear code needs no comment.
+
+## Imports (`use`)
+
+Put imports in four groups, with a blank line between groups:
+
+1. `std`, `core` and `alloc`.
+2. External crates, like `serde` or `tracing`.
+3. Crates from this workspace, like `flareapp_core`.
+4. This crate: `super::`, `self::` and `crate::`.
+
+```rust
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use flareapp_otlp::KeyValue;
+
+use super::Report;
+use crate::config::Config;
+```
+
+`cargo fmt` sorts the imports inside each group, but it doesn't make the groups on stable Rust. Check them yourself.
 
 ## Words we use
 

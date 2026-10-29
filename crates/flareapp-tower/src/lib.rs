@@ -18,7 +18,7 @@
 //!   get `flare.framework.name: axum`. No feature is needed for that.
 //! - **Starts a `rust_request` root span** when tracing is on. It continues the
 //!   trace of an incoming `traceparent` header, records the response status, and
-//!   marks the span as failed on a 5xx response.
+//!   marks the span as failed on a 5xx response or an error.
 //!
 //! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
 //! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
@@ -27,8 +27,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use flareapp_core::{EntryPoint, Scope, ScopeFutureExt, WithScope};
-use flareapp_tracing::SpanExt;
 use http::{HeaderMap, Request, Response};
 use pin_project_lite::pin_project;
 use serde_json::{Map, Value};
@@ -36,6 +34,9 @@ use tower_layer::Layer;
 use tower_service::Service;
 use tracing::Span;
 use tracing::field::Empty;
+
+use flareapp_core::{EntryPoint, Scope, ScopeFutureExt, WithScope};
+use flareapp_tracing::SpanExt;
 
 /// Headers whose values are replaced with `<CENSORED>`. The same defaults as the
 /// PHP client.
@@ -102,7 +103,7 @@ where
         let future = span.in_scope(|| self.inner.call(request));
 
         ResponseFuture {
-            future: future.with_flare_scope(details.scope()),
+            future: future.with_flare_scope(details.into_scope()),
             span,
         }
     }
@@ -129,12 +130,18 @@ where
         let this = self.project();
         let result = this.span.in_scope(|| this.future.poll(context));
 
-        if let Poll::Ready(Ok(response)) = &result {
-            let status = response.status().as_u16();
-            this.span.record("http.response.status_code", status);
-            if status >= 500 {
+        match &result {
+            Poll::Ready(Ok(response)) => {
+                let status = response.status().as_u16();
+                this.span.record("http.response.status_code", status);
+                if status >= 500 {
+                    this.span.record("otel.status_code", "error");
+                }
+            }
+            Poll::Ready(Err(_)) => {
                 this.span.record("otel.status_code", "error");
             }
+            Poll::Pending => {}
         }
 
         result
@@ -196,34 +203,36 @@ impl RequestDetails {
     }
 
     /// The scope of the request: request data as attributes, and the entry point.
-    fn scope(&self) -> Scope {
-        let mut scope = Scope::default();
-        scope.set_attribute("http.request.method", self.method.clone());
-        scope.set_attribute("url.full", self.url.clone());
-        scope.set_attribute("url.path", self.path.clone());
-        scope.set_attribute("url.scheme", self.scheme.clone());
-        scope.set_attribute("http.request.headers", Value::Object(self.headers.clone()));
-        if let Some(query) = &self.query {
-            scope.set_attribute("url.query", query.clone());
-        }
-        if let Some(host) = &self.host {
-            scope.set_attribute("server.address", host.clone());
-        }
-        if let Some(user_agent) = &self.user_agent {
-            scope.set_attribute("user_agent.original", user_agent.clone());
-        }
-        if let Some(framework) = self.framework {
-            scope.set_attribute("flare.framework.name", framework);
-        }
-
+    fn into_scope(self) -> Scope {
         let mut entry_point = EntryPoint::web(self.url.clone());
         if let Some(route) = &self.route {
-            scope.set_attribute("http.route", route.clone());
             entry_point = entry_point
                 .handler_identifier(format!("{} {route}", self.method))
                 .handler_type("axum_route");
         }
+
+        let mut scope = Scope::default();
         scope.set_entry_point(entry_point);
+        scope.set_attribute("http.request.method", self.method);
+        scope.set_attribute("url.full", self.url);
+        scope.set_attribute("url.path", self.path);
+        scope.set_attribute("url.scheme", self.scheme);
+        scope.set_attribute("http.request.headers", Value::Object(self.headers));
+        if let Some(query) = self.query {
+            scope.set_attribute("url.query", query);
+        }
+        if let Some(host) = self.host {
+            scope.set_attribute("server.address", host);
+        }
+        if let Some(user_agent) = self.user_agent {
+            scope.set_attribute("user_agent.original", user_agent);
+        }
+        if let Some(route) = self.route {
+            scope.set_attribute("http.route", route);
+        }
+        if let Some(framework) = self.framework {
+            scope.set_attribute("flare.framework.name", framework);
+        }
 
         scope
     }
@@ -231,15 +240,14 @@ impl RequestDetails {
     /// The root span of the request. It is always a root (`parent: None`), so a
     /// span around the whole server doesn't swallow every request.
     fn span(&self) -> Span {
-        let name = format!(
-            "{} {}",
-            self.method,
-            self.route.as_ref().unwrap_or(&self.path)
-        );
         let span = tracing::info_span!(
             parent: None,
             "request",
-            otel.name = %name,
+            otel.name = %format_args!(
+                "{} {}",
+                self.method,
+                self.route.as_ref().unwrap_or(&self.path)
+            ),
             otel.kind = "server",
             otel.status_code = Empty,
             http.request.method = %self.method,
@@ -283,7 +291,7 @@ fn redacted_headers(headers: &HeaderMap) -> Map<String, Value> {
             headers
                 .get_all(name)
                 .iter()
-                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+                .map(|value| String::from_utf8_lossy(value.as_bytes()))
                 .collect::<Vec<_>>()
                 .join(", ")
         };

@@ -5,11 +5,12 @@
 //! `00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01`. Flag `01` means the
 //! trace is sampled.
 
-use flareapp_core::Report;
-use flareapp_otlp::{SpanId, TraceId};
 use tracing::Span;
 use tracing_subscriber::Registry;
 use tracing_subscriber::registry::LookupSpan;
+
+use flareapp_core::Report;
+use flareapp_otlp::{SpanId, TraceId};
 
 use crate::spans::SpanData;
 
@@ -40,9 +41,10 @@ pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
         return None;
     }
 
-    let flags = u8::from_str_radix(flags, 16)
-        .ok()
-        .filter(|_| flags.len() == 2)?;
+    if flags.len() != 2 {
+        return None;
+    }
+    let flags = u8::from_str_radix(flags, 16).ok()?;
 
     Some(RemoteParent {
         trace_id,

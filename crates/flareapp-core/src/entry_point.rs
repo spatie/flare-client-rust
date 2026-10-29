@@ -1,5 +1,3 @@
-use std::env;
-
 /// What started the work that a report belongs to: a web request, a command, or a
 /// queued job. Flare requires one, and groups and filters errors by it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +36,7 @@ impl EntryPoint {
 
     /// The command line of this process, used when no other entry point is set.
     pub(crate) fn current_process() -> Self {
-        Self::cli(env::args().collect::<Vec<_>>().join(" "))
+        Self::cli(crate::command_line())
     }
 
     fn new(kind: EntryPointKind, value: String) -> Self {

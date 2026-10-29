@@ -1,0 +1,42 @@
+---
+source: crates/flareapp-core/src/report/encode.rs
+expression: json
+---
+{
+  "applicationPath": "/app",
+  "attributes": {
+    "context.custom": {
+      "order": {
+        "id": 7
+      }
+    },
+    "flare.entry_point.type": "cli",
+    "flare.entry_point.value": "[command line]",
+    "process.pid": 42,
+    "service.name": "shop",
+    "user.email": "a@b.c",
+    "user.full_name": "Ada",
+    "user.id": "42"
+  },
+  "events": [],
+  "exceptionClass": "my_app::OrderFailed",
+  "handled": true,
+  "message": "order 7 failed",
+  "seenAtUnixNano": "[time]",
+  "stacktrace": [
+    {
+      "arguments": null,
+      "class": "my_app::orders::OrderService",
+      "codeSnippet": {
+        "11": "fn create() {",
+        "12": "    fail()"
+      },
+      "columnNumber": 5,
+      "file": "/app/src/orders.rs",
+      "isApplicationFrame": true,
+      "lineNumber": 12,
+      "method": "create"
+    }
+  ],
+  "trackingUuid": "[uuid]"
+}

@@ -131,6 +131,14 @@ impl From<i64> for AnyValue {
     }
 }
 
+impl From<u64> for AnyValue {
+    /// Numbers above `i64::MAX` don't fit an OTLP integer, so they are sent as
+    /// strings.
+    fn from(value: u64) -> Self {
+        i64::try_from(value).map_or_else(|_| Self::String(value.to_string()), Self::Int)
+    }
+}
+
 impl From<f64> for AnyValue {
     /// `NaN` and infinity can't be written in JSON, so they are sent as strings.
     fn from(value: f64) -> Self {

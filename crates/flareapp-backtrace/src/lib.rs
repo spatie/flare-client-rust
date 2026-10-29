@@ -2,8 +2,9 @@
 //!
 //! [`capture`] only records the raw addresses of the stack, which takes
 //! microseconds. [`from_std_backtrace`] reads a stack trace that Rust's standard
-//! library captured, like the one in an `anyhow::Error`. The worker thread later turns them into function names, files and
-//! lines, decides which frames are your code, and reads code snippets.
+//! library captured, like the one in an `anyhow::Error`. The worker thread later
+//! turns them into function names, files and lines, decides which frames are your
+//! code, and reads code snippets.
 //!
 //! Release builds need debug line info for files and lines:
 //!
@@ -37,6 +38,8 @@ const INTERNAL_PREFIXES: &[&str] = &[
     "anyhow::",
     "flareapp_backtrace::capture",
     "flareapp::report_",
+    "flareapp::main_error::MainError",
+    "flareapp::main_error::report_boxed",
     "flareapp_panic::",
     "flareapp_anyhow::",
     "std::panicking::",
@@ -111,9 +114,8 @@ impl ResolveFrames for Backtrace {
             })
             .skip_while(|(name, _)| is_internal(name))
             .map(|(name, symbol)| {
-                let file = symbol.filename().map(Path::to_path_buf);
                 self.frames
-                    .frame(&name, file.as_deref(), symbol.lineno(), symbol.colno())
+                    .frame(&name, symbol.filename(), symbol.lineno(), symbol.colno())
             })
             .collect()
     }
@@ -244,8 +246,10 @@ impl FrameBuilder {
 }
 
 fn is_internal(name: &str) -> bool {
-    // Methods show up as `<backtrace::Backtrace>::create`, so ignore the leading `<`.
-    let path = name.trim_start_matches('<');
+    // Methods show up as `<backtrace::Backtrace>::create` or
+    // `<&&flareapp::main_error::MainError<E> as …>::report`, so ignore the leading
+    // `<` and `&`.
+    let path = name.trim_start_matches(['<', '&']);
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
         // The panic hook is called through `Box<dyn Fn>`.
         || (name.starts_with("<alloc::boxed::Box<") && name.contains("core::ops::function::Fn"))
@@ -294,7 +298,7 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
 
 /// Returns the crate a function belongs to: the first part of its name.
 fn crate_name(name: &str) -> &str {
-    let name = name.trim_start_matches('<');
+    let name = name.trim_start_matches(['<', '&']);
     name.split("::").next().unwrap_or(name)
 }
 
@@ -415,6 +419,14 @@ mod tests {
     }
 
     #[test]
+    fn reporting_the_error_of_main_is_internal() {
+        assert!(is_internal(
+            "<&&flareapp::main_error::MainError<my_app::Failed> as \
+             flareapp::main_error::ReportMainError>::report"
+        ));
+    }
+
+    #[test]
     fn app_crates_decide_when_the_file_is_unknown() {
         let app_crates = ["my_app".to_owned()];
 
@@ -435,14 +447,28 @@ mod tests {
     }
 
     #[test]
-    fn dependencies_and_std_are_not_application_code() {
+    fn std_is_not_application_code() {
         let std = Path::new("/rustc/b940084d7/library/std/src/rt.rs");
-        let registry = Path::new("/home/me/.cargo/registry/src/tokio-1.54.1/src/lib.rs");
-        let app = Path::new("/app/src/main.rs");
 
         assert!(!is_application_frame("std::rt::lang_start", Some(std), &[]));
+    }
+
+    #[test]
+    fn dependencies_are_not_application_code() {
+        let registry = Path::new("/home/me/.cargo/registry/src/tokio-1.54.1/src/lib.rs");
+
         assert!(!is_application_frame("tokio::run", Some(registry), &[]));
+    }
+
+    #[test]
+    fn other_files_are_application_code() {
+        let app = Path::new("/app/src/main.rs");
+
         assert!(is_application_frame("other::run", Some(app), &[]));
+    }
+
+    #[test]
+    fn frames_without_a_file_or_app_crate_are_not_application_code() {
         assert!(!is_application_frame("other::run", None, &[]));
     }
 
@@ -506,10 +532,18 @@ mod tests {
             parse_location("src/main.rs:12"),
             ("src/main.rs", Some(12), None)
         );
+    }
+
+    #[test]
+    fn reads_locations_with_a_colon_in_the_path() {
         assert_eq!(
             parse_location("C:/app/src/main.rs:12:9"),
             ("C:/app/src/main.rs", Some(12), Some(9))
         );
+    }
+
+    #[test]
+    fn keeps_locations_without_numbers_as_they_are() {
         assert_eq!(parse_location("<unknown>"), ("<unknown>", None, None));
     }
 

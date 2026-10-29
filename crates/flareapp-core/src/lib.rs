@@ -14,6 +14,7 @@ mod debug;
 mod entry_point;
 mod level;
 mod log_line;
+mod process;
 mod report;
 mod resource;
 mod scope;
@@ -28,8 +29,9 @@ pub use client::{Client, Guard, current, flush, init, is_worker_thread, set_repo
 pub use config::Config;
 pub use entry_point::EntryPoint;
 pub use level::Level;
-pub use log_line::{LogLine, u64_field};
-pub use report::{Frame, Report, ReportId, ResolveFrames};
+pub use log_line::LogLine;
+pub use process::{command_args, command_line};
+pub use report::{Frame, Report, ReportId, ResolveFrames, erased_exception_class};
 pub use scope::{
     Scope, ScopeFutureExt, User, WithScope, add_log_breadcrumb, configure_scope, glow, with_scope,
 };

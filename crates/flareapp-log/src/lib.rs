@@ -52,9 +52,10 @@
 
 use std::fmt;
 
+use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
+
 use flareapp_core::{Level as FlareLevel, LogLine};
 use flareapp_otlp::{KeyValue, Severity};
-use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 
 /// A `log` logger that sends records to Flare, and passes them on to another
 /// logger.
@@ -115,31 +116,32 @@ impl Logger {
     ///
     /// Returns an error when another global logger is already installed.
     pub fn install(self) -> Result<(), SetLoggerError> {
-        let max_level = if self.destination.is_some() {
-            LevelFilter::Trace
-        } else {
-            [
-                self.send_logs,
-                self.breadcrumbs,
-                self.report_errors.then_some(Level::Error),
-            ]
-            .into_iter()
-            .flatten()
-            .max()
-            .map_or(LevelFilter::Off, |level| level.to_level_filter())
-        };
-
+        let max_level = self.max_level();
         log::set_boxed_logger(Box::new(self))?;
         log::set_max_level(max_level);
         Ok(())
     }
 
-    fn capture(&self, record: &Record<'_>) {
-        // The worker thread's HTTP client logs too. Capturing that would loop.
-        if flareapp_core::is_worker_thread() {
-            return;
+    /// Returns the most detailed level this logger needs. The `log` macros skip
+    /// records above it before they reach the logger.
+    fn max_level(&self) -> LevelFilter {
+        if self.destination.is_some() {
+            return LevelFilter::Trace;
         }
 
+        // In `log`, a more detailed level is a bigger value, so `max` picks it.
+        [
+            self.send_logs,
+            self.breadcrumbs,
+            self.report_errors.then_some(Level::Error),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .map_or(LevelFilter::Off, |level| level.to_level_filter())
+    }
+
+    fn capture(&self, record: &Record<'_>) {
         let level = record.level();
         // In `log`, a more serious level is a smaller value: Error < Warn < Info.
         let send_log = self.send_logs.is_some_and(|minimum| level <= minimum);
@@ -147,6 +149,11 @@ impl Logger {
         let report = self.report_errors && level == Level::Error;
 
         if !(send_log || breadcrumb || report) {
+            return;
+        }
+
+        // The worker thread's HTTP client logs too. Capturing that would loop.
+        if flareapp_core::is_worker_thread() {
             return;
         }
 
@@ -248,8 +255,9 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
     use serde_json::{Value, json};
+
+    use flareapp_core::{Config, Request, Response, Transport, TransportError};
 
     use super::*;
 
@@ -377,6 +385,36 @@ mod tests {
             .map(|event| &event["attributes"]["log.message"])
             .collect();
         assert_eq!(messages, [&json!("checkout started")]);
+    }
+
+    #[test]
+    fn lets_every_level_through_to_a_destination() {
+        let logger = Logger::new().forward_to(Counter::default());
+
+        assert_eq!(logger.max_level(), LevelFilter::Trace);
+    }
+
+    #[test]
+    fn lets_the_most_detailed_flare_level_through() {
+        let logger = Logger::new()
+            .send_logs(Level::Warn)
+            .breadcrumbs(Some(Level::Debug));
+
+        assert_eq!(logger.max_level(), LevelFilter::Debug);
+    }
+
+    #[test]
+    fn lets_only_errors_through_when_only_reporting_errors() {
+        let logger = Logger::new().breadcrumbs(None).report_errors(true);
+
+        assert_eq!(logger.max_level(), LevelFilter::Error);
+    }
+
+    #[test]
+    fn lets_nothing_through_when_everything_is_off() {
+        let logger = Logger::new().breadcrumbs(None);
+
+        assert_eq!(logger.max_level(), LevelFilter::Off);
     }
 
     #[test]

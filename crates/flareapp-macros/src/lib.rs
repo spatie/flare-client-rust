@@ -13,7 +13,8 @@ const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
 
 /// Starts Flare at the beginning of `main` and keeps it running until `main` ends.
 ///
-/// ```ignore
+/// ```no_run
+/// # fn run_app() -> Result<(), Box<dyn std::error::Error>> { Ok(()) }
 /// #[flareapp::main]
 /// fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///     run_app()?;

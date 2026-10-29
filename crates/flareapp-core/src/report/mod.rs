@@ -2,13 +2,16 @@
 
 mod encode;
 
+use std::any::type_name;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::io;
 use std::panic::Location;
 
-use flareapp_otlp::now_unix_nanos;
 use serde_json::Value;
+
+use flareapp_otlp::now_unix_nanos;
 
 pub(crate) use self::encode::{encode_report, to_json};
 use crate::level::Level;
@@ -183,6 +186,11 @@ impl Report {
         &self.exception_class
     }
 
+    /// Changes the exception class, which Flare groups errors by.
+    pub fn set_exception_class<C: Into<String>>(&mut self, exception_class: C) {
+        self.exception_class = exception_class.into();
+    }
+
     /// Returns the message.
     pub fn message(&self) -> &str {
         &self.message
@@ -254,21 +262,40 @@ impl Report {
 /// Returns the exception class for an error: its Rust type name.
 ///
 /// A `dyn Error` has no type name at runtime. Then we use the first word of its
-/// `Debug` output, which is the struct or enum variant name for derived `Debug`.
+/// `Debug` output, like [`erased_exception_class`] does.
 fn exception_class<E: Error + ?Sized>(error: &E) -> String {
-    let type_name = std::any::type_name::<E>();
+    let type_name = type_name::<E>();
 
     if !type_name.starts_with("dyn ") {
         return type_name.to_owned();
     }
 
-    let debug = format!("{error:?}");
+    debug_name(&format!("{error:?}"))
+        .unwrap_or("Error")
+        .to_owned()
+}
+
+/// Returns the exception class for an error whose type is hidden, like the error
+/// in a `Box<dyn Error>` or the root cause of an `anyhow::Error`.
+///
+/// Rust has no type name for these at runtime. `std::io::Error` is common enough to
+/// recognize. Other errors get the first word of their `Debug` output, which is
+/// the struct or enum variant name for derived `Debug`. Returns `None` when that
+/// output doesn't start with a name, like a quoted message.
+pub fn erased_exception_class(error: &(dyn Error + 'static)) -> Option<String> {
+    if error.is::<io::Error>() {
+        return Some(type_name::<io::Error>().to_owned());
+    }
+
+    debug_name(&format!("{error:?}")).map(str::to_owned)
+}
+
+/// Returns the first word of a `Debug` output, when it has one.
+fn debug_name(debug: &str) -> Option<&str> {
     debug
         .split(|character: char| !(character.is_alphanumeric() || character == '_'))
         .next()
         .filter(|word| !word.is_empty())
-        .unwrap_or("Error")
-        .to_owned()
 }
 
 #[cfg(test)]
@@ -316,6 +343,31 @@ mod tests {
         let error: Box<dyn Error> = Box::new(OrderFailed { order_id: 7 });
 
         assert_eq!(exception_class(&*error), "OrderFailed");
+    }
+
+    #[test]
+    fn hidden_io_errors_keep_their_type_name() {
+        let error: Box<dyn Error> = Box::new(io::Error::other("disk full"));
+
+        let class = erased_exception_class(error.as_ref()).unwrap();
+
+        assert!(class.ends_with("io::error::Error"));
+    }
+
+    #[test]
+    fn other_hidden_errors_get_their_debug_name() {
+        let error: Box<dyn Error> = Box::new(OrderFailed { order_id: 7 });
+
+        let class = erased_exception_class(error.as_ref());
+
+        assert_eq!(class.as_deref(), Some("OrderFailed"));
+    }
+
+    #[test]
+    fn hidden_errors_without_a_debug_name_have_no_class() {
+        let error: Box<dyn Error> = "plain message".into();
+
+        assert_eq!(erased_exception_class(error.as_ref()), None);
     }
 
     #[test]

@@ -17,12 +17,13 @@
 //! `flareapp_tracing::current_traceparent()`.
 
 use async_trait::async_trait;
-use flareapp_tracing::SpanExt;
 use http::{Extensions, HeaderValue};
 use reqwest::{Request, Response};
 use reqwest_middleware::{Middleware, Next};
 use tracing::Instrument;
 use tracing::field::Empty;
+
+use flareapp_tracing::SpanExt;
 
 /// A `reqwest-middleware` middleware that adds a span and a `traceparent` header to
 /// every call.
@@ -37,16 +38,16 @@ impl Middleware for TracePropagation {
         extensions: &mut Extensions,
         next: Next<'_>,
     ) -> reqwest_middleware::Result<Response> {
-        let method = request.method().as_str().to_owned();
-        let host = request.url().host_str().unwrap_or_default().to_owned();
+        let method = request.method().as_str();
+        let host = request.url().host_str().unwrap_or_default();
         let span = tracing::info_span!(
             "http request",
-            otel.name = %format!("{method} {host}"),
+            otel.name = %format_args!("{method} {host}"),
             otel.kind = "client",
             otel.status_code = Empty,
-            http.request.method = %method,
+            http.request.method = method,
             http.response.status_code = Empty,
-            server.address = %host,
+            server.address = host,
             url.full = %request.url(),
         );
 
@@ -81,16 +82,23 @@ impl Middleware for TracePropagation {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::thread;
     use std::time::Duration;
 
-    use flareapp_core::{Config, Request as FlareRequest, Response as FlareResponse};
-    use flareapp_core::{Transport, TransportError};
+    use reqwest_middleware::ClientWithMiddleware;
     use serde_json::{Value, json};
     use tracing_subscriber::prelude::*;
 
+    use flareapp_core::{Config, Request as FlareRequest, Response as FlareResponse};
+    use flareapp_core::{Transport, TransportError};
+
     use super::*;
+
+    /// The tests share the global Flare client, so they run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
 
     #[derive(Debug, Clone, Default)]
     struct Recorder {
@@ -104,9 +112,13 @@ mod tests {
         }
     }
 
-    /// Answers one HTTP request with 200, and returns its `traceparent` header.
-    fn serve_once(listener: TcpListener) -> thread::JoinHandle<Option<String>> {
-        thread::spawn(move || {
+    /// Answers one HTTP request with `status`. Returns the URL to call, and the
+    /// server thread, which returns the `traceparent` header it got.
+    fn serve_once(status: &'static str) -> (String, thread::JoinHandle<Option<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/orders", listener.local_addr().unwrap());
+
+        let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut traceparent = None;
@@ -121,11 +133,56 @@ mod tests {
                 }
             }
             let mut stream = stream;
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
-                .unwrap();
+            let response =
+                format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
+            stream.write_all(response.as_bytes()).unwrap();
             traceparent
-        })
+        });
+
+        (url, server)
+    }
+
+    fn client() -> ClientWithMiddleware {
+        reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
+            .with(TracePropagation)
+            .build()
+    }
+
+    /// Starts Flare with tracing, runs `call` inside a `checkout` span, and returns
+    /// the spans Flare got.
+    fn run<F: Future<Output = ()>>(call: F) -> Vec<Value> {
+        let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let recorder = Recorder::default();
+        let flare = flareapp_core::init(
+            Config::new()
+                .api_key("secret")
+                .traces_sample_rate(1.0)
+                .transport(recorder.clone()),
+        );
+
+        let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
+        tracing::subscriber::with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(call.instrument(tracing::info_span!("checkout")));
+        });
+
+        flareapp_core::flush(Duration::from_secs(2));
+        drop(flare);
+
+        let requests = recorder.requests.lock().unwrap();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        body["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// Returns the span of the outgoing call, a client span.
+    fn call_span(spans: &[Value]) -> &Value {
+        spans.iter().find(|span| span["kind"] == 3).unwrap()
     }
 
     fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
@@ -136,44 +193,19 @@ mod tests {
             .map(|attribute| &attribute["value"])
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn calls_get_a_span_and_a_traceparent() {
-        let recorder = Recorder::default();
-        let flare = flareapp_core::init(
-            Config::new()
-                .api_key("secret")
-                .traces_sample_rate(1.0)
-                .transport(recorder.clone()),
-        );
-        let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-        let _default = tracing::subscriber::set_default(subscriber);
+    #[test]
+    fn calls_get_a_rust_http_request_span() {
+        let spans = run(async {
+            let (url, server) = serve_once("200 OK");
+            client().get(&url).send().await.unwrap();
+            server.join().unwrap();
+        });
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/orders", listener.local_addr().unwrap());
-        let server = serve_once(listener);
-
-        let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
-            .with(TracePropagation)
-            .build();
-        let root = tracing::info_span!("checkout");
-        let response = client.get(&url).send().instrument(root).await.unwrap();
-        assert_eq!(response.status(), 200);
-
-        let traceparent = server.join().unwrap().unwrap();
-        flareapp_core::flush(Duration::from_secs(2));
-        drop(flare);
-
-        let requests = recorder.requests.lock().unwrap();
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-        let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-            .as_array()
-            .unwrap();
-        let call = spans.iter().find(|span| span["kind"] == 3).unwrap();
+        let call = call_span(&spans);
         let root = spans
             .iter()
             .find(|span| span["name"] == "checkout")
             .unwrap();
-
         assert_eq!(call["name"], "GET 127.0.0.1");
         assert_eq!(call["parentSpanId"], root["spanId"]);
         assert_eq!(
@@ -184,13 +216,67 @@ mod tests {
             attribute(call, "http.response.status_code"),
             Some(&json!({ "intValue": 200 }))
         );
-        assert_eq!(
-            traceparent,
-            format!(
-                "00-{}-{}-01",
-                call["traceId"].as_str().unwrap(),
-                call["spanId"].as_str().unwrap()
-            )
+    }
+
+    #[test]
+    fn calls_send_the_traceparent_of_their_span() {
+        let mut received = None;
+
+        let spans = run(async {
+            let (url, server) = serve_once("200 OK");
+            client().get(&url).send().await.unwrap();
+            received = server.join().unwrap();
+        });
+
+        let call = call_span(&spans);
+        let expected = format!(
+            "00-{}-{}-01",
+            call["traceId"].as_str().unwrap(),
+            call["spanId"].as_str().unwrap()
         );
+        assert_eq!(received, Some(expected));
+    }
+
+    #[test]
+    fn callers_keep_their_own_traceparent() {
+        let mut received = None;
+
+        run(async {
+            let (url, server) = serve_once("200 OK");
+            client()
+                .get(&url)
+                .header("traceparent", TRACEPARENT)
+                .send()
+                .await
+                .unwrap();
+            received = server.join().unwrap();
+        });
+
+        assert_eq!(received.as_deref(), Some(TRACEPARENT));
+    }
+
+    #[test]
+    fn server_errors_mark_the_call_as_failed() {
+        let spans = run(async {
+            let (url, server) = serve_once("503 Service Unavailable");
+            client().get(&url).send().await.unwrap();
+            server.join().unwrap();
+        });
+
+        assert_eq!(call_span(&spans)["status"]["code"], 2);
+    }
+
+    #[test]
+    fn connection_errors_mark_the_call_as_failed() {
+        let spans = run(async {
+            // A port that was free a moment ago refuses the connection.
+            let url = {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                format!("http://{}/orders", listener.local_addr().unwrap())
+            };
+            assert!(client().get(&url).send().await.is_err());
+        });
+
+        assert_eq!(call_span(&spans)["status"]["code"], 2);
     }
 }

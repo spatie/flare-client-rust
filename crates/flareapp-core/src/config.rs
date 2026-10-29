@@ -252,7 +252,6 @@ impl Config {
         self
     }
 
-    /// Returns the API key, or `None` when it is missing or empty.
     /// Fills in settings from environment variables. `lookup` reads one variable;
     /// tests pass their own, so they don't change the real environment.
     fn with_environment<F: Fn(&str) -> Option<String>>(mut self, lookup: F) -> Self {
@@ -280,6 +279,7 @@ impl Config {
         self
     }
 
+    /// Returns the API key, or `None` when it is missing or empty.
     pub(crate) fn api_key_if_set(&self) -> Option<&str> {
         self.api_key.as_deref().filter(|key| !key.is_empty())
     }

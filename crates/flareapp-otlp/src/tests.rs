@@ -122,15 +122,31 @@ fn ids_are_lowercase_hex() {
 }
 
 #[test]
-fn reads_ids_from_hex() {
+fn reads_ids_from_lowercase_hex() {
     assert_eq!(
         TraceId::from_hex("5b8efaf69a4d3c2b1e0f6a7b8c9daebf"),
         Some(TRACE_ID)
     );
     assert_eq!(SpanId::from_hex("051a2b3c4d5e6f70"), Some(ROOT_SPAN_ID));
+}
+
+#[test]
+fn rejects_uppercase_hex_ids() {
     assert_eq!(SpanId::from_hex("051A2B3C4D5E6F70"), None);
+}
+
+#[test]
+fn rejects_ids_of_the_wrong_length() {
     assert_eq!(SpanId::from_hex("051a2b3c4d5e6f7"), None);
+}
+
+#[test]
+fn rejects_all_zero_ids() {
     assert_eq!(SpanId::from_hex("0000000000000000"), None);
+}
+
+#[test]
+fn rejects_ids_that_are_not_hex() {
     assert_eq!(TraceId::from_hex("5b8efaf69a4d3c2b1e0f6a7b8c9daebg"), None);
 }
 
@@ -154,6 +170,19 @@ fn values_use_otlp_typed_fields() {
     assert_eq!(
         json(vec!["a", "b"].into()),
         r#"{"arrayValue":{"values":[{"stringValue":"a"},{"stringValue":"b"}]}}"#
+    );
+}
+
+#[test]
+fn small_unsigned_numbers_are_integers() {
+    assert_eq!(AnyValue::from(7_u64), AnyValue::Int(7));
+}
+
+#[test]
+fn huge_unsigned_numbers_become_text() {
+    assert_eq!(
+        AnyValue::from(u64::MAX),
+        AnyValue::String(u64::MAX.to_string())
     );
 }
 

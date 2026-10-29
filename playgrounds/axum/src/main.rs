@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use anyhow::Context;
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::routing::get;
-use flareapp::{Level, User};
+use reqwest_middleware::ClientWithMiddleware;
 use serde_json::json;
 use tracing::Instrument;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
+
+use flareapp::{Level, User};
 
 /// Loads `playgrounds/axum/.env` before Flare reads its `FLARE_*` variables.
 fn flare_config() -> flareapp::Config {
@@ -50,7 +52,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/users/{id}", get(show_user))
         .route("/outgoing", get(outgoing))
         .route("/anyhow", get(anyhow_error))
-        .layer(flareapp::tower::layer());
+        .layer(flareapp::tower::layer())
+        .with_state(traced_client());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     tracing::info!("listening on http://127.0.0.1:3000");
@@ -166,12 +169,16 @@ async fn show_user(Path(id): Path<u32>) -> String {
     format!("reported {error}, id: {}", display_id(id))
 }
 
-/// Calls `/slow` on this app through reqwest. Both requests end up in one trace.
-async fn outgoing() -> String {
-    let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
+/// A reqwest client that continues the trace in outgoing calls. Build it once:
+/// the client keeps a pool of connections.
+fn traced_client() -> ClientWithMiddleware {
+    reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
         .with(flareapp::reqwest::TracePropagation)
-        .build();
+        .build()
+}
 
+/// Calls `/slow` on this app through reqwest. Both requests end up in one trace.
+async fn outgoing(State(client): State<ClientWithMiddleware>) -> String {
     match client.get("http://127.0.0.1:3000/slow").send().await {
         Ok(response) => format!("called /slow: {}", response.status()),
         Err(error) => format!("call failed: {error}"),

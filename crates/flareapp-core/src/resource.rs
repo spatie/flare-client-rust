@@ -6,9 +6,10 @@
 use std::env;
 use std::path::PathBuf;
 
+use flareapp_otlp::{KeyValue, Resource};
+
 use crate::config::Config;
 use crate::{SDK_NAME, SDK_VERSION};
-use flareapp_otlp::{KeyValue, Resource};
 
 /// Builds the resource for this process from the config and the system.
 pub(crate) fn detect(config: &Config) -> Resource {
@@ -34,7 +35,7 @@ pub(crate) fn detect(config: &Config) -> Resource {
         KeyValue::new("process.runtime.name", "rustc"),
         KeyValue::new("process.runtime.version", env!("FLARE_RUSTC_VERSION")),
         KeyValue::new("process.pid", i64::from(std::process::id())),
-        KeyValue::new("process.command_args", env::args().collect::<Vec<_>>()),
+        KeyValue::new("process.command_args", crate::command_args().to_vec()),
         KeyValue::new(
             "host.name",
             gethostname::gethostname().to_string_lossy().into_owned(),
@@ -106,8 +107,9 @@ fn os_type(os: &'static str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use flareapp_otlp::AnyValue;
+
+    use super::*;
 
     fn value<'a>(resource: &'a Resource, key: &str) -> Option<&'a AnyValue> {
         resource

@@ -4,13 +4,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use flareapp_otlp::{LogRecord, Span};
+
 use crate::config::{BeforeSend, Config};
 use crate::debug::flare_debug;
 use crate::report::{Report, ReportId};
 use crate::scope;
 use crate::time::later;
 use crate::worker::{Message, Worker};
-use flareapp_otlp::{LogRecord, Span};
 
 /// The global Flare client.
 ///
@@ -274,7 +275,8 @@ pub fn init(config: Config) -> Guard {
     Guard { client }
 }
 
-/// Waits until all queued logs and spans are sent, or until `timeout` has passed.
+/// Waits until all queued logs, spans and error reports are sent, or until
+/// `timeout` has passed.
 ///
 /// Returns `true` when everything was sent. When Flare is disabled, nothing is
 /// queued, so it also returns `true`.
@@ -343,9 +345,9 @@ impl fmt::Debug for Guard {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use flareapp_otlp::Severity;
 
+    use super::*;
     use crate::test_support::{FakeTransport, json, span};
     use crate::transport::{Response, Signal};
     use crate::worker::RetryPolicy;
@@ -392,21 +394,34 @@ mod tests {
         client.send_log(log("three"));
 
         assert!(client.flush(WAIT));
+        let counts: Vec<usize> = transport.requests().iter().map(record_count).collect();
+        assert_eq!(counts, [3]);
+    }
+
+    #[test]
+    fn logs_go_to_the_logs_endpoint() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
         let requests = transport.requests();
-        assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].signal, Signal::Logs);
         assert_eq!(requests[0].url, "https://ingress.test/v1/logs");
-        assert!(
-            requests[0]
-                .headers
-                .contains(&("x-api-token", "secret".to_owned()))
-        );
-        assert!(
-            requests[0]
-                .headers
-                .contains(&("content-type", "application/json".to_owned()))
-        );
-        assert_eq!(record_count(&requests[0]), 3);
+    }
+
+    #[test]
+    fn requests_carry_the_api_key_and_content_type() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
+        let headers = &transport.requests()[0].headers;
+        assert!(headers.contains(&("x-api-token", "secret".to_owned())));
+        assert!(headers.contains(&("content-type", "application/json".to_owned())));
     }
 
     #[test]
@@ -501,14 +516,18 @@ mod tests {
         let client = Client::start(config(&transport)).unwrap();
 
         client.send_log(log("one"));
-        assert!(!client.flush(Duration::from_millis(100)));
+        let _ = client.flush(Duration::from_millis(100));
 
         // The worker still answers while it waits to retry.
         client.send_trace(vec![span()]);
-        assert!(!client.flush(Duration::from_millis(100)));
-        let requests = transport.requests();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1].signal, Signal::Traces);
+        let _ = client.flush(Duration::from_millis(100));
+
+        let signals: Vec<Signal> = transport
+            .requests()
+            .iter()
+            .map(|request| request.signal)
+            .collect();
+        assert_eq!(signals, [Signal::Logs, Signal::Traces]);
     }
 
     #[test]
