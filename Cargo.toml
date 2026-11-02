@@ -51,6 +51,11 @@ ureq = { version = "3.5.0", default-features = false, features = ["rustls", "pla
 insta = { version = "1.49.0", features = ["json"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "logs"] }
 
+# Release builds of the playground need module paths in function names, so the
+# client can remove its own frames. The README asks apps to set the same.
+[profile.release]
+debug = "limited"
+
 [workspace.lints.rust]
 missing_docs = "warn"
 missing_debug_implementations = "warn"
