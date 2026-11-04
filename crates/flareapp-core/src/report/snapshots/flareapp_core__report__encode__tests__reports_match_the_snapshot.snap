@@ -12,6 +12,7 @@ expression: json
     },
     "flare.entry_point.type": "cli",
     "flare.entry_point.value": "[command line]",
+    "flare.language.name": "rust",
     "process.pid": 42,
     "service.name": "shop",
     "user.email": "a@b.c",

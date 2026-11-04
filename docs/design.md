@@ -111,7 +111,7 @@ OTLP/JSON rules we must follow (strict mode):
 | `seenAtUnixNano` is an integer | 422 or job crash |
 | `codeSnippet` is an object keyed by line number (`{"12": "â€¦"}`) | wrong line numbers in the UI |
 | `flare.entry_point.type` is `web`, `cli` or `queue` | job crashes |
-| `flare.language.name` is `PHP` or `javascript` | **any other value, like `Rust`, crashes the job** |
+| `flare.language.name` is `PHP`, `javascript` or `rust` | **any other value crashes the job** |
 | body at most 550,000 bytes | 422 |
 
 **Later: an OTLP exception log record.** We build every error as an exception record that already follows semconv 1.44 ("exceptions on logs"). Switching to OTLP then only needs a second encoder. The record would map like this:
@@ -331,7 +331,7 @@ The resource is detected once at `init`.
 | `process.runtime.name` / `.version` | `rustc` and the compiler version, read by our build script |
 | `process.pid`, `process.executable.name`, `process.executable.path`, `process.command_args` | `std::process`, `std::env` |
 | `host.name`, `host.arch`, `os.type`, `os.version` | system calls |
-| `flare.language.name` / `.version` | **Not sent until the backend adds `Rust`.** Its enum only has `PHP` and `javascript`; any other value crashes report processing after a 201. Without the attribute, Flare treats the report as PHP. |
+| `flare.language.name` / `.version` | `rust` and the compiler version, the same as `process.runtime.version`. A backend that does not have `rust` in its language enum crashes report processing after a 201. |
 | `flare.entry_point.*` | `type` is `web` (tower layer), `cli` (default) or `queue`; plus `value` and `handler.*` with a `rust_` prefix for `handler.type`, as the docs ask |
 
 **Per-request data** comes from the web integration (feature `tower`, which works with axum):
@@ -586,7 +586,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 
 **Blocking for Rust errors to show up correctly:**
 
-1. Add `Rust` to the error `Language` enum, plus syntax highlighting for `.rs` snippets. Today every unknown language renders as PHP.
+1. Add `rust` to the error `Language` enum. The client sends `flare.language.name: rust` on every signal, so a backend without it crashes the job.
 2. Add the Rust span types (`rust_request`, `rust_command`, `rust_job`, `rust_query`, `rust_http_request`, section 8), with `rust_request`, `rust_command` and `rust_job` as containers and the matching aggregations. Add the event types `rust_log`, `rust_glow` and `rust_exception`, handled like `php_log`, `php_glow` and `php_exception`: on span events (a `rust_exception` that isn't handled marks the span as failed), and on the error page timeline, which must also draw `rust_log` and `rust_glow`. The Flare team plans to build this.
 
 **Needed for the "fully OTLP" goal** (section 4.4):
