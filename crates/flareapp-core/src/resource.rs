@@ -34,6 +34,8 @@ pub(crate) fn detect(config: &Config) -> Resource {
         KeyValue::new("telemetry.sdk.version", SDK_VERSION),
         KeyValue::new("process.runtime.name", "rustc"),
         KeyValue::new("process.runtime.version", env!("FLARE_RUSTC_VERSION")),
+        KeyValue::new("flare.language.name", "rust"),
+        KeyValue::new("flare.language.version", env!("FLARE_RUSTC_VERSION")),
         KeyValue::new("process.pid", i64::from(std::process::id())),
         KeyValue::new("process.command_args", crate::command_args().to_vec()),
         KeyValue::new(
@@ -188,6 +190,14 @@ mod tests {
         assert_ne!(
             value(&resource, "process.runtime.version"),
             Some(&string("unknown"))
+        );
+        assert_eq!(
+            value(&resource, "flare.language.name"),
+            Some(&string("rust"))
+        );
+        assert_eq!(
+            value(&resource, "flare.language.version"),
+            value(&resource, "process.runtime.version")
         );
     }
 }

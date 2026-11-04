@@ -259,6 +259,7 @@ mod tests {
             attributes: vec![
                 KeyValue::new("service.name", "shop"),
                 KeyValue::new("process.pid", 42_i64),
+                KeyValue::new("flare.language.name", "rust"),
             ],
             dropped_attributes_count: 0,
         }
@@ -351,7 +352,7 @@ mod tests {
             json!({ "order": { "id": 7 }, "payment": "mollie" })
         );
         assert_eq!(attributes["thread.name"], "main");
-        assert!(attributes.get("flare.language.name").is_none());
+        assert_eq!(attributes["flare.language.name"], "rust");
     }
 
     #[test]
