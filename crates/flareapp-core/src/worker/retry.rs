@@ -15,7 +15,8 @@ pub(crate) struct RetryPolicy {
     pub(crate) max_retries: u32,
     /// The wait before the first retry.
     pub(crate) base_delay: Duration,
-    /// The longest wait between two tries.
+    /// The longest wait between two tries. A `Retry-After` header from the server
+    /// can ask for a longer wait.
     pub(crate) max_delay: Duration,
 }
 

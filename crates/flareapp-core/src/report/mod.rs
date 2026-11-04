@@ -214,8 +214,9 @@ impl Report {
         self.attributes.insert(key.into(), value.into());
     }
 
-    /// Sets the place where the report was made, when it isn't the caller of
-    /// [`Report::new`]. Without a stack trace, this place is the only frame.
+    /// Sets the place where the report was made, when it differs from the
+    /// `location` given to [`Report::new`]. Without a stack trace, this place is
+    /// the only frame.
     pub fn set_location(&mut self, location: Frame) {
         if let Frames::Resolved(frames) = &mut self.frames {
             *frames = vec![location.clone()];
@@ -348,7 +349,8 @@ mod tests {
     fn uses_the_type_name_as_exception_class() {
         let error = io::Error::other("disk full");
 
-        // The path depends on the Rust version: `std::…` before 1.99, `core::…` after.
+        // The path depends on the Rust version: older versions say `std::…`, newer
+        // ones `core::…`.
         assert!(exception_class(&error).ends_with("io::error::Error"));
         assert_eq!(
             exception_class(&OrderFailed { order_id: 7 }),

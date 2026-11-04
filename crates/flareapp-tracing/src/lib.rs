@@ -15,7 +15,7 @@
 //!   next error report shows them on its timeline.
 //! - **Traces**: spans are sent as traces once you set
 //!   `Config::traces_sample_rate`. All spans of a trace go out together when its
-//!   first span closes, so keep one root span per unit of work: a request, a job,
+//!   root span closes, so keep one root span per unit of work: a request, a job,
 //!   a command.
 //! - **Span events**: events at INFO or above inside a sent span are added to it as
 //!   `rust_log` events. Errors reported inside a span become `rust_exception`
@@ -25,8 +25,8 @@
 //! [`FlareLayer::send_logs`].
 //!
 //! Applications that use `tracing` also get the log lines of dependencies that use
-//! the `log` crate: `tracing-subscriber` turns them into `tracing` events by
-//! default.
+//! the `log` crate: `.init()` of `tracing-subscriber` turns them into `tracing`
+//! events, when its default `tracing-log` feature is on.
 //!
 //! The layer needs a subscriber built on `tracing_subscriber::registry()`, which is
 //! what `tracing_subscriber::fmt()` uses too.

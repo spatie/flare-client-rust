@@ -1,5 +1,5 @@
-//! The scope: the user, context, glows and log breadcrumbs that every report
-//! includes.
+//! The scope: the user, context, attributes, entry point, glows and log
+//! breadcrumbs that every report includes.
 //!
 //! There is one app-wide scope, changed with [`configure_scope`]. [`with_scope`]
 //! adds a scope for one piece of work on the current thread. A report merges the
@@ -118,9 +118,11 @@ pub(crate) struct Breadcrumb {
     pub(crate) time_unix_nano: u64,
 }
 
-/// The user, context and glows that reports include.
+/// The user, context, attributes, entry point, glows and log breadcrumbs that
+/// reports include.
 ///
-/// Change it with [`configure_scope`] or [`with_scope`].
+/// Change it with [`configure_scope`], [`with_scope`] or
+/// [`ScopeFutureExt::with_flare_scope`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Scope {
     user: Option<User>,
@@ -275,7 +277,8 @@ impl Scope {
 /// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
-    // `configure` changes a copy, so no borrow or lock is held while it runs.
+    // `configure` changes a scope taken out of the stack, or a copy of the app-wide
+    // scope, so no borrow or lock is held while it runs.
     // Glows and breadcrumbs that were added in the meantime are kept.
     if let Some(mut innermost) = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten()
     {
@@ -461,7 +464,8 @@ pub(crate) fn current_scope() -> Scope {
 }
 
 /// Runs `f` with the scope stack of this thread. Returns `None` when the thread is
-/// shutting down and its scopes are already gone.
+/// shutting down and its scopes are already gone, or when the stack is already
+/// borrowed.
 fn with_scope_stack<R, F: FnOnce(&mut Vec<Scope>) -> R>(f: F) -> Option<R> {
     SCOPE_STACK
         .try_with(|stack| stack.try_borrow_mut().ok().map(|mut stack| f(&mut stack)))

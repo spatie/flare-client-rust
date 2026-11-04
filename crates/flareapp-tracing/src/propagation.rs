@@ -115,7 +115,7 @@ pub(crate) fn record_report(report: &Report) {
 /// Runs `f` with the Flare data of a span.
 ///
 /// Code outside the layer can't reach the layer's span data directly. `tracing`
-/// lets it ask the current subscriber for its `Registry`, where that data lives.
+/// lets it ask the span's subscriber for its `Registry`, where that data lives.
 /// This works with every subscriber built on `tracing_subscriber::registry()`.
 fn with_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option<R> {
     span.with_subscriber(|(id, dispatch)| {

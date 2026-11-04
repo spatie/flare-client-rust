@@ -2,8 +2,9 @@
 //!
 //! Flare accepts some broken payloads with a 201 and then fails while processing
 //! them, so the report is lost. This encoder always sends what the backend needs:
-//! a non-empty `exceptionClass`, at least one frame, an `events` list, a non-empty
-//! `attributes` object, and an integer `seenAtUnixNano`.
+//! at least one frame, an `events` list, a non-empty `attributes` object, and an
+//! integer `seenAtUnixNano`. It doesn't check that `exceptionClass` is non-empty:
+//! [`Report::new`] and [`Report::set_exception_class`] accept any string.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -72,8 +73,11 @@ struct WireEvent {
     attributes: Map<String, Value>,
 }
 
-/// Encodes a report as the JSON body for `/v1/errors`, trimmed to fit Flare's
-/// size limit.
+/// Encodes a report as the JSON body for `/v1/errors`.
+///
+/// When the body is bigger than [`MAX_REPORT_BYTES`], it keeps only the first
+/// frames and the start of the message, and then drops the timeline. The body can
+/// still be too big, for example when the context is very large.
 pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json::Result<Vec<u8>> {
     let mut wire = WireReport {
         exception_class: &report.exception_class,
@@ -167,7 +171,8 @@ fn glow_event(glow: &Glow) -> WireEvent {
     }
 }
 
-/// Builds the flat `attributes` object: resource, entry point, user and context.
+/// Builds the flat `attributes` object: resource, entry point, scope attributes,
+/// user, context and report attributes.
 fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     let mut attributes: Map<String, Value> = resource
         .attributes

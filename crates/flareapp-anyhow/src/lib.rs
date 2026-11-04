@@ -16,8 +16,8 @@
 //! - **Message**: the whole context chain, like
 //!   `loading config: No such file or directory`.
 //! - **Exception class**: the struct or enum variant name of the root cause, from
-//!   its `Debug` output. `anyhow!("…")` errors have no type, so they get
-//!   `anyhow::Error`.
+//!   its `Debug` output. A `std::io::Error` gets its type name. `anyhow!("…")`
+//!   errors have no type, so they get `anyhow::Error`.
 //! - **Stack trace**: the one `anyhow` captured where the error was created. `anyhow`
 //!   only captures it when `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` is set;
 //!   otherwise the stack trace is taken where the error is reported.

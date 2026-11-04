@@ -2,13 +2,15 @@
 //! spans, and their JSON encoding.
 //!
 //! OTLP is the OpenTelemetry protocol, the standard format for logs and traces. The
-//! types follow `opentelemetry-proto` version 1.11. The JSON follows the OTLP/JSON
-//! rules, with two choices that Flare's ingress requires. Every OTLP receiver
-//! accepts them too.
+//! types follow version 1.11 of the OTLP proto definitions. The JSON follows the
+//! OTLP/JSON rules, with two choices that Flare's ingress requires. Receivers that
+//! follow the protobuf JSON rules accept them too.
 //!
 //! - 64-bit integers, like timestamps, are written as JSON numbers, not as strings.
-//! - Fields with default values are always written: empty lists, zero counts, and
-//!   `parentSpanId: null` for a span without a parent.
+//! - Fields with default values are written too: empty lists, zero counts, and
+//!   `parentSpanId: null` for a span without a parent. Only the `traceId`,
+//!   `spanId` and `eventName` of a log record and the status `message` are left
+//!   out when they have no value.
 //!
 //! Applications don't use this crate directly. It is used by `flareapp-core` and the
 //! Flare integrations.

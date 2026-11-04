@@ -69,8 +69,8 @@ pub struct Event {
     pub dropped_attributes_count: u32,
 }
 
-/// A reference from one span to a span in another trace, like from a queued job to
-/// the request that queued it.
+/// A reference from one span to another span, often in another trace, like from a
+/// queued job to the request that queued it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {
@@ -123,7 +123,7 @@ pub struct Span {
     pub events: Vec<Event>,
     /// How many events were left out because of limits.
     pub dropped_events_count: u32,
-    /// References to spans in other traces.
+    /// References to other spans, often in other traces.
     pub links: Vec<Link>,
     /// How many links were left out because of limits.
     pub dropped_links_count: u32,
