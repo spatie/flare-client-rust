@@ -279,7 +279,7 @@ mod tests {
         let mut scope = Scope::default();
         scope.set_user(User::new("42").email("a@b.c").name("Ada"));
         scope.set_context("order", json!({ "id": 7 }));
-        report.attach(scope, Some("/app".to_owned()));
+        report.attach(scope, Some("/app".to_owned()), None);
         report
     }
 
@@ -365,7 +365,7 @@ mod tests {
         );
         scope.set_attribute("http.request.method", "GET");
         let mut report = report();
-        report.attach(scope, None);
+        report.attach(scope, None, None);
 
         let attributes = &encode(&report)["attributes"];
 
@@ -405,7 +405,7 @@ mod tests {
             },
         );
         let mut report = report();
-        report.attach(scope, None);
+        report.attach(scope, None, None);
 
         let event = &encode(&report)["events"][0];
 
@@ -433,7 +433,7 @@ mod tests {
             },
         );
         let mut report = report();
-        report.attach(scope, None);
+        report.attach(scope, None, None);
 
         let events = &encode(&report)["events"];
 
@@ -480,7 +480,7 @@ mod tests {
             },
         );
         let mut report = report();
-        report.attach(scope, None);
+        report.attach(scope, None, None);
 
         let body = encode_report(&report, &resource()).unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();

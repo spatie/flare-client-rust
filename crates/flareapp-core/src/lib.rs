@@ -18,6 +18,7 @@ mod process;
 mod report;
 mod resource;
 mod scope;
+mod source_path;
 mod time;
 mod transport;
 mod worker;
@@ -35,6 +36,8 @@ pub use report::{Frame, Report, ReportId, ResolveFrames, erased_exception_class}
 pub use scope::{
     Scope, ScopeFutureExt, User, WithScope, add_log_breadcrumb, configure_scope, glow, with_scope,
 };
+#[doc(hidden)]
+pub use source_path::workspace_root;
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 
 /// The name this SDK reports as `telemetry.sdk.name` and in the OTLP scope.

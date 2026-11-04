@@ -16,6 +16,7 @@ use flareapp_otlp::now_unix_nanos;
 pub(crate) use self::encode::{encode_report, to_json};
 use crate::level::Level;
 use crate::scope::Scope;
+use crate::source_path;
 
 /// The id of one report, a random UUID. Flare calls it the tracking UUID.
 ///
@@ -228,9 +229,29 @@ impl Report {
     }
 
     /// Adds the scope and the application path, just before the report is queued.
-    pub(crate) fn attach(&mut self, scope: Scope, application_path: Option<String>) {
+    ///
+    /// Also joins the report location with the workspace root, so it has the same
+    /// path as the frames from the debug info.
+    pub(crate) fn attach(
+        &mut self,
+        scope: Scope,
+        application_path: Option<String>,
+        workspace_root: Option<&str>,
+    ) {
         self.scope = scope;
         self.application_path = application_path;
+
+        // Before the worker thread resolves the stack trace, the only frame is the
+        // report location.
+        let frames = match &mut self.frames {
+            Frames::Resolved(frames) => frames.as_mut_slice(),
+            Frames::Unresolved(_) => &mut [],
+        };
+        for frame in std::iter::once(&mut self.location).chain(frames) {
+            if frame.is_application_frame {
+                frame.file = source_path::absolute(workspace_root, &frame.file);
+            }
+        }
     }
 
     /// Turns a captured stack trace into frames. Falls back to the place where the
@@ -393,5 +414,43 @@ mod tests {
 
         assert_eq!(report.frames().len(), 1);
         assert!(report.frames()[0].file.ends_with("mod.rs"));
+    }
+
+    fn located_at(file: &str, is_application_frame: bool) -> Report {
+        let mut report = Report::new("Panic", "boom", Location::caller());
+        report.set_location(Frame {
+            file: file.to_owned(),
+            line_number: 12,
+            column_number: None,
+            method: None,
+            class: None,
+            is_application_frame,
+        });
+        report
+    }
+
+    #[test]
+    fn the_report_location_gets_the_workspace_root() {
+        let mut report = located_at("crates/app/src/main.rs", true);
+
+        report.attach(Scope::default(), None, Some("/code/shop"));
+        report.resolve_frames();
+
+        assert_eq!(report.frames()[0].file, "/code/shop/crates/app/src/main.rs");
+    }
+
+    #[test]
+    fn other_locations_keep_their_path() {
+        let mut unknown = located_at("<unknown>", false);
+        let mut dependency = located_at("/cargo/registry/src/axum-0.8.9/src/lib.rs", true);
+
+        unknown.attach(Scope::default(), None, Some("/code/shop"));
+        dependency.attach(Scope::default(), None, Some("/code/shop"));
+
+        assert_eq!(unknown.frames()[0].file, "<unknown>");
+        assert_eq!(
+            dependency.frames()[0].file,
+            "/cargo/registry/src/axum-0.8.9/src/lib.rs"
+        );
     }
 }

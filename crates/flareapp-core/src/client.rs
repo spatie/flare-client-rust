@@ -49,6 +49,7 @@ pub struct Client {
     before_send: Option<BeforeSend>,
     app_crates: Vec<String>,
     application_path: Option<String>,
+    workspace_root: Option<String>,
     traces_sample_rate: f64,
     worker: Mutex<Option<WorkerThread>>,
 }
@@ -96,6 +97,7 @@ impl Client {
                 before_send: config.before_send,
                 app_crates: config.app_crates,
                 application_path: config.application_path,
+                workspace_root: config.workspace_root,
                 traces_sample_rate: config.traces_sample_rate,
                 worker: Mutex::new(Some(WorkerThread { handle, stopped })),
             }),
@@ -135,7 +137,11 @@ impl Client {
     /// Adds the current scope first, then runs the `before_send` hook. Returns the
     /// tracking id, or `None` when the hook dropped the report.
     pub fn send_report(&self, mut report: Report) -> Option<ReportId> {
-        report.attach(scope::current_scope(), self.application_path.clone());
+        report.attach(
+            scope::current_scope(),
+            self.application_path.clone(),
+            self.workspace_root.as_deref(),
+        );
 
         if let Some(before_send) = &self.before_send
             && !before_send(&mut report)
@@ -166,6 +172,13 @@ impl Client {
     /// Returns the crates whose frames count as application code.
     pub fn app_crates(&self) -> &[String] {
         &self.app_crates
+    }
+
+    /// Returns the absolute path of a source file from `Location::file()` or
+    /// `file!()`, which are relative to the workspace root. See
+    /// [`Config::workspace_root`].
+    pub fn source_file(&self, file: &str) -> String {
+        crate::source_path::absolute(self.workspace_root.as_deref(), file)
     }
 
     /// Puts a message on the queue without waiting.
@@ -330,6 +343,7 @@ impl fmt::Debug for Client {
             .field("before_send", &self.before_send.is_some())
             .field("app_crates", &self.app_crates)
             .field("application_path", &self.application_path)
+            .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
             .finish_non_exhaustive()
     }

@@ -87,7 +87,7 @@ pub fn capture(client: &Client, location: &Location<'_>) -> Backtrace {
 
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
-        location: frames.location(location),
+        location: frames.location(client, location),
         frames,
     }
 }
@@ -213,14 +213,18 @@ impl FrameBuilder {
     }
 
     /// Turns the place where a report was made into a frame. `#[track_caller]`
-    /// only knows the file, line and column, not the function.
-    fn location(&self, location: &Location<'_>) -> Frame {
+    /// only knows the file, line and column, not the function. The file gets the
+    /// absolute path that the debug info has too.
+    fn location(&self, client: &Client, location: &Location<'_>) -> Frame {
+        let file = client.source_file(location.file());
+
         Frame {
             is_application_frame: is_application_frame(
                 "",
-                Some(Path::new(location.file())),
+                Some(Path::new(&file)),
                 &self.app_crates,
             ),
+            file,
             ..Frame::from_location(location)
         }
     }

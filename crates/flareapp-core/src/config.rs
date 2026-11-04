@@ -42,6 +42,7 @@ pub struct Config {
     pub(crate) before_send: Option<BeforeSend>,
     pub(crate) app_crates: Vec<String>,
     pub(crate) application_path: Option<String>,
+    pub(crate) workspace_root: Option<String>,
     pub(crate) traces_sample_rate: f64,
     pub(crate) framework: Option<(String, Option<String>)>,
 }
@@ -82,6 +83,7 @@ impl Config {
             before_send: None,
             app_crates: Vec::new(),
             application_path: None,
+            workspace_root: None,
             traces_sample_rate: 0.0,
             framework: None,
         }
@@ -209,6 +211,18 @@ impl Config {
         self
     }
 
+    /// Sets the root folder of your Cargo workspace, or the folder of your
+    /// `Cargo.toml` when there is no workspace. `flareapp::config!` finds it.
+    ///
+    /// Rust gives the place of a report, like the line of a panic, relative to
+    /// this folder. Flare joins the two, so the place has the same path as in the
+    /// rest of the stack trace. When you build with `--remap-path-prefix`, set it
+    /// to the new prefix.
+    pub fn workspace_root<S: Into<String>>(mut self, path: S) -> Self {
+        self.workspace_root = Some(path.into());
+        self
+    }
+
     /// Sets the framework the application is built on, sent as
     /// `flare.framework.name` and `flare.framework.version`. Framework
     /// integrations set this; use a lowercase name.
@@ -310,6 +324,7 @@ impl fmt::Debug for Config {
             .field("before_send", &self.before_send.is_some())
             .field("app_crates", &self.app_crates)
             .field("application_path", &self.application_path)
+            .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
             .field("framework", &self.framework)
             .finish_non_exhaustive()
