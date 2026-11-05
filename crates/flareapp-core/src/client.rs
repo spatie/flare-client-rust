@@ -177,6 +177,9 @@ impl Client {
     /// Returns the absolute path of a source file from `Location::file()` or
     /// `file!()`, which are relative to the workspace root. See
     /// [`Config::workspace_root`].
+    ///
+    /// When no workspace root is set, or the path is already absolute, the path
+    /// stays the same.
     pub fn source_file(&self, file: &str) -> String {
         crate::source_path::absolute(self.workspace_root.as_deref(), file)
     }
@@ -192,7 +195,10 @@ impl Client {
     }
 
     /// Waits until the worker thread has sent everything in the queue, or until
-    /// `timeout` has passed. Returns `true` when everything was sent.
+    /// `timeout` has passed. Returns `true` when nothing is left to send.
+    ///
+    /// Data that Flare refused, or that still failed after all retries, is dropped
+    /// and also counts as done.
     pub fn flush(&self, timeout: Duration) -> bool {
         self.flush_until(later(Instant::now(), timeout))
     }
@@ -291,8 +297,9 @@ pub fn init(config: Config) -> Guard {
 /// Waits until all queued logs, spans and error reports are sent, or until
 /// `timeout` has passed.
 ///
-/// Returns `true` when everything was sent. When Flare is disabled, nothing is
-/// queued, so it also returns `true`.
+/// Returns `true` when nothing is left to send. Data that Flare refused, or that
+/// still failed after all retries, is dropped and also counts as done. When Flare
+/// is disabled, nothing is queued, so it also returns `true`.
 pub fn flush(timeout: Duration) -> bool {
     current().is_none_or(|client| client.flush(timeout))
 }

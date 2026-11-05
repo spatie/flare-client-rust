@@ -6,6 +6,8 @@ See [`docs/design.md`](docs/design.md) for the design and the plan.
 
 Report errors, logs and traces from Rust applications to [Flare](https://flareapp.io).
 
+The client needs Rust 1.88 or newer.
+
 ## Usage
 
 ```rust
@@ -30,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Configuration
 
-Flare reads these environment variables, so a `.env` file or your deployment can configure it:
+Flare reads these environment variables, so your deployment can configure it. Flare doesn't load a `.env` file itself. To use one, load it in a `config` function before you call `flareapp::config!()`, for example with the `dotenvy` crate.
 
 | Variable | Meaning |
 |---|---|
@@ -38,7 +40,7 @@ Flare reads these environment variables, so a `.env` file or your deployment can
 | `FLARE_ENVIRONMENT` | like `production` or `staging` |
 | `FLARE_TRACES_SAMPLE_RATE` | the share of traces to send, like `0.1`; tracing is off without it |
 | `FLARE_ENDPOINT` | where to send data, if not to Flare |
-| `FLARE_DEBUG` | `true` prints what Flare does |
+| `FLARE_DEBUG` | `true` or `1` prints what Flare does to stderr |
 
 Settings in code win over these variables:
 
@@ -72,7 +74,7 @@ debug = "limited"
 
 Which Flare integration to use:
 
-- **Your app uses `tracing`** (anything built on tokio, axum, actix or sqlx): use `flareapp-tracing`. It also gets your dependencies' `log` lines through that bridge, and it is the only way to send traces.
+- **Your app uses `tracing`** (anything built on tokio, axum, actix or sqlx): use `flareapp-tracing`. It also gets the `log` lines of your dependencies, because `.init()` of `tracing-subscriber` turns them into `tracing` events. It is the only way to send traces.
 - **Your app only uses `log`**, for example a small CLI tool with `env_logger`: use `flareapp-log`.
 
 With `tracing` (feature `tracing`):
@@ -90,7 +92,7 @@ With `log` (feature `log`), wrapping your existing logger:
 
 ```rust
 flareapp::log::Logger::new()
-    .forward_to(env_logger)
+    .forward_to(env_logger::Builder::from_default_env().build())
     .send_logs(log::Level::Info)
     .install()?;
 ```

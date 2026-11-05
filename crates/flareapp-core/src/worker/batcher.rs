@@ -11,7 +11,8 @@ use crate::report::{Report, encode_report};
 use crate::time::later;
 use crate::transport::Signal;
 
-/// A kind of record that the worker thread sends in batches: log records or spans.
+/// A kind of record that the worker thread sends in batches: log records, traces
+/// or error reports.
 pub(super) trait Batchable: Sized {
     /// The kind of data. It decides which endpoint the batch goes to.
     const SIGNAL: Signal;
@@ -92,7 +93,8 @@ pub(super) struct Batcher<T> {
     batch_size: usize,
     interval: Duration,
     min_interval: Duration,
-    /// When the oldest waiting record arrived. `None` when nothing waits.
+    /// When the waiting records started to wait: when the first one arrived, or
+    /// when the last request was sent. `None` when nothing waits.
     oldest: Option<Instant>,
     /// When the last request was sent.
     last_sent: Option<Instant>,

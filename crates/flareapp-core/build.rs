@@ -1,5 +1,5 @@
 //! Build script. Saves the version of the Rust compiler, so the client can send it
-//! as `process.runtime.version`.
+//! as `process.runtime.version` and `flare.language.version`.
 
 use std::env;
 use std::process::Command;

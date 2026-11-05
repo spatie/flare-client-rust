@@ -23,13 +23,13 @@ struct State {
 }
 
 impl FakeTransport {
-    /// Queues a response for the next request.
+    /// Queues a response. Queued responses answer requests in order.
     pub(crate) fn respond_with(&self, response: Response) -> &Self {
         self.state.lock().unwrap().responses.push_back(Ok(response));
         self
     }
 
-    /// Makes the next request fail as if the connection broke.
+    /// Queues a failure, as if the connection broke.
     pub(crate) fn fail_with(&self, error: &str) -> &Self {
         self.state
             .lock()

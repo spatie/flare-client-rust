@@ -137,6 +137,9 @@ impl Config {
     }
 
     /// Sets how long one HTTP request to Flare may take. The default is 10 seconds.
+    ///
+    /// Only the default HTTP client uses this setting. A transport that you set with
+    /// [`Config::transport`] uses its own timeouts.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -153,12 +156,19 @@ impl Config {
     ///
     /// When the queue is full, new records are dropped, so your application never
     /// waits for Flare.
+    ///
+    /// The worker thread also keeps at most this many records of each kind while
+    /// they wait to be sent. When that limit is reached, the oldest record is dropped.
     pub fn queue_capacity(mut self, capacity: usize) -> Self {
         self.queue_capacity = capacity.max(1);
         self
     }
 
-    /// Sets the maximum number of logs or spans sent in one request. The default is 100.
+    /// Sets the maximum number of log records, or of traces, sent in one request. The
+    /// default is 100.
+    ///
+    /// A trace is never split over two requests, so one request can hold more spans
+    /// than this number. Error reports are always sent one per request.
     pub fn batch_size(mut self, size: usize) -> Self {
         self.batch_size = size.max(1);
         self
@@ -174,7 +184,7 @@ impl Config {
     /// Replaces the HTTP client that sends data to Flare.
     ///
     /// Use this to send data with your own HTTP client, or to capture requests in
-    /// tests. See [`Transport`](crate::Transport).
+    /// tests. See [`Transport`].
     pub fn transport<T: Transport>(mut self, transport: T) -> Self {
         self.transport = Some(Arc::new(transport));
         self

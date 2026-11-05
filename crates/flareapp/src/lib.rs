@@ -83,7 +83,7 @@ pub mod __private {
 #[cfg(feature = "macros")]
 pub use flareapp_macros::main;
 
-/// Sends `tracing` events to Flare. See the `flareapp-tracing` crate.
+/// Sends `tracing` spans and events to Flare. See the `flareapp-tracing` crate.
 #[cfg(feature = "tracing")]
 pub mod tracing {
     pub use flareapp_tracing::{FlareLayer, SpanExt, current_traceparent, layer};

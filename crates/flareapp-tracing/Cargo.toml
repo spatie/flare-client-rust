@@ -1,6 +1,6 @@
 [package]
 name = "flareapp-tracing"
-description = "Sends tracing events to Flare as logs and breadcrumbs."
+description = "Sends tracing spans and events to Flare as traces, logs and breadcrumbs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
