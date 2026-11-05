@@ -102,48 +102,27 @@ macro_rules! __report_main_error {
 #[cfg(feature = "macros")]
 mod tests {
     use std::error::Error;
-    use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+    use std::sync::LazyLock;
 
     use serde_json::Value;
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
+    use flareapp_core::Config;
+    use flareapp_core::test_support::{self, FakeTransport};
 
-    /// The tests share the global Flare client, so they run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    static RECORDER: LazyLock<Recorder> = LazyLock::new(Recorder::default);
-
-    #[derive(Debug, Clone, Default)]
-    struct Recorder {
-        requests: Arc<Mutex<Vec<Request>>>,
-    }
-
-    impl Transport for Recorder {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(Response::new(201))
-        }
-    }
+    static TRANSPORT: LazyLock<FakeTransport> = LazyLock::new(FakeTransport::default);
 
     fn test_config() -> Config {
-        Config::new().api_key("secret").transport(RECORDER.clone())
+        Config::new().api_key("secret").transport(TRANSPORT.clone())
     }
 
     /// Runs `main`, then returns the reports it sent.
     fn reports_of<T, F: FnOnce() -> T>(main: F) -> Vec<Value> {
-        let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        RECORDER.requests.lock().unwrap().clear();
+        let _serial = test_support::serial();
+        TRANSPORT.clear();
 
         main();
 
-        RECORDER
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.ends_with("/v1/errors"))
-            .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
+        TRANSPORT.bodies("/v1/errors")
     }
 
     /// The tests live in the `flareapp` crate, so their own frames are removed

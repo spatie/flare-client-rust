@@ -10,6 +10,10 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# Test helpers for the integration crates. Not for applications.
+test-support = []
+
 [dependencies]
 fastrand.workspace = true
 flareapp-otlp.workspace = true

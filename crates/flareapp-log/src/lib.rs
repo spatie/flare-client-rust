@@ -240,41 +240,13 @@ fn severity(level: Level) -> Severity {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
+    use flareapp_core::test_support::{self, FakeTransport};
 
     use super::*;
-
-    /// The tests share the global Flare client, so they run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    #[derive(Debug, Clone, Default)]
-    struct Recorder {
-        requests: Arc<Mutex<Vec<Request>>>,
-    }
-
-    impl Transport for Recorder {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(Response::new(201))
-        }
-    }
-
-    impl Recorder {
-        fn bodies(&self, path: &str) -> Vec<Value> {
-            self.requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|request| request.url.ends_with(path))
-                .map(|request| serde_json::from_slice(&request.body).unwrap())
-                .collect()
-        }
-    }
 
     /// A destination logger that counts the records it gets.
     #[derive(Debug, Clone, Default)]
@@ -307,17 +279,8 @@ mod tests {
     }
 
     /// Starts Flare with a recording transport and runs `work` in its own scope.
-    fn run<W: FnOnce()>(work: W) -> Recorder {
-        let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        let recorder = Recorder::default();
-        let flare =
-            flareapp_core::init(Config::new().api_key("secret").transport(recorder.clone()));
-
-        flareapp_core::with_scope(|_| {}, work);
-
-        flareapp_core::flush(Duration::from_secs(2));
-        drop(flare);
-        recorder
+    fn run<W: FnOnce()>(work: W) -> FakeTransport {
+        test_support::run(|config| config, || flareapp_core::with_scope(|_| {}, work))
     }
 
     #[test]

@@ -23,8 +23,10 @@ mod time;
 mod transport;
 mod worker;
 
-#[cfg(test)]
-mod test_support;
+/// Test helpers for the integration crates. Not part of the public API.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
 
 pub use client::{
     Client, Guard, active_client, current, flush, init, is_worker_thread, set_report_listener,

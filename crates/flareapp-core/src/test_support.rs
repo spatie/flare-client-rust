@@ -1,9 +1,22 @@
+//! Test helpers for this crate and for the integration crates.
+//!
+//! Only available in this crate's tests and behind the `test-support` feature,
+//! which integration crates turn on in their `dev-dependencies`. Not part of the
+//! public API.
+#![expect(
+    clippy::unwrap_used,
+    reason = "these helpers are only used in tests, where a panic is a clear failure"
+)]
+
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 use flareapp_otlp::{Span, SpanId, SpanKind, TraceId};
 
+use crate::config::Config;
 use crate::transport::{Request, Response, Transport, TransportError};
 
 /// A fake transport for tests.
@@ -12,7 +25,7 @@ use crate::transport::{Request, Response, Transport, TransportError};
 /// `respond_with` and `fail_with`, in order. When no responses are queued, it
 /// answers `201 Created`.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FakeTransport {
+pub struct FakeTransport {
     state: Arc<Mutex<State>>,
 }
 
@@ -24,13 +37,13 @@ struct State {
 
 impl FakeTransport {
     /// Queues a response. Queued responses answer requests in order.
-    pub(crate) fn respond_with(&self, response: Response) -> &Self {
+    pub fn respond_with(&self, response: Response) -> &Self {
         self.state.lock().unwrap().responses.push_back(Ok(response));
         self
     }
 
     /// Queues a failure, as if the connection broke.
-    pub(crate) fn fail_with(&self, error: &str) -> &Self {
+    pub fn fail_with(&self, error: &str) -> &Self {
         self.state
             .lock()
             .unwrap()
@@ -39,14 +52,29 @@ impl FakeTransport {
         self
     }
 
+    /// Forgets all requests received so far.
+    pub fn clear(&self) {
+        self.state.lock().unwrap().requests.clear();
+    }
+
+    /// Returns the JSON bodies of all requests received so far whose URL ends with
+    /// `path`, like `/v1/logs`.
+    pub fn bodies(&self, path: &str) -> Vec<Value> {
+        self.requests()
+            .iter()
+            .filter(|request| request.url.ends_with(path))
+            .map(json)
+            .collect()
+    }
+
     /// Returns a copy of all requests received so far.
-    pub(crate) fn requests(&self) -> Vec<Request> {
+    pub fn requests(&self) -> Vec<Request> {
         self.state.lock().unwrap().requests.clone()
     }
 
     /// Waits until at least `count` requests have arrived, or until `timeout` has
     /// passed. Returns the requests received so far.
-    pub(crate) fn wait_for_requests(&self, count: usize, timeout: Duration) -> Vec<Request> {
+    pub fn wait_for_requests(&self, count: usize, timeout: Duration) -> Vec<Request> {
         let deadline = Instant::now() + timeout;
         loop {
             let requests = self.requests();
@@ -72,12 +100,12 @@ impl Transport for FakeTransport {
 }
 
 /// Parses the JSON body of a request.
-pub(crate) fn json(request: &Request) -> serde_json::Value {
+pub fn json(request: &Request) -> Value {
     serde_json::from_slice(&request.body).unwrap()
 }
 
 /// Returns a short span without a parent.
-pub(crate) fn span() -> Span {
+pub fn span() -> Span {
     Span::new(
         TraceId::random(),
         SpanId::random(),
@@ -87,4 +115,34 @@ pub(crate) fn span() -> Span {
         1,
         2,
     )
+}
+
+/// Takes the lock that makes tests take turns. Tests share the global Flare
+/// client, so a test that starts Flare holds this lock until it is done.
+pub fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts Flare with a [`FakeTransport`], runs `work`, flushes, stops Flare, and
+/// returns the transport with everything that was sent.
+///
+/// The config has the API key `secret`; `configure` can change it. Tests take
+/// turns, because they share the global client.
+pub fn run<C: FnOnce(Config) -> Config, W: FnOnce()>(configure: C, work: W) -> FakeTransport {
+    run_with(configure(Config::new().api_key("secret")), work)
+}
+
+/// Like [`run`], for a config you made yourself, like one from `flareapp::config!`.
+/// It needs an API key. Its transport is replaced by a [`FakeTransport`].
+pub fn run_with<W: FnOnce()>(config: Config, work: W) -> FakeTransport {
+    let _serial = serial();
+    let transport = FakeTransport::default();
+    let flare = crate::init(config.transport(transport.clone()));
+
+    work();
+
+    crate::flush(Duration::from_secs(2));
+    drop(flare);
+    transport
 }

@@ -75,13 +75,9 @@ fn exception_class(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use std::fmt;
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
     use anyhow::Context;
-    use serde_json::Value;
-
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
+    use flareapp_core::test_support;
 
     use super::*;
 
@@ -95,18 +91,6 @@ mod tests {
     }
 
     impl std::error::Error for ConfigMissing {}
-
-    #[derive(Debug, Clone, Default)]
-    struct Recorder {
-        requests: Arc<Mutex<Vec<Request>>>,
-    }
-
-    impl Transport for Recorder {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(Response::new(201))
-        }
-    }
 
     #[test]
     fn names_errors_after_their_root_cause() {
@@ -131,20 +115,13 @@ mod tests {
 
     #[test]
     fn reports_the_context_chain_as_the_message() {
-        let recorder = Recorder::default();
-        let flare =
-            flareapp_core::init(Config::new().api_key("secret").transport(recorder.clone()));
-
         let error = Err::<(), _>(ConfigMissing)
             .context("loading config")
             .unwrap_err();
-        let id = report(&error);
+        let mut id = None;
+        let transport = test_support::run(|config| config, || id = report(&error));
 
-        flareapp_core::flush(Duration::from_secs(2));
-        drop(flare);
-
-        let requests = recorder.requests.lock().unwrap();
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let body = &transport.bodies("/v1/errors")[0];
         assert!(id.is_some());
         assert_eq!(body["exceptionClass"], "ConfigMissing");
         assert_eq!(body["message"], "loading config: config file is missing");

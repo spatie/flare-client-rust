@@ -1,67 +1,29 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::{Config, Request, Response, Transport, TransportError};
+use flareapp_core::test_support::{self, FakeTransport};
 
 use super::*;
 
-/// The tests share the global Flare client, so they run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-#[derive(Debug, Clone, Default)]
-struct Recorder {
-    requests: Arc<Mutex<Vec<Request>>>,
-}
-
-impl Transport for Recorder {
-    fn send(&self, request: &Request) -> Result<Response, TransportError> {
-        self.requests.lock().unwrap().push(request.clone());
-        Ok(Response::new(201))
-    }
-}
-
-impl Recorder {
-    fn bodies(&self, path: &str) -> Vec<Value> {
-        self.requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.ends_with(path))
-            .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
-    }
-}
-
 /// Starts Flare with a recording transport and runs `work` with `layer`.
-fn run<W: FnOnce()>(layer: FlareLayer, work: W) -> Recorder {
+fn run<W: FnOnce()>(layer: FlareLayer, work: W) -> FakeTransport {
     run_traced(0.0, layer, work)
 }
 
 /// Like [`run`], with tracing turned on at `sample_rate`.
-fn run_traced<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> Recorder {
-    let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-    let recorder = Recorder::default();
-    let flare = flareapp_core::init(
-        Config::new()
-            .api_key("secret")
-            .traces_sample_rate(sample_rate)
-            .transport(recorder.clone()),
-    );
-
-    let subscriber = tracing_subscriber::registry().with(layer);
-    tracing::subscriber::with_default(subscriber, || {
-        flareapp_core::with_scope(|_| {}, work);
-    });
-
-    flareapp_core::flush(Duration::from_secs(2));
-    drop(flare);
-    recorder
+fn run_traced<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> FakeTransport {
+    test_support::run(
+        |config| config.traces_sample_rate(sample_rate),
+        || {
+            let subscriber = tracing_subscriber::registry().with(layer);
+            tracing::subscriber::with_default(subscriber, || {
+                flareapp_core::with_scope(|_| {}, work);
+            });
+        },
+    )
 }
 
-fn log_records(recorder: &Recorder) -> Vec<Value> {
+fn log_records(recorder: &FakeTransport) -> Vec<Value> {
     recorder
         .bodies("/v1/logs")
         .iter()
@@ -219,7 +181,7 @@ fn reports_error_events_when_asked() {
     );
 }
 
-fn spans(recorder: &Recorder) -> Vec<Value> {
+fn spans(recorder: &FakeTransport) -> Vec<Value> {
     recorder
         .bodies("/v1/traces")
         .iter()

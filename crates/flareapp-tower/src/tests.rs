@@ -1,42 +1,13 @@
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
-use std::time::Duration;
 
 use serde_json::json;
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::{Config, Report, Request as FlareRequest, Response as FlareResponse};
-use flareapp_core::{Transport, TransportError};
+use flareapp_core::Report;
+use flareapp_core::test_support::{self, FakeTransport};
 
 use super::*;
-
-/// The tests share the global Flare client, so they run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-#[derive(Debug, Clone, Default)]
-struct Recorder {
-    requests: Arc<Mutex<Vec<FlareRequest>>>,
-}
-
-impl Transport for Recorder {
-    fn send(&self, request: &FlareRequest) -> Result<FlareResponse, TransportError> {
-        self.requests.lock().unwrap().push(request.clone());
-        Ok(FlareResponse::new(201))
-    }
-}
-
-impl Recorder {
-    fn bodies(&self, path: &str) -> Vec<Value> {
-        self.requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.ends_with(path))
-            .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
-    }
-}
 
 /// Polls a future until it is ready. Enough for these tests, which never wait.
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -51,22 +22,14 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 /// Starts Flare with a recording transport and a tracing subscriber with the Flare
 /// layer, and runs `work`.
-fn run<W: FnOnce()>(work: W) -> Recorder {
-    let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-    let recorder = Recorder::default();
-    let flare = flareapp_core::init(
-        Config::new()
-            .api_key("secret")
-            .traces_sample_rate(1.0)
-            .transport(recorder.clone()),
-    );
-
-    let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-    tracing::subscriber::with_default(subscriber, work);
-
-    flareapp_core::flush(Duration::from_secs(2));
-    drop(flare);
-    recorder
+fn run<W: FnOnce()>(work: W) -> FakeTransport {
+    test_support::run(
+        |config| config.traces_sample_rate(1.0),
+        || {
+            let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
+            tracing::subscriber::with_default(subscriber, work);
+        },
+    )
 }
 
 /// A handler that reports an error while it runs, and answers with `status`.

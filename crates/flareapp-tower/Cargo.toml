@@ -25,6 +25,7 @@ tower-service.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+flareapp-core = { workspace = true, features = ["test-support"] }
 axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }

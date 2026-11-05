@@ -5,53 +5,20 @@
 
 #![cfg(feature = "backtrace")]
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
-
 use serde_json::Value;
 
-use flareapp::{Level, Request, Response, Transport, TransportError};
-
-/// The tests share the global Flare client, so they run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-#[derive(Debug, Clone, Default)]
-struct Recorder {
-    requests: Arc<Mutex<Vec<Request>>>,
-}
-
-impl Transport for Recorder {
-    fn send(&self, request: &Request) -> Result<Response, TransportError> {
-        self.requests
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(request.clone());
-        Ok(Response::new(201))
-    }
-}
+use flareapp::Level;
+use flareapp_core::test_support;
 
 /// Runs `report` with Flare started, and returns the stack trace of the report.
 fn stack_trace_of<F: FnOnce()>(report: F) -> Value {
-    let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-    let recorder = Recorder::default();
-    let config = flareapp::config!()
-        .api_key("secret")
-        .transport(recorder.clone());
-    let _flare = flareapp::init(config);
+    let transport = test_support::run_with(flareapp::config!().api_key("secret"), report);
 
-    report();
-    flareapp::flush(Duration::from_secs(5));
-
-    let requests = recorder
-        .requests
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let body = requests
-        .iter()
-        .find(|request| request.url.ends_with("/v1/errors"))
-        .map(|request| request.body.clone())
+    let report = transport
+        .bodies("/v1/errors")
+        .into_iter()
+        .next()
         .unwrap_or_default();
-    let report: Value = serde_json::from_slice(&body).unwrap_or_default();
 
     report.get("stacktrace").cloned().unwrap_or_default()
 }

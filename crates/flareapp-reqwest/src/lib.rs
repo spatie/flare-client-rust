@@ -82,35 +82,17 @@ impl Middleware for TracePropagation {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::thread;
-    use std::time::Duration;
 
     use reqwest_middleware::ClientWithMiddleware;
     use serde_json::{Value, json};
     use tracing_subscriber::prelude::*;
 
-    use flareapp_core::{Config, Request as FlareRequest, Response as FlareResponse};
-    use flareapp_core::{Transport, TransportError};
+    use flareapp_core::test_support;
 
     use super::*;
 
-    /// The tests share the global Flare client, so they run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
     const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
-
-    #[derive(Debug, Clone, Default)]
-    struct Recorder {
-        requests: Arc<Mutex<Vec<FlareRequest>>>,
-    }
-
-    impl Transport for Recorder {
-        fn send(&self, request: &FlareRequest) -> Result<FlareResponse, TransportError> {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(FlareResponse::new(201))
-        }
-    }
 
     /// Answers one HTTP request with `status`. Returns the URL to call, and the
     /// server thread, which returns the `traceparent` header it got.
@@ -151,29 +133,21 @@ mod tests {
     /// Starts Flare with tracing, runs `call` inside a `checkout` span, and returns
     /// the spans Flare got.
     fn run<F: Future<Output = ()>>(call: F) -> Vec<Value> {
-        let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        let recorder = Recorder::default();
-        let flare = flareapp_core::init(
-            Config::new()
-                .api_key("secret")
-                .traces_sample_rate(1.0)
-                .transport(recorder.clone()),
+        let transport = test_support::run(
+            |config| config.traces_sample_rate(1.0),
+            || {
+                let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
+                tracing::subscriber::with_default(subscriber, || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(call.instrument(tracing::info_span!("checkout")));
+                });
+            },
         );
 
-        let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-        tracing::subscriber::with_default(subscriber, || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(call.instrument(tracing::info_span!("checkout")));
-        });
-
-        flareapp_core::flush(Duration::from_secs(2));
-        drop(flare);
-
-        let requests = recorder.requests.lock().unwrap();
-        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let body = &transport.bodies("/v1/traces")[0];
         body["resourceSpans"][0]["scopeSpans"][0]["spans"]
             .as_array()
             .unwrap()
