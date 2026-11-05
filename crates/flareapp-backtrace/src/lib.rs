@@ -87,7 +87,7 @@ pub fn capture(client: &Client, location: &Location<'_>) -> Backtrace {
 
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
-        location: frames.location(location),
+        location: frames.location(client, location),
         frames,
     }
 }
@@ -213,14 +213,18 @@ impl FrameBuilder {
     }
 
     /// Turns the place where a report was made into a frame. `#[track_caller]`
-    /// only knows the file, line and column, not the function.
-    fn location(&self, location: &Location<'_>) -> Frame {
+    /// only knows the file, line and column, not the function. The file gets the
+    /// absolute path that the debug info has too.
+    fn location(&self, client: &Client, location: &Location<'_>) -> Frame {
+        let file = client.source_file(location.file());
+
         Frame {
             is_application_frame: is_application_frame(
                 "",
-                Some(Path::new(location.file())),
+                Some(Path::new(&file)),
                 &self.app_crates,
             ),
+            file,
             ..Frame::from_location(location)
         }
     }
@@ -260,8 +264,9 @@ fn with_location_on_top(mut frames: Vec<Frame>, location: Frame) -> Vec<Frame> {
 }
 
 /// Whether a frame points at the same line as the report location. Debug info has
-/// full paths, but `#[track_caller]` gives workspace members a relative one, like
-/// `src/main.rs`, so only the end of the path has to match.
+/// full paths. The report location only has one when the workspace root is known,
+/// and stays relative without it, like `src/main.rs`, so only the end of the path
+/// has to match.
 fn is_same_place(frame: &Frame, location: &Frame) -> bool {
     frame.line_number == location.line_number && Path::new(&frame.file).ends_with(&location.file)
 }
@@ -318,7 +323,6 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// Returns the crate a function belongs to: the first part of its name.
 /// Whether `file` is part of a dependency that captures stack traces, like the
 /// `backtrace` crate or Flare itself. Builds with `debug = "line-tables-only"`
 /// need this, because their function names have no module path.
@@ -346,6 +350,7 @@ fn crate_folder(file: &Path) -> Option<&str> {
     }
 }
 
+/// Returns the crate a function belongs to: the first part of its name.
 fn crate_name(name: &str) -> &str {
     let name = name.trim_start_matches(['<', '&']);
     name.split("::").next().unwrap_or(name)

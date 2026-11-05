@@ -77,12 +77,13 @@ mod ureq;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::main_error::{MainError, ReportMainError};
+    pub use flareapp_core::workspace_root;
 }
 
 #[cfg(feature = "macros")]
 pub use flareapp_macros::main;
 
-/// Sends `tracing` events to Flare. See the `flareapp-tracing` crate.
+/// Sends `tracing` spans and events to Flare. See the `flareapp-tracing` crate.
 #[cfg(feature = "tracing")]
 pub mod tracing {
     pub use flareapp_tracing::{FlareLayer, SpanExt, current_traceparent, layer};
@@ -209,8 +210,8 @@ pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<Repor
 ///
 /// The name and version come from the `Cargo.toml` of the crate that calls this
 /// macro, not from the Flare library. It also marks your crate's frames as
-/// application code, and sets the application path to the folder of your
-/// `Cargo.toml`.
+/// application code, sets the application path to the folder of your
+/// `Cargo.toml`, and finds the root of your Cargo workspace.
 ///
 /// ```
 /// let config = flareapp::config!().environment("production");
@@ -223,7 +224,34 @@ macro_rules! config {
             .service_version(::core::env!("CARGO_PKG_VERSION"))
             .app_crate(::core::env!("CARGO_CRATE_NAME"))
             .application_path(::core::env!("CARGO_MANIFEST_DIR"))
+            .workspace_root($crate::__private::workspace_root(
+                ::core::env!("CARGO_MANIFEST_DIR"),
+                ::core::file!(),
+            ))
     };
+}
+
+#[cfg(test)]
+mod config_tests {
+    use std::path::Path;
+
+    #[test]
+    fn config_finds_the_workspace_root() {
+        let config = format!("{:?}", crate::config!());
+
+        // This crate lives in `crates/flareapp` of the workspace.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .unwrap();
+        assert!(
+            config.contains(&format!(
+                "workspace_root: Some({:?})",
+                root.to_string_lossy()
+            )),
+            "{config}"
+        );
+    }
 }
 
 #[cfg(test)]

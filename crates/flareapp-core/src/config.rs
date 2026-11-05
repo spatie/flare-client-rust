@@ -42,6 +42,7 @@ pub struct Config {
     pub(crate) before_send: Option<BeforeSend>,
     pub(crate) app_crates: Vec<String>,
     pub(crate) application_path: Option<String>,
+    pub(crate) workspace_root: Option<String>,
     pub(crate) traces_sample_rate: f64,
     pub(crate) framework: Option<(String, Option<String>)>,
 }
@@ -82,6 +83,7 @@ impl Config {
             before_send: None,
             app_crates: Vec::new(),
             application_path: None,
+            workspace_root: None,
             traces_sample_rate: 0.0,
             framework: None,
         }
@@ -135,6 +137,9 @@ impl Config {
     }
 
     /// Sets how long one HTTP request to Flare may take. The default is 10 seconds.
+    ///
+    /// Only the default HTTP client uses this setting. A transport that you set with
+    /// [`Config::transport`] uses its own timeouts.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -151,12 +156,19 @@ impl Config {
     ///
     /// When the queue is full, new records are dropped, so your application never
     /// waits for Flare.
+    ///
+    /// The worker thread also keeps at most this many records of each kind while
+    /// they wait to be sent. When that limit is reached, the oldest record is dropped.
     pub fn queue_capacity(mut self, capacity: usize) -> Self {
         self.queue_capacity = capacity.max(1);
         self
     }
 
-    /// Sets the maximum number of logs or spans sent in one request. The default is 100.
+    /// Sets the maximum number of log records, or of traces, sent in one request. The
+    /// default is 100.
+    ///
+    /// A trace is never split over two requests, so one request can hold more spans
+    /// than this number. Error reports are always sent one per request.
     pub fn batch_size(mut self, size: usize) -> Self {
         self.batch_size = size.max(1);
         self
@@ -172,7 +184,7 @@ impl Config {
     /// Replaces the HTTP client that sends data to Flare.
     ///
     /// Use this to send data with your own HTTP client, or to capture requests in
-    /// tests. See [`Transport`](crate::Transport).
+    /// tests. See [`Transport`].
     pub fn transport<T: Transport>(mut self, transport: T) -> Self {
         self.transport = Some(Arc::new(transport));
         self
@@ -206,6 +218,18 @@ impl Config {
     /// paths. `flareapp::config!` sets it to the folder of your `Cargo.toml`.
     pub fn application_path<S: Into<String>>(mut self, path: S) -> Self {
         self.application_path = Some(path.into());
+        self
+    }
+
+    /// Sets the root folder of your Cargo workspace, or the folder of your
+    /// `Cargo.toml` when there is no workspace. `flareapp::config!` finds it.
+    ///
+    /// Rust gives the place of a report, like the line of a panic, relative to
+    /// this folder. Flare joins the two, so the place has the same path as in the
+    /// rest of the stack trace. When you build with `--remap-path-prefix`, set it
+    /// to the new prefix.
+    pub fn workspace_root<S: Into<String>>(mut self, path: S) -> Self {
+        self.workspace_root = Some(path.into());
         self
     }
 
@@ -310,6 +334,7 @@ impl fmt::Debug for Config {
             .field("before_send", &self.before_send.is_some())
             .field("app_crates", &self.app_crates)
             .field("application_path", &self.application_path)
+            .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
             .field("framework", &self.framework)
             .finish_non_exhaustive()

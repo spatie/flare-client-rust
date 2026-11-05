@@ -5,7 +5,7 @@
 //!
 //! Rust has two logging libraries, and most applications end up with both:
 //!
-//! - **`log`** is the original, from 2015. It is only an interface, like PSR-3 in
+//! - **`log`** is the original, from 2014. It is only an interface, like PSR-3 in
 //!   PHP: libraries call `log::info!(…)`, and the application picks an
 //!   implementation like `env_logger`. A log line is a level, a message and a
 //!   target.
@@ -15,8 +15,9 @@
 //!   request in async code, and they are what traces are made of.
 //!
 //! An application has both because each dependency picked one: axum and tower log
-//! with `tracing`, ureq and rustls log with `log`. `tracing-subscriber` turns `log`
-//! records into `tracing` events by default.
+//! with `tracing`, ureq and rustls log with `log`. `.init()` of `tracing-subscriber`
+//! turns `log` records into `tracing` events, when its default `tracing-log`
+//! feature is on.
 //!
 //! So:
 //!
@@ -57,8 +58,8 @@ use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 use flareapp_core::{Level as FlareLevel, LogLine};
 use flareapp_otlp::{KeyValue, Severity};
 
-/// A `log` logger that sends records to Flare, and passes them on to another
-/// logger.
+/// A `log` logger that sends records to Flare, and can pass them on to another
+/// logger with [`Logger::forward_to`].
 #[must_use]
 pub struct Logger {
     destination: Option<Box<dyn Log>>,
@@ -143,9 +144,8 @@ impl Logger {
 
     fn capture(&self, record: &Record<'_>) {
         let level = record.level();
-        // In `log`, a more serious level is a smaller value: Error < Warn < Info.
-        let send_log = self.send_logs.is_some_and(|minimum| level <= minimum);
-        let breadcrumb = self.breadcrumbs.is_some_and(|minimum| level <= minimum);
+        let send_log = wanted(level, self.send_logs);
+        let breadcrumb = wanted(level, self.breadcrumbs);
         let report = self.report_errors && level == Level::Error;
 
         if !(send_log || breadcrumb || report) {
@@ -183,6 +183,13 @@ impl Logger {
     }
 }
 
+/// Whether a record at `level` is as serious as `minimum`, or more serious.
+/// `None` means the feature is off.
+fn wanted(level: Level, minimum: Option<Level>) -> bool {
+    // In `log`, a more serious level is a smaller value: Error < Warn < Info.
+    minimum.is_some_and(|minimum| level <= minimum)
+}
+
 impl Default for Logger {
     fn default() -> Self {
         Self::new()
@@ -203,13 +210,12 @@ impl fmt::Debug for Logger {
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         let level = metadata.level();
-        let wanted = |minimum: Option<Level>| minimum.is_some_and(|minimum| level <= minimum);
 
         self.destination
             .as_ref()
             .is_some_and(|destination| destination.enabled(metadata))
-            || wanted(self.send_logs)
-            || wanted(self.breadcrumbs)
+            || wanted(level, self.send_logs)
+            || wanted(level, self.breadcrumbs)
             || (self.report_errors && level == Level::Error)
     }
 
