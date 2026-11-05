@@ -17,12 +17,12 @@ pub(crate) struct Fields {
 }
 
 impl Fields {
-    fn push(&mut self, field: &Field, value: AnyValue) {
+    /// Stores the value as the message when the field is `message`, and as an
+    /// attribute otherwise. A message is text, so it uses the plain `Display` form of
+    /// the value.
+    fn push<V: fmt::Display + Into<AnyValue>>(&mut self, field: &Field, value: V) {
         if field.name() == "message" {
-            self.message = Some(match value {
-                AnyValue::String(text) => text,
-                other => format!("{other:?}"),
-            });
+            self.message = Some(value.to_string());
         } else {
             self.values.push(KeyValue::new(field.name(), value));
         }
@@ -31,31 +31,31 @@ impl Fields {
 
 impl Visit for Fields {
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.push(field, AnyValue::String(value.to_owned()));
+        self.push(field, value);
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.push(field, AnyValue::Int(value));
+        self.push(field, value);
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.push(field, AnyValue::from(value));
+        self.push(field, value);
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.push(field, AnyValue::from(value));
+        self.push(field, value);
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.push(field, AnyValue::Bool(value));
+        self.push(field, value);
     }
 
     fn record_error(&mut self, field: &Field, value: &(dyn Error + 'static)) {
-        self.push(field, AnyValue::String(value.to_string()));
+        self.push(field, value.to_string());
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.push(field, AnyValue::String(format!("{value:?}")));
+        self.push(field, format!("{value:?}"));
     }
 }
 

@@ -113,6 +113,18 @@ fn debug_fields_are_sent_as_text() {
 }
 
 #[test]
+fn a_number_message_is_sent_as_its_value() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!(message = 5);
+    });
+
+    assert_eq!(
+        log_records(&recorder)[0]["body"],
+        json!({ "stringValue": "5" })
+    );
+}
+
+#[test]
 fn logs_have_the_target_and_code_location() {
     let recorder = run(layer().send_logs(Level::INFO), || {
         tracing::info!("order placed");
