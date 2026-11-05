@@ -1,5 +1,7 @@
 use std::fmt;
 
+use flareapp_otlp::Severity;
+
 /// How serious a message or glow is. These are the levels Flare knows, the same as
 /// the PSR-3 log levels in PHP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,8 +40,34 @@ impl Level {
     }
 }
 
+impl From<Severity> for Level {
+    /// Maps an OTLP severity to the closest Flare level. Flare has no trace level,
+    /// so `Trace` becomes `Debug`, and `Fatal` becomes `Emergency`.
+    fn from(severity: Severity) -> Self {
+        match severity {
+            Severity::Trace | Severity::Debug => Self::Debug,
+            Severity::Info => Self::Info,
+            Severity::Warn => Self::Warning,
+            Severity::Error => Self::Error,
+            Severity::Fatal => Self::Emergency,
+        }
+    }
+}
+
 impl fmt::Display for Level {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn severities_map_to_levels() {
+        assert_eq!(Level::from(Severity::Trace), Level::Debug);
+        assert_eq!(Level::from(Severity::Warn), Level::Warning);
+        assert_eq!(Level::from(Severity::Fatal), Level::Emergency);
     }
 }

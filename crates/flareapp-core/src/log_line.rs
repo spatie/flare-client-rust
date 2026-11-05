@@ -21,9 +21,7 @@ use crate::scope::add_log_breadcrumb;
 pub struct LogLine {
     /// The message, like `order placed`.
     pub message: String,
-    /// The level, in Flare's levels.
-    pub level: Level,
-    /// The level, as an OTLP severity.
+    /// The severity. Flare's [`Level`] is derived from it.
     pub severity: Severity,
     /// The structured fields of the line, like `order_id = 7`.
     pub fields: Vec<KeyValue>,
@@ -34,6 +32,11 @@ pub struct LogLine {
 }
 
 impl LogLine {
+    /// Returns the line's level, in Flare's levels.
+    pub fn level(&self) -> Level {
+        self.severity.into()
+    }
+
     /// Turns the line into an OTLP log record, with the source location and the
     /// thread name as attributes.
     pub fn to_log_record(&self) -> LogRecord {
@@ -62,14 +65,16 @@ impl LogLine {
     /// Records the line as a breadcrumb in the current scope.
     pub fn record_breadcrumb(self) {
         let context = self.context();
-        add_log_breadcrumb(self.message, self.level, context);
+        let level = self.level();
+        add_log_breadcrumb(self.message, level, context);
     }
 
     /// Turns the line into an error report, like [`Report::from_message`]. The
     /// fields go into the report's context under `log`, and the source location
     /// becomes its only frame.
     pub fn to_report(&self) -> Report {
-        let mut report = Report::from_message(self.message.clone(), self.level, Location::caller());
+        let mut report =
+            Report::from_message(self.message.clone(), self.level(), Location::caller());
 
         // Flare needs at least one frame, also when the source file is unknown.
         report.set_location(Frame {
@@ -107,7 +112,6 @@ mod tests {
     fn line() -> LogLine {
         LogLine {
             message: "payment declined".to_owned(),
-            level: Level::Warning,
             severity: Severity::Warn,
             fields: vec![KeyValue::new("order_id", 7_i64)],
             file: Some("src/checkout.rs".to_owned()),

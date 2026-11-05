@@ -43,7 +43,7 @@ use tracing_subscriber::registry::LookupSpan;
 use flareapp_core::LogLine;
 use flareapp_otlp::KeyValue;
 
-use crate::fields::{Fields, flare_level, severity};
+use crate::fields::{Fields, severity};
 pub use crate::propagation::{SpanExt, current_traceparent};
 use crate::spans::SpanData;
 
@@ -193,7 +193,6 @@ where
 
         let line = LogLine {
             message: fields.message.unwrap_or_default(),
-            level: flare_level(level),
             severity: severity(level),
             fields: fields.values,
             file: metadata.file().map(str::to_owned),

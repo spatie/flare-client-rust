@@ -6,7 +6,6 @@ use std::fmt;
 use tracing::Level;
 use tracing::field::{Field, Visit};
 
-use flareapp_core::Level as FlareLevel;
 use flareapp_otlp::{AnyValue, KeyValue, Severity};
 
 /// The fields of an event or a span: the `message` field, and all others as typed
@@ -70,16 +69,6 @@ pub(crate) fn severity(level: Level) -> Severity {
     }
 }
 
-/// Flare has no trace level, so TRACE becomes debug.
-pub(crate) fn flare_level(level: Level) -> FlareLevel {
-    match level {
-        Level::TRACE | Level::DEBUG => FlareLevel::Debug,
-        Level::INFO => FlareLevel::Info,
-        Level::WARN => FlareLevel::Warning,
-        Level::ERROR => FlareLevel::Error,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,7 +77,5 @@ mod tests {
     fn maps_levels() {
         assert_eq!(severity(Level::TRACE), Severity::Trace);
         assert_eq!(severity(Level::ERROR), Severity::Error);
-        assert_eq!(flare_level(Level::TRACE), FlareLevel::Debug);
-        assert_eq!(flare_level(Level::WARN), FlareLevel::Warning);
     }
 }

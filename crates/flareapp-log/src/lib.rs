@@ -55,7 +55,7 @@ use std::fmt;
 
 use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 
-use flareapp_core::{Level as FlareLevel, LogLine};
+use flareapp_core::LogLine;
 use flareapp_otlp::{KeyValue, Severity};
 
 /// A `log` logger that sends records to Flare, and can pass them on to another
@@ -163,7 +163,6 @@ impl Logger {
 
         let line = LogLine {
             message: record.args().to_string(),
-            level: flare_level(level),
             severity: severity(level),
             fields: vec![KeyValue::new("log.target", record.target().to_owned())],
             file: record.file().map(str::to_owned),
@@ -243,16 +242,6 @@ fn severity(level: Level) -> Severity {
         Level::Info => Severity::Info,
         Level::Warn => Severity::Warn,
         Level::Error => Severity::Error,
-    }
-}
-
-/// Flare has no trace level, so TRACE becomes debug.
-fn flare_level(level: Level) -> FlareLevel {
-    match level {
-        Level::Trace | Level::Debug => FlareLevel::Debug,
-        Level::Info => FlareLevel::Info,
-        Level::Warn => FlareLevel::Warning,
-        Level::Error => FlareLevel::Error,
     }
 }
 

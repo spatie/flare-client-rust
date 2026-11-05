@@ -134,7 +134,7 @@ impl SpanData {
             vec![
                 KeyValue::new("flare.span_event_type", "rust_log"),
                 KeyValue::new("log.message", line.message.clone()),
-                KeyValue::new("log.level", line.level.as_str()),
+                KeyValue::new("log.level", line.level().as_str()),
                 KeyValue::new(
                     "log.context",
                     AnyValue::Kvlist(KeyValueList {
