@@ -1,0 +1,179 @@
+//! Reads what Flare needs from one object file, like its debug ID.
+//!
+//! An object file is an executable, a library or a debug companion file such
+//! as a `.dSYM` bundle, a `.debug` file or a `.pdb` file. One file can hold
+//! more than one object: a universal macOS binary holds one per architecture.
+
+use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use debugid::{CodeId, DebugId};
+use symbolic_debuginfo::{Archive, FileFormat, ObjectKind, peek};
+
+/// The number of bytes that `peek` needs to recognize every format, including
+/// the header of a universal macOS binary.
+const PEEK_SIZE: u64 = 4096;
+
+/// One object in a file, with the facts that Flare uses to match it to a report.
+#[derive(Debug, Clone)]
+pub(crate) struct DebugFile {
+    pub(crate) path: PathBuf,
+    pub(crate) format: FileFormat,
+    pub(crate) kind: ObjectKind,
+    pub(crate) arch: &'static str,
+    /// The ID that links a running binary to this file. The SDK sends the
+    /// same ID with each report.
+    pub(crate) debug_id: DebugId,
+    /// The GNU build ID on Linux, the `LC_UUID` on macOS, or the timestamp and
+    /// size of a Windows binary.
+    pub(crate) code_id: Option<CodeId>,
+    pub(crate) has_symbols: bool,
+    pub(crate) has_debug_info: bool,
+    pub(crate) has_unwind_info: bool,
+    pub(crate) has_sources: bool,
+}
+
+/// What a debug file misses, so Flare cannot use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Missing {
+    DebugId,
+    BuildId,
+    DebugInfo,
+}
+
+impl fmt::Display for Missing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::DebugId => "the file has no debug ID",
+            Self::BuildId => {
+                "the file has no GNU build ID, so Flare cannot match it to the binary. \
+                 Build with RUSTFLAGS=\"-C link-arg=-Wl,--build-id\""
+            }
+            Self::DebugInfo => "the file has no debug information",
+        })
+    }
+}
+
+impl DebugFile {
+    /// Returns why Flare cannot use this file, or `None` when it can.
+    pub(crate) fn missing(&self) -> Option<Missing> {
+        if self.debug_id.is_nil() {
+            Some(Missing::DebugId)
+        } else if self.format == FileFormat::Elf && self.code_id.is_none() {
+            // Without a build ID, `symbolic` makes the debug ID from the code in
+            // `.text`. A `.debug` file made by `objcopy` has no code, so its ID
+            // differs from the ID of the binary.
+            Some(Missing::BuildId)
+        } else if self.has_debug_info {
+            None
+        } else {
+            Some(Missing::DebugInfo)
+        }
+    }
+}
+
+/// Reads the objects in the file at `path`.
+///
+/// Returns an empty list when the file is not an object file, or when it holds
+/// only object kinds that Flare does not need, like the `.o` files of a build.
+pub(crate) fn read(path: &Path) -> anyhow::Result<Vec<DebugFile>> {
+    if !looks_like_an_object(path)? {
+        return Ok(Vec::new());
+    }
+
+    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let archive =
+        Archive::parse(&data).with_context(|| format!("cannot parse {}", path.display()))?;
+
+    let mut files = Vec::new();
+    for object in archive.objects() {
+        let object = object.with_context(|| format!("cannot parse {}", path.display()))?;
+
+        if !matches!(
+            object.kind(),
+            ObjectKind::Executable | ObjectKind::Library | ObjectKind::Debug
+        ) {
+            continue;
+        }
+
+        files.push(DebugFile {
+            path: path.to_owned(),
+            format: object.file_format(),
+            kind: object.kind(),
+            arch: object.arch().name(),
+            debug_id: object.debug_id(),
+            code_id: object.code_id(),
+            has_symbols: object.has_symbols(),
+            has_debug_info: object.has_debug_info(),
+            has_unwind_info: object.has_unwind_info(),
+            has_sources: object.has_sources(),
+        });
+    }
+
+    Ok(files)
+}
+
+/// Reads the start of the file to check its format, so a walk through a large
+/// `target` folder does not read every file in full.
+fn looks_like_an_object(path: &Path) -> anyhow::Result<bool> {
+    let mut start = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(PEEK_SIZE).read_to_end(&mut start))
+        .with_context(|| format!("cannot read {}", path.display()))?;
+
+    Ok(peek(&start, true) != FileFormat::Unknown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture;
+
+    #[test]
+    fn reads_the_debug_file_of_a_build() {
+        let build = fixture::build();
+
+        let files = read(&build.debug_file).unwrap();
+
+        assert_eq!(files.len(), 1);
+        let file = files.first().unwrap();
+        assert!(!file.debug_id.is_nil());
+        assert!(file.has_debug_info);
+        assert_eq!(file.missing(), None);
+    }
+
+    #[test]
+    fn ignores_files_that_are_not_object_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("main.d");
+        std::fs::write(&path, "main: src/main.rs\n").unwrap();
+
+        assert!(read(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_binary_and_its_debug_file_have_the_same_debug_id() {
+        let build = fixture::build();
+
+        let binary = read(&build.binary).unwrap();
+        let debug_file = read(&build.debug_file).unwrap();
+
+        assert_eq!(
+            binary.first().unwrap().debug_id,
+            debug_file.first().unwrap().debug_id
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn refuses_elf_files_without_a_build_id() {
+        let build = fixture::build_with(&["-C", "link-arg=-Wl,--build-id=none"]);
+
+        let files = read(&build.binary).unwrap();
+
+        assert_eq!(files.first().unwrap().missing(), Some(Missing::BuildId));
+    }
+}
