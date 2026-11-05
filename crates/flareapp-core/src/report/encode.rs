@@ -2,9 +2,8 @@
 //!
 //! Flare accepts some broken payloads with a 201 and then fails while processing
 //! them, so the report is lost. This encoder always sends what the backend needs:
-//! at least one frame, an `events` list, a non-empty `attributes` object, and an
-//! integer `seenAtUnixNano`. It doesn't check that `exceptionClass` is non-empty:
-//! [`Report::new`] and [`Report::set_exception_class`] accept any string.
+//! a non-empty `exceptionClass`, at least one frame, an `events` list, a non-empty
+//! `attributes` object, and an integer `seenAtUnixNano`.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -14,7 +13,7 @@ use serde_json::{Map, Number, Value};
 
 use flareapp_otlp::{AnyValue, Resource};
 
-use super::{Frame, Report};
+use super::{FALLBACK_EXCEPTION_CLASS, Frame, Report};
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::scope::{Breadcrumb, Glow};
@@ -80,7 +79,7 @@ struct WireEvent {
 /// still be too big, for example when the context is very large.
 pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json::Result<Vec<u8>> {
     let mut wire = WireReport {
-        exception_class: &report.exception_class,
+        exception_class: exception_class(&report.exception_class),
         message: Cow::Borrowed(&report.message),
         seen_at_unix_nano: report.seen_at_unix_nano,
         stacktrace: report.frames().iter().map(wire_frame).collect(),
@@ -168,6 +167,16 @@ fn glow_event(glow: &Glow) -> WireEvent {
         start_time_unix_nano: glow.time_unix_nano,
         end_time_unix_nano: None,
         attributes,
+    }
+}
+
+/// Returns the exception class, or [`FALLBACK_EXCEPTION_CLASS`] when it is empty.
+/// [`Report::new`] and [`Report::set_exception_class`] accept any string.
+fn exception_class(class: &str) -> &str {
+    if class.trim().is_empty() {
+        FALLBACK_EXCEPTION_CLASS
+    } else {
+        class
     }
 }
 
@@ -450,6 +459,17 @@ mod tests {
             events[1]["attributes"]["log.context"],
             json!({ "order_id": 7 })
         );
+    }
+
+    #[test]
+    fn empty_exception_classes_get_the_fallback() {
+        let mut report = report();
+
+        report.set_exception_class("");
+        assert_eq!(encode(&report)["exceptionClass"], "Error");
+
+        report.set_exception_class("  ");
+        assert_eq!(encode(&report)["exceptionClass"], "Error");
     }
 
     #[test]
