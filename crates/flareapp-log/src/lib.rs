@@ -130,25 +130,34 @@ impl Logger {
             return LevelFilter::Trace;
         }
 
-        // In `log`, a more detailed level is a bigger value, so `max` picks it.
+        // In `log`, a more detailed level is a bigger value, so the last one wins.
         [
-            self.send_logs,
-            self.breadcrumbs,
-            self.report_errors.then_some(Level::Error),
+            Level::Error,
+            Level::Warn,
+            Level::Info,
+            Level::Debug,
+            Level::Trace,
         ]
         .into_iter()
-        .flatten()
-        .max()
+        .rev()
+        .find(|level| self.wants(*level).any())
         .map_or(LevelFilter::Off, |level| level.to_level_filter())
+    }
+
+    /// Returns where a record at `level` goes in Flare.
+    fn wants(&self, level: Level) -> Targets {
+        Targets {
+            log: wanted(level, self.send_logs),
+            report: self.report_errors && level == Level::Error,
+            breadcrumb: wanted(level, self.breadcrumbs),
+        }
     }
 
     fn capture(&self, record: &Record<'_>) {
         let level = record.level();
-        let send_log = wanted(level, self.send_logs);
-        let breadcrumb = wanted(level, self.breadcrumbs);
-        let report = self.report_errors && level == Level::Error;
+        let targets = self.wants(level);
 
-        if !(send_log || breadcrumb || report) {
+        if !targets.any() {
             return;
         }
 
@@ -164,14 +173,7 @@ impl Logger {
             line: record.line(),
             trace: None,
         }
-        .send(
-            &client,
-            Targets {
-                log: send_log,
-                report,
-                breadcrumb,
-            },
-        );
+        .send(&client, targets);
     }
 }
 
@@ -201,14 +203,10 @@ impl fmt::Debug for Logger {
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        let level = metadata.level();
-
         self.destination
             .as_ref()
             .is_some_and(|destination| destination.enabled(metadata))
-            || wanted(level, self.send_logs)
-            || wanted(level, self.breadcrumbs)
-            || (self.report_errors && level == Level::Error)
+            || self.wants(metadata.level()).any()
     }
 
     fn log(&self, record: &Record<'_>) {
@@ -293,42 +291,80 @@ mod tests {
         assert_eq!(*counter.count.lock().unwrap(), 1);
     }
 
+    /// Returns the log records Flare got.
+    fn log_records(transport: &FakeTransport) -> Vec<Value> {
+        transport.bodies("/v1/logs")[0]["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
     #[test]
     fn sends_logs_from_the_chosen_level() {
         let logger = Logger::new().send_logs(Level::Info);
 
-        let recorder = run(|| {
+        let transport = run(|| {
             log(&logger, Level::Debug, "too detailed");
             log(&logger, Level::Warn, "payment slow");
         });
 
-        let bodies = recorder.bodies("/v1/logs");
-        let records = bodies[0]["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-            .as_array()
-            .unwrap();
+        let records = log_records(&transport);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["body"], json!({ "stringValue": "payment slow" }));
-        assert_eq!(records[0]["severityNumber"], 13);
+    }
+
+    #[test]
+    fn logs_have_the_severity_of_the_record() {
+        let logger = Logger::new().send_logs(Level::Info);
+
+        let transport = run(|| log(&logger, Level::Warn, "payment slow"));
+
+        assert_eq!(log_records(&transport)[0]["severityNumber"], 13);
+    }
+
+    #[test]
+    fn logs_have_the_target_of_the_record() {
+        let logger = Logger::new().send_logs(Level::Info);
+
+        let transport = run(|| log(&logger, Level::Warn, "payment slow"));
+
         assert_eq!(
-            records[0]["attributes"][0],
+            log_records(&transport)[0]["attributes"][0],
             json!({ "key": "log.target", "value": { "stringValue": "my_app::checkout" } })
         );
+    }
+
+    #[test]
+    fn reports_error_records_when_asked() {
+        let logger = Logger::new().report_errors(true);
+
+        let transport = run(|| log(&logger, Level::Error, "payment failed"));
+
+        let reports = transport.bodies("/v1/errors");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0]["message"], "payment failed");
+    }
+
+    #[test]
+    fn reports_have_the_location_of_the_record() {
+        let logger = Logger::new().report_errors(true);
+
+        let transport = run(|| log(&logger, Level::Error, "payment failed"));
+
+        let reports = transport.bodies("/v1/errors");
+        assert_eq!(reports[0]["stacktrace"][0]["file"], "src/checkout.rs");
     }
 
     #[test]
     fn error_reports_show_recent_records_as_breadcrumbs() {
         let logger = Logger::new().report_errors(true);
 
-        let recorder = run(|| {
+        let transport = run(|| {
             log(&logger, Level::Info, "checkout started");
             log(&logger, Level::Error, "payment failed");
         });
 
-        let reports = recorder.bodies("/v1/errors");
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0]["message"], "payment failed");
-        assert_eq!(reports[0]["stacktrace"][0]["file"], "src/checkout.rs");
-
+        let reports = transport.bodies("/v1/errors");
         let messages: Vec<&Value> = reports[0]["events"]
             .as_array()
             .unwrap()
@@ -375,6 +411,13 @@ mod tests {
 
         assert!(logger.enabled(&metadata(Level::Error)));
         assert!(logger.enabled(&metadata(Level::Warn)));
-        assert!(!logger.enabled(&metadata(Level::Info)));
+    }
+
+    #[test]
+    fn is_disabled_for_the_levels_it_does_not_need() {
+        let logger = Logger::new().send_logs(Level::Warn).breadcrumbs(None);
+        let metadata = Metadata::builder().level(Level::Info).build();
+
+        assert!(!logger.enabled(&metadata));
     }
 }

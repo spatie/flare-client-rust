@@ -39,6 +39,13 @@ pub struct Targets {
     pub breadcrumb: bool,
 }
 
+impl Targets {
+    /// Returns `true` when at least one target is on.
+    pub fn any(self) -> bool {
+        self.log || self.report || self.breadcrumb
+    }
+}
+
 /// A log line, in the shape every logging integration can produce.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogLine {
