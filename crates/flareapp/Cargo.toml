@@ -39,7 +39,7 @@ serde_json.workspace = true
 ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
-flareapp-core = { workspace = true, features = ["test-support"] }
+flareapp-core = { workspace = true, features = ["testing"] }
 flareapp-otlp.workspace = true
 
 [lints]

@@ -12,7 +12,7 @@ categories.workspace = true
 
 [features]
 # Test helpers for the integration crates. Not for applications.
-test-support = []
+testing = []
 
 [dependencies]
 fastrand.workspace = true

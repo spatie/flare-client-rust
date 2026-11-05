@@ -1,6 +1,6 @@
 //! Test helpers for this crate and for the integration crates.
 //!
-//! Only available in this crate's tests and behind the `test-support` feature,
+//! Only available in this crate's tests and behind the `testing` feature,
 //! which integration crates turn on in their `dev-dependencies`. Not part of the
 //! public API.
 #![expect(

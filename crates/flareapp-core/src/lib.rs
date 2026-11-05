@@ -24,7 +24,7 @@ mod transport;
 mod worker;
 
 /// Test helpers for the integration crates. Not part of the public API.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod test_support;
 

@@ -16,7 +16,7 @@ flareapp-otlp.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-flareapp-core = { workspace = true, features = ["test-support"] }
+flareapp-core = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 
 [lints]
