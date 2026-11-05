@@ -1,0 +1,141 @@
+# Symbol uploader: plan
+
+Status: plan, not started. Written 2026-11-05.
+
+## 1. Goal
+
+A command-line tool that Rust users run in CI after `cargo build --release`. It finds the debug files of the build, reads their debug IDs, and uploads the files that Flare does not have yet. Flare's symbolication service then turns the raw addresses that the SDK sends into functions, files and lines.
+
+A debug file is the file that holds the DWARF or PDB data of a binary: the binary itself, a `.dSYM` bundle, a `.debug` file or a `.pdb` file. A debug ID is the identifier that links a running binary to its debug file.
+
+The tool lives in this workspace, because it must stay in sync with the SDK payload while both change.
+
+## 2. Out of scope
+
+- Flare API commands, like `list-projects`. The PHP CLI (`spatie/flare-cli`) keeps those.
+- OAuth login. CI uses a token from an environment variable.
+- The symbolication service and its storage. The backend plan in `flareapp.io/docs/rust-errors.md` covers them.
+- The SDK payload change (`instructionAddr` on frames, a top-level `debugImages`). It gets its own plan, but this tool depends on it for an end-to-end test.
+
+## 3. Crate and binary
+
+- One new crate: `crates/flareapp-cli`, with a library part for tests and a binary.
+- Proposed binary name: `flareapp`. The PHP CLI installs a binary named `flare`, so the two do not clash.
+- The SDK crates do not depend on this crate. `symbolic` is too large for every app.
+- The debug ID is the contract between the SDK and this tool. Both use the string form of the `debugid` crate. A contract test checks that both read the same ID from the same binary (section 9).
+
+## 4. Commands
+
+### `flareapp upload-debug-files [PATH]...`
+
+`PATH` defaults to `target/release`. The command:
+
+1. Walks the paths and opens each file with `symbolic_debuginfo::Archive`.
+2. Keeps executables, dynamic libraries and debug companions (`ObjectKind::Executable`, `Library` and `Debug`). It skips object files (`.o`), `.rlib` files and files without debug information (`has_debug_info()`).
+3. Removes duplicates by debug ID. Cargo puts the same binary in `target/release` and in `target/release/deps`.
+4. Asks Flare which debug IDs it does not have yet (section 6).
+5. Uploads only those files.
+6. Prints one line per file: the name, the debug ID, and `uploaded`, `already on Flare` or `skipped` with the reason.
+
+Flags:
+
+- `--include-sources`: also uploads a source bundle for each file (section 7). It is off by default, because a bundle holds customer source code.
+- `--dry-run`: does steps 1 to 3 and prints what it would upload.
+- `--endpoint`: the Flare URL. It defaults to `FLARE_ENDPOINT`, like the SDK.
+
+The command exits with an error when it finds no debug files. A CI job with a wrong path then fails, instead of passing without an upload.
+
+### `flareapp check <FILE>`
+
+This command prints what Flare will see for one file: the format, the architecture, the debug ID, the code ID, and whether the file has symbols, debug information, unwind information and sources. It also prints warnings for the problems in section 5, like an ELF file without a build ID. It does not use the network.
+
+## 5. Debug files per platform
+
+| Platform | What the user builds | What the tool uploads |
+|---|---|---|
+| Linux | The binary with debug info, then `objcopy` (see below) | the `.debug` file |
+| macOS | `split-debuginfo = "packed"` | the `app.dSYM` bundle |
+| Windows (MSVC) | the default | the `.pdb` file next to the `.exe` |
+
+Linux, with Sentry's commands for the same job:
+
+```sh
+objcopy --only-keep-debug target/release/app target/release/app.debug
+objcopy --strip-debug --strip-unneeded target/release/app
+objcopy --add-gnu-debuglink target/release/app.debug target/release/app
+```
+
+Points that the plan depends on:
+
+- **Linux needs a build ID.** rustc does not ask the linker for a GNU build ID by default. Without one, `symbolic` makes the debug ID from a hash of the first page of `.text`. The `.debug` file that `objcopy --only-keep-debug` makes has no `.text` data, so its ID differs from the ID of the binary. Users must build with `RUSTFLAGS="-C link-arg=-Wl,--build-id"`. `check` warns when the note is missing, and `upload-debug-files` refuses the file.
+- **macOS needs `packed`.** Cargo's default on macOS is `unpacked`, which leaves the DWARF data in `.o` files. The tool cannot upload those. `docs/design.md` recommends `unpacked` today for in-client resolution, so the guide must explain both modes.
+- **`.dwp` files.** `split-debuginfo = "packed"` on Linux makes a `.dwp` file. I found no split DWARF support in `symbolic-debuginfo` 13.9.0, so the plan uses `objcopy` on Linux. The spike confirms this (section 10). The backend plan mentions `.dwp` and needs the same correction.
+
+## 6. Upload protocol
+
+This is a proposal. The backend must agree on it before milestone 3.
+
+1. `POST /api/debug-files/missing` with the project key. The body is a list of `{debug_id, code_id, file_name, kind, size, sha1}`. `kind` is `debug` or `source_bundle`. The response lists the files that Flare does not have, each with an upload target.
+2. The tool uploads each missing file to its target.
+3. `POST /api/debug-files/complete` with the `sha1` of each uploaded file. Flare checks the file with `symbolic` and stores it by project and debug ID.
+
+Recommendation for the upload target: a presigned URL for a multipart upload to object storage. Files of hundreds of MB then do not pass through PHP, and object storage already handles parts, retries and checksums. The tool uploads 4 parts at the same time and retries a failed part with the same backoff as the SDK.
+
+Authentication: the project API key in `FLARE_KEY`, like the sourcemap upload (`StoreSourceMapRequest` checks the `key` with `ApiKeyRule`). The backend decides whether uploads need a separate token (section 11).
+
+## 7. Source bundles
+
+A source bundle is a zip file with the source files that one debug file refers to. Flare uses it to show code around each frame, without the SDK reading files on the server.
+
+- The tool makes it with `SourceBundleWriter::write_object_with_filter`.
+- The filter keeps only files under the workspace root. It skips the Rust standard library (`/rustc/`) and dependencies (`/registry/src/`, `/git/checkouts/`), with the same paths as `flareapp-backtrace`.
+- The bundle has the same debug ID as its debug file, so Flare stores it next to that file.
+
+## 8. Dependencies
+
+| Crate | Use |
+|---|---|
+| `symbolic-debuginfo` 13.9 | read the files and make source bundles. Use `default-features = false` with `elf`, `macho`, `ms` and `sourcebundle`. |
+| `debugid` | the ID type, also used by the SDK |
+| `clap` (derive) | arguments |
+| `walkdir` | walk the paths |
+| `ureq` | HTTP, with the same TLS setup as the SDK (`rustls` and the OS trust store) |
+| `sha1_smol` | checksums |
+
+- `symbolic` 13.9.0 needs Rust 1.83, and the workspace MSRV is 1.88, so this fits.
+- Pin `symbolic` to the same major version as the backend service. Version 14 is in alpha.
+- `symbolic` is MIT. `symbolicator` and `sentry-cli` are FSL-1.1-MIT, so do not copy their code.
+
+## 9. Testing
+
+- **Fixtures.** A small fixture crate in `crates/flareapp-cli/tests/fixtures`. CI builds it on Linux, macOS and Windows with the settings from section 5. The repo does not hold built binaries.
+- **Discovery.** Tests that check which files the walk keeps and skips, and that duplicates go away.
+- **Contract.** A test that reads the debug ID of a fixture binary with the SDK's reader and with this tool, and checks that both are equal. It runs on all three platforms. It needs the SDK change from section 2.
+- **Upload.** Tests against a local mock server for each response: nothing missing, some files missing, a part that fails once, and an invalid key.
+
+## 10. Milestones
+
+1. **Spike (1 to 2 days).** Build the fixture on the three platforms. Confirm with `symbolic` that the debug IDs match the IDs that the SDK will read, that `.dwp` files are not supported, and what happens without a build ID.
+2. **`check` and discovery.** No network. Tests from section 9 for discovery.
+3. **Upload.** Needs the agreed protocol from section 6 and a backend endpoint on staging.
+4. **Source bundles.**
+5. **Release.** Prebuilt binaries on GitHub releases for Linux (x86_64 and aarch64, static musl), macOS (arm64 and x86_64) and Windows (x86_64), and `cargo install flareapp-cli`. A user guide with the Cargo profile, the `RUSTFLAGS` and the `objcopy` commands per platform.
+
+The end-to-end test (upload, then a report from the stripped binary that Flare resolves) waits for the SDK payload change and the symbolication service.
+
+## 11. Open questions
+
+- The binary name: `flareapp`, or a name that says what it does, like `flare-debug-files`.
+- The token: the project key, like sourcemaps, or a separate token that can only upload.
+- The upload target: presigned object-storage URLs, or chunks through the Flare API.
+- The size limit and the retention for debug files and source bundles.
+- Whether Flare processes reports again when their debug file arrives later. The backend plan asks this too.
+- Whether the tool moves to its own repo when it grows into a general Flare CLI.
+
+## Sources
+
+- Cargo profiles, `split-debuginfo` and `strip`: <https://doc.rust-lang.org/cargo/reference/profiles.html>
+- Sentry, Rust source context and the `objcopy` commands: <https://docs.sentry.io/platforms/rust/source-context/>
+- `symbolic-debuginfo` 13.9.0: <https://docs.rs/symbolic-debuginfo/13.9.0/symbolic_debuginfo/>
+- `symbolic` ELF debug ID fallback: `symbolic-debuginfo/src/elf.rs`, `ElfObject::debug_id`, tag 13.9.0
+- Build IDs in Rust: <https://internals.rust-lang.org/t/emitting-build-id-when-linking-elf-binaries/15349>
