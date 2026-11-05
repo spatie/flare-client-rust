@@ -326,6 +326,7 @@ The resource is detected once at `init`.
 |---|---|
 | `service.name` | config, or the app's package name via a macro |
 | `service.version` | config / `config!()` |
+| `git.hash` | config, or `config!()` at compile time from `FLARE_GIT_HASH` or the CI's commit variable. Flare shows its first 7 characters as the application version, in place of `service.version`. |
 | `deployment.environment.name` | config (also sent as `service.stage` until Flare reads the semconv name) |
 | `telemetry.sdk.name` / `.language` / `.version` | our crate name, `rust` (a defined value), our version |
 | `process.runtime.name` / `.version` | `rustc` and the compiler version, read by our build script |

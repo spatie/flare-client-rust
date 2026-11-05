@@ -50,6 +50,10 @@ pub(crate) fn detect(config: &Config) -> Resource {
         attributes.push(KeyValue::new("service.version", version.clone()));
     }
 
+    if let Some(hash) = &config.git_hash {
+        attributes.push(KeyValue::new("git.hash", hash.clone()));
+    }
+
     if let Some(environment) = &config.environment {
         attributes.push(KeyValue::new(
             "deployment.environment.name",
@@ -152,6 +156,20 @@ mod tests {
             value(&resource, "service.stage"),
             Some(&string("production"))
         );
+    }
+
+    #[test]
+    fn sends_the_git_hash() {
+        let resource = detect(&Config::new().git_hash(" 4f2a9c1e "));
+
+        assert_eq!(value(&resource, "git.hash"), Some(&string("4f2a9c1e")));
+    }
+
+    #[test]
+    fn leaves_out_a_blank_git_hash() {
+        let resource = detect(&Config::new().git_hash("4f2a9c1e").git_hash(""));
+
+        assert_eq!(value(&resource, "git.hash"), None);
     }
 
     #[test]
