@@ -1,3 +1,11 @@
+//! The entry point of a report: what started the work, as Flare wants to know it.
+//!
+//! Flare groups and filters errors by entry point, and only accepts three kinds:
+//! web requests, commands and queued jobs. [`EntryPoint`] turns one of them into
+//! the `flare.entry_point.*` attributes of a report. Integrations like
+//! `flareapp-tower` set it on the scope; without one, a report gets the command
+//! line of the process.
+
 /// What started the work that a report belongs to: a web request, a command, or a
 /// queued job. Flare requires one, and groups and filters errors by it.
 #[derive(Debug, Clone, PartialEq, Eq)]
