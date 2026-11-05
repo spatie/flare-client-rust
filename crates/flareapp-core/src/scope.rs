@@ -45,10 +45,10 @@ thread_local! {
 #[derive(Debug, Clone, PartialEq)]
 #[must_use]
 pub struct User {
-    id: String,
-    email: Option<String>,
-    name: Option<String>,
-    attributes: BTreeMap<String, Value>,
+    pub(crate) id: String,
+    pub(crate) email: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) attributes: BTreeMap<String, Value>,
 }
 
 impl User {
@@ -78,22 +78,6 @@ impl User {
     pub fn attribute<K: Into<String>, V: Into<Value>>(mut self, key: K, value: V) -> Self {
         self.attributes.insert(key.into(), value.into());
         self
-    }
-
-    pub(crate) fn id(&self) -> &str {
-        &self.id
-    }
-
-    pub(crate) fn email_address(&self) -> Option<&str> {
-        self.email.as_deref()
-    }
-
-    pub(crate) fn full_name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-
-    pub(crate) fn attributes(&self) -> &BTreeMap<String, Value> {
-        &self.attributes
     }
 }
 
@@ -125,12 +109,12 @@ pub(crate) struct Breadcrumb {
 /// [`ScopeFutureExt::with_flare_scope`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Scope {
-    user: Option<User>,
-    context: BTreeMap<String, Value>,
-    glows: VecDeque<Glow>,
-    breadcrumbs: VecDeque<Breadcrumb>,
-    attributes: BTreeMap<String, Value>,
-    entry_point: Option<EntryPoint>,
+    pub(crate) user: Option<User>,
+    pub(crate) context: BTreeMap<String, Value>,
+    pub(crate) glows: VecDeque<Glow>,
+    pub(crate) breadcrumbs: VecDeque<Breadcrumb>,
+    pub(crate) attributes: BTreeMap<String, Value>,
+    pub(crate) entry_point: Option<EntryPoint>,
 }
 
 impl Scope {
@@ -183,30 +167,6 @@ impl Scope {
         self.entry_point = Some(entry_point);
     }
 
-    pub(crate) fn attributes(&self) -> &BTreeMap<String, Value> {
-        &self.attributes
-    }
-
-    pub(crate) fn entry_point(&self) -> Option<&EntryPoint> {
-        self.entry_point.as_ref()
-    }
-
-    pub(crate) fn user(&self) -> Option<&User> {
-        self.user.as_ref()
-    }
-
-    pub(crate) fn context(&self) -> &BTreeMap<String, Value> {
-        &self.context
-    }
-
-    pub(crate) fn glows(&self) -> impl Iterator<Item = &Glow> {
-        self.glows.iter()
-    }
-
-    pub(crate) fn breadcrumbs(&self) -> impl Iterator<Item = &Breadcrumb> {
-        self.breadcrumbs.iter()
-    }
-
     fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
         if self.breadcrumbs.len() >= MAX_BREADCRUMBS {
             self.breadcrumbs.pop_front();
@@ -244,22 +204,14 @@ impl Scope {
         if let Some(user) = &top.user {
             self.user = Some(user.clone());
         }
-        self.context.extend(
-            top.context
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
+        self.context.extend(top.context.clone());
         for glow in &top.glows {
             self.add_glow(glow.clone());
         }
         for breadcrumb in &top.breadcrumbs {
             self.add_breadcrumb(breadcrumb.clone());
         }
-        self.attributes.extend(
-            top.attributes
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
+        self.attributes.extend(top.attributes.clone());
         if let Some(entry_point) = &top.entry_point {
             self.entry_point = Some(entry_point.clone());
         }
@@ -342,21 +294,7 @@ pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) 
         time_unix_nano: now_unix_nanos(),
     };
 
-    let mut glow = Some(glow);
-    with_scope_stack(|stack| {
-        if let Some(scope) = stack.last_mut()
-            && let Some(glow) = glow.take()
-        {
-            scope.add_glow(glow);
-        }
-    });
-
-    if let Some(glow) = glow {
-        GLOBAL
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .add_glow(glow);
-    }
+    add_to_current_scope(|scope| scope.add_glow(glow));
 }
 
 /// Records a log line as a breadcrumb in the current scope. The logging
@@ -366,26 +304,32 @@ pub fn add_log_breadcrumb<M: Into<String>>(
     level: Level,
     context: BTreeMap<String, Value>,
 ) {
-    let mut breadcrumb = Some(Breadcrumb {
+    let breadcrumb = Breadcrumb {
         message: message.into(),
         level,
         context,
         time_unix_nano: now_unix_nanos(),
-    });
+    };
 
+    add_to_current_scope(|scope| scope.add_breadcrumb(breadcrumb));
+}
+
+/// Adds to the innermost scope of this thread, or to the app-wide scope when
+/// there is none.
+fn add_to_current_scope<F: FnOnce(&mut Scope)>(add: F) {
+    // `add` moves into the thread-local closure, so it is kept in an `Option` to
+    // run it on the app-wide scope when the stack is empty.
+    let mut add = Some(add);
     with_scope_stack(|stack| {
         if let Some(scope) = stack.last_mut()
-            && let Some(breadcrumb) = breadcrumb.take()
+            && let Some(add) = add.take()
         {
-            scope.add_breadcrumb(breadcrumb);
+            add(scope);
         }
     });
 
-    if let Some(breadcrumb) = breadcrumb {
-        GLOBAL
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .add_breadcrumb(breadcrumb);
+    if let Some(add) = add {
+        add(&mut GLOBAL.write().unwrap_or_else(PoisonError::into_inner));
     }
 }
 
@@ -489,7 +433,7 @@ mod tests {
     use super::*;
 
     fn glow_names(scope: &Scope) -> Vec<&str> {
-        scope.glows().map(|glow| glow.name.as_str()).collect()
+        scope.glows.iter().map(|glow| glow.name.as_str()).collect()
     }
 
     #[test]
@@ -545,9 +489,12 @@ mod tests {
             current_scope,
         );
 
-        assert_eq!(inside.user().map(User::id), Some("42"));
-        assert_eq!(inside.context().get("order"), Some(&json!({ "id": 7 })));
-        assert!(current_scope().context().get("order").is_none());
+        assert_eq!(
+            inside.user.as_ref().map(|user| user.id.as_str()),
+            Some("42")
+        );
+        assert_eq!(inside.context.get("order"), Some(&json!({ "id": 7 })));
+        assert!(current_scope().context.get("order").is_none());
     }
 
     #[test]
@@ -561,9 +508,9 @@ mod tests {
             },
         );
 
-        assert_eq!(inside.context().get("step"), Some(&json!("checkout")));
+        assert_eq!(inside.context.get("step"), Some(&json!("checkout")));
         assert_eq!(glow_names(&inside), ["paid"]);
-        assert!(current_scope().context().get("step").is_none());
+        assert!(current_scope().context.get("step").is_none());
     }
 
     #[test]
@@ -573,7 +520,7 @@ mod tests {
         });
 
         assert!(result.is_err());
-        assert!(current_scope().context().get("doomed").is_none());
+        assert!(current_scope().context.get("doomed").is_none());
     }
 
     /// A future that is pending once, so it is polled twice.
@@ -618,10 +565,13 @@ mod tests {
             .with_flare_scope(scope),
         );
 
-        assert_eq!(before.user().map(User::id), Some("42"));
-        assert_eq!(after.user().map(User::id), Some("42"));
-        assert_eq!(after.context().get("step"), Some(&json!("checkout")));
-        assert!(current_scope().context().get("step").is_none());
+        assert_eq!(
+            before.user.as_ref().map(|user| user.id.as_str()),
+            Some("42")
+        );
+        assert_eq!(after.user.as_ref().map(|user| user.id.as_str()), Some("42"));
+        assert_eq!(after.context.get("step"), Some(&json!("checkout")));
+        assert!(current_scope().context.get("step").is_none());
     }
 
     #[test]
@@ -666,6 +616,6 @@ mod tests {
 
         scope.replace_settings(configured);
 
-        assert_eq!(scope.user().map(User::id), Some("42"));
+        assert_eq!(scope.user.as_ref().map(|user| user.id.as_str()), Some("42"));
     }
 }

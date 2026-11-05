@@ -127,9 +127,10 @@ fn wire_frame(frame: &Frame) -> WireFrame<'_> {
 fn events(report: &Report) -> Vec<WireEvent> {
     let mut events: Vec<WireEvent> = report
         .scope
-        .glows()
+        .glows
+        .iter()
         .map(glow_event)
-        .chain(report.scope.breadcrumbs().map(breadcrumb_event))
+        .chain(report.scope.breadcrumbs.iter().map(breadcrumb_event))
         .collect();
     events.sort_by_key(|event| event.start_time_unix_nano);
     events
@@ -183,35 +184,29 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     // Flare requires an entry point, and only accepts `web`, `cli` or `queue`.
     let entry_point = report
         .scope
-        .entry_point()
-        .cloned()
+        .entry_point
+        .clone()
         .unwrap_or_else(EntryPoint::current_process);
     for (key, value) in entry_point.attributes() {
         attributes.insert(key.to_owned(), Value::from(value));
     }
 
-    attributes.extend(
-        report
-            .scope
-            .attributes()
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
+    attributes.extend(report.scope.attributes.clone());
 
-    if let Some(user) = report.scope.user() {
-        attributes.insert("user.id".to_owned(), Value::from(user.id()));
-        if let Some(email) = user.email_address() {
-            attributes.insert("user.email".to_owned(), Value::from(email));
+    if let Some(user) = &report.scope.user {
+        attributes.insert("user.id".to_owned(), Value::from(user.id.as_str()));
+        if let Some(email) = &user.email {
+            attributes.insert("user.email".to_owned(), Value::from(email.as_str()));
         }
-        if let Some(name) = user.full_name() {
-            attributes.insert("user.full_name".to_owned(), Value::from(name));
+        if let Some(name) = &user.name {
+            attributes.insert("user.full_name".to_owned(), Value::from(name.as_str()));
         }
-        if !user.attributes().is_empty() {
-            attributes.insert("user.attributes".to_owned(), to_object(user.attributes()));
+        if !user.attributes.is_empty() {
+            attributes.insert("user.attributes".to_owned(), to_object(&user.attributes));
         }
     }
 
-    let mut context = report.scope.context().clone();
+    let mut context = report.scope.context.clone();
     context.extend(report.context.clone());
     if !context.is_empty() {
         attributes.insert("context.custom".to_owned(), to_object(&context));
