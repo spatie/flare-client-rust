@@ -61,17 +61,17 @@ impl Middleware for TracePropagation {
 
         let result = next.run(request, extensions).instrument(span.clone()).await;
 
-        match &result {
+        let failed = match &result {
             Ok(response) => {
-                let status = response.status().as_u16();
-                span.record("http.response.status_code", status);
-                if status >= 500 {
-                    span.record("otel.status_code", "error");
-                }
+                let status = response.status();
+                span.record("http.response.status_code", status.as_u16());
+                // OpenTelemetry marks 4xx as an error on client spans, unlike on server spans.
+                status.is_client_error() || status.is_server_error()
             }
-            Err(_) => {
-                span.record("otel.status_code", "error");
-            }
+            Err(_) => true,
+        };
+        if failed {
+            span.record("otel.status_code", "error");
         }
 
         result
@@ -238,6 +238,28 @@ mod tests {
         });
 
         assert_eq!(call_span(&spans)["status"]["code"], 2);
+    }
+
+    #[test]
+    fn client_errors_mark_the_call_as_failed() {
+        let spans = run(async {
+            let (url, server) = serve_once("404 Not Found");
+            client().get(&url).send().await.unwrap();
+            server.join().unwrap();
+        });
+
+        assert_eq!(call_span(&spans)["status"]["code"], 2);
+    }
+
+    #[test]
+    fn successful_calls_keep_the_status_unset() {
+        let spans = run(async {
+            let (url, server) = serve_once("200 OK");
+            client().get(&url).send().await.unwrap();
+            server.join().unwrap();
+        });
+
+        assert_eq!(call_span(&spans)["status"]["code"], 0);
     }
 
     #[test]
