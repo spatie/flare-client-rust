@@ -144,9 +144,8 @@ impl Logger {
 
     fn capture(&self, record: &Record<'_>) {
         let level = record.level();
-        // In `log`, a more serious level is a smaller value: Error < Warn < Info.
-        let send_log = self.send_logs.is_some_and(|minimum| level <= minimum);
-        let breadcrumb = self.breadcrumbs.is_some_and(|minimum| level <= minimum);
+        let send_log = wanted(level, self.send_logs);
+        let breadcrumb = wanted(level, self.breadcrumbs);
         let report = self.report_errors && level == Level::Error;
 
         if !(send_log || breadcrumb || report) {
@@ -184,6 +183,13 @@ impl Logger {
     }
 }
 
+/// Whether a record at `level` is as serious as `minimum`, or more serious.
+/// `None` means the feature is off.
+fn wanted(level: Level, minimum: Option<Level>) -> bool {
+    // In `log`, a more serious level is a smaller value: Error < Warn < Info.
+    minimum.is_some_and(|minimum| level <= minimum)
+}
+
 impl Default for Logger {
     fn default() -> Self {
         Self::new()
@@ -204,13 +210,12 @@ impl fmt::Debug for Logger {
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         let level = metadata.level();
-        let wanted = |minimum: Option<Level>| minimum.is_some_and(|minimum| level <= minimum);
 
         self.destination
             .as_ref()
             .is_some_and(|destination| destination.enabled(metadata))
-            || wanted(self.send_logs)
-            || wanted(self.breadcrumbs)
+            || wanted(level, self.send_logs)
+            || wanted(level, self.breadcrumbs)
             || (self.report_errors && level == Level::Error)
     }
 
