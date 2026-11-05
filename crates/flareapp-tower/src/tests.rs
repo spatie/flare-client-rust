@@ -194,6 +194,19 @@ fn request_spans_are_rust_request_server_spans() {
 }
 
 #[test]
+fn other_services_have_no_route_or_framework_on_the_span() {
+    let span = request_span(200);
+
+    assert_eq!(
+        (
+            attribute(&span, "http.route"),
+            attribute(&span, "flare.framework.name")
+        ),
+        (None, None)
+    );
+}
+
+#[test]
 fn request_spans_get_the_url_as_web_entry_point() {
     let span = request_span(200);
 
@@ -237,8 +250,9 @@ fn errors_mark_the_span_as_failed() {
     assert_eq!(span["status"]["code"], 2);
 }
 
-#[test]
-fn axum_apps_are_detected() {
+/// Sends a request through an axum app with a handler that reports an error, and
+/// returns the attributes of the error report.
+fn axum_report_attributes() -> Value {
     use axum::Router;
     use axum::routing::get;
     use tower::ServiceExt;
@@ -266,16 +280,28 @@ fn axum_apps_are_detected() {
         block_on(app.oneshot(request)).unwrap();
     });
 
-    let attributes = &recorder.bodies("/v1/errors")[0]["attributes"];
-    assert_eq!(attributes["flare.framework.name"], "axum");
+    recorder.bodies("/v1/errors")[0]["attributes"].clone()
+}
 
-    #[cfg(feature = "axum")]
-    {
-        assert_eq!(attributes["http.route"], "/users/{id}");
-        assert_eq!(
-            attributes["flare.entry_point.handler.identifier"],
-            "GET /users/{id}"
-        );
-        assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
-    }
+#[test]
+fn axum_apps_are_detected() {
+    assert_eq!(axum_report_attributes()["flare.framework.name"], "axum");
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn axum_routes_become_the_http_route() {
+    assert_eq!(axum_report_attributes()["http.route"], "/users/{id}");
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn axum_routes_become_the_entry_point_handler() {
+    let attributes = axum_report_attributes();
+
+    assert_eq!(
+        attributes["flare.entry_point.handler.identifier"],
+        "GET /users/{id}"
+    );
+    assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
 }
