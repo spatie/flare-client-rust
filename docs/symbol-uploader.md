@@ -19,7 +19,7 @@ The tool lives in this workspace, because it must stay in sync with the SDK payl
 
 ## 3. Crate and binary
 
-- One new crate: `crates/flareapp-cli`, with a library part for tests and a binary.
+- One new crate: `crates/flareapp-cli`, with only a binary. The tests are unit tests in the binary.
 - Proposed binary name: `flareapp`. The PHP CLI installs a binary named `flare`, so the two do not clash.
 - The SDK crates do not depend on this crate. `symbolic` is too large for every app.
 - The debug ID is the contract between the SDK and this tool. Both use the string form of the `debugid` crate. A contract test checks that both read the same ID from the same binary (section 9).
@@ -69,7 +69,8 @@ Points that the plan depends on:
 
 - **Linux needs a build ID.** rustc does not ask the linker for a GNU build ID by default. Without one, `symbolic` makes the debug ID from a hash of the first page of `.text`. The `.debug` file that `objcopy --only-keep-debug` makes has no `.text` data, so its ID differs from the ID of the binary. Users must build with `RUSTFLAGS="-C link-arg=-Wl,--build-id"`. `check` warns when the note is missing, and `upload-debug-files` refuses the file.
 - **macOS needs `packed`.** Cargo's default on macOS is `unpacked`, which leaves the DWARF data in `.o` files. The tool cannot upload those. `docs/design.md` recommends `unpacked` today for in-client resolution, so the guide must explain both modes.
-- **`.dwp` files.** `split-debuginfo = "packed"` on Linux makes a `.dwp` file. I found no split DWARF support in `symbolic-debuginfo` 13.9.0, so the plan uses `objcopy` on Linux. The spike confirms this (section 10). The backend plan mentions `.dwp` and needs the same correction.
+- **`.dwp` files.** `split-debuginfo = "packed"` on Linux makes a `.dwp` file. `symbolic-debuginfo` 13.9.0 does not read it as a debug file, so the plan uses `objcopy` on Linux. The backend plan mentions `.dwp` and needs the same correction.
+- **Symlinks.** Cargo puts the `.dSYM` bundle in `deps` and links to it from the profile folder. The tool follows symlinks.
 
 ## 6. Upload protocol
 
@@ -95,7 +96,7 @@ A source bundle is a zip file with the source files that one debug file refers t
 
 | Crate | Use |
 |---|---|
-| `symbolic-debuginfo` 13.9 | read the files and make source bundles. Use `default-features = false` with `elf`, `macho`, `ms` and `sourcebundle`. |
+| `symbolic-debuginfo` 13.9 | read the files and make source bundles. It needs its default features: `Archive` and `Object` only exist when all format features are on. |
 | `debugid` | the ID type, also used by the SDK |
 | `clap` (derive) | arguments |
 | `walkdir` | walk the paths |
@@ -115,8 +116,8 @@ A source bundle is a zip file with the source files that one debug file refers t
 
 ## 10. Milestones
 
-1. **Spike (1 to 2 days).** Build the fixture on the three platforms. Confirm with `symbolic` that the debug IDs match the IDs that the SDK will read, that `.dwp` files are not supported, and what happens without a build ID.
-2. **`check` and discovery.** No network. Tests from section 9 for discovery.
+1. **Spike.** Done on macOS and Linux, not on Windows yet. The binary and its debug file have the same debug ID. Without a build ID, the tool refuses the ELF file. A `.dwp` file is not readable. The comparison with the SDK's reader waits for the SDK change.
+2. **`check` and discovery.** Done. `upload-debug-files` works with `--dry-run` and fails without it, until milestone 3.
 3. **Upload.** Needs the agreed protocol from section 6 and a backend endpoint on staging.
 4. **Source bundles.**
 5. **Release.** Prebuilt binaries on GitHub releases for Linux (x86_64 and aarch64, static musl), macOS (arm64 and x86_64) and Windows (x86_64), and `cargo install flareapp-cli`. A user guide with the Cargo profile, the `RUSTFLAGS` and the `objcopy` commands per platform.

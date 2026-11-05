@@ -28,6 +28,8 @@ anyhow = "1.0.104"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }
 backtrace = "0.3.77"
+clap = { version = "4.6.7", features = ["derive"] }
+debugid = "0.8.0"
 fastrand = "2.5.0"
 gethostname = "1.1.0"
 http = "1.5.0"
@@ -40,13 +42,16 @@ reqwest = { version = "0.13.5", default-features = false }
 reqwest-middleware = "0.5.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+symbolic-debuginfo = "13.9.0"
 syn = { version = "3.0.9", features = ["full"] }
 tower-layer = "0.3.3"
+tempfile = "3.27.0"
 trybuild = "1.0.122"
 tower-service = "0.3.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std"] }
 ureq = { version = "3.5.0", default-features = false, features = ["rustls", "platform-verifier"] }
+walkdir = "2.5.0"
 
 insta = { version = "1.49.0", features = ["json"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "logs"] }
