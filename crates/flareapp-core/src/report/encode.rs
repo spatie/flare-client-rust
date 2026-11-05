@@ -258,14 +258,11 @@ mod tests {
     use crate::scope::{Breadcrumb, Glow, Scope, User};
 
     fn resource() -> Resource {
-        Resource {
-            attributes: vec![
-                KeyValue::new("service.name", "shop"),
-                KeyValue::new("process.pid", 42_i64),
-                KeyValue::new("flare.language.name", "rust"),
-            ],
-            dropped_attributes_count: 0,
-        }
+        Resource::new(vec![
+            KeyValue::new("service.name", "shop"),
+            KeyValue::new("process.pid", 42_i64),
+            KeyValue::new("flare.language.name", "rust"),
+        ])
     }
 
     fn report() -> Report {

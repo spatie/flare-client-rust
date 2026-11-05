@@ -77,10 +77,7 @@ pub(crate) fn detect(config: &Config) -> Resource {
         ));
     }
 
-    Resource {
-        attributes,
-        dropped_attributes_count: 0,
-    }
+    Resource::new(attributes)
 }
 
 /// Converts Rust's name for a CPU architecture to the name OpenTelemetry uses,

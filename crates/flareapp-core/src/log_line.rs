@@ -180,10 +180,7 @@ mod tests {
     fn report_json(line: &LogLine) -> Value {
         let mut report = line.to_report();
         report.resolve_frames();
-        let resource = Resource {
-            attributes: Vec::new(),
-            dropped_attributes_count: 0,
-        };
+        let resource = Resource::new(Vec::new());
 
         let body = encode_report(&report, &resource).unwrap();
         serde_json::from_slice(&body).unwrap()
