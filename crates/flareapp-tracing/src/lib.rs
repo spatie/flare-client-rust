@@ -40,7 +40,7 @@ use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
-use flareapp_core::LogLine;
+use flareapp_core::{LogLine, Targets, TraceContext};
 use flareapp_otlp::KeyValue;
 
 use crate::fields::{Fields, severity};
@@ -106,12 +106,11 @@ where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
-        if flareapp_core::is_worker_thread() {
+        let Some(client) = flareapp_core::active_client() else {
             return;
-        }
+        };
 
-        let sample_rate =
-            flareapp_core::current().map_or(0.0, |client| client.traces_sample_rate());
+        let sample_rate = client.traces_sample_rate();
         if sample_rate <= 0.0 {
             return;
         }
@@ -160,52 +159,39 @@ where
     }
 
     fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
-        // The worker thread's HTTP client logs too. Capturing that would loop.
-        if flareapp_core::is_worker_thread() {
-            return;
-        }
-
         let metadata = event.metadata();
         let level = *metadata.level();
         // In `tracing`, a more serious level is a smaller value: ERROR < WARN < INFO.
         let at_least = |minimum: Option<Level>| minimum.is_some_and(|minimum| level <= minimum);
-        let send_log = at_least(self.send_logs);
-        let breadcrumb = at_least(self.breadcrumbs);
+        let targets = Targets {
+            log: at_least(self.send_logs),
+            report: self.report_errors && level == Level::ERROR,
+            breadcrumb: at_least(self.breadcrumbs),
+        };
         let span_event = at_least(self.span_events);
-        let report = self.report_errors && level == Level::ERROR;
         let span = context.event_span(event);
         let touches_span = span.is_some() && (span_event || level == Level::ERROR);
 
-        if !(send_log || breadcrumb || report || touches_span) {
+        if !(targets.log || targets.report || targets.breadcrumb || touches_span) {
             return;
         }
 
-        let Some(client) = flareapp_core::current() else {
+        let Some(client) = flareapp_core::active_client() else {
             return;
         };
 
-        let mut fields = Fields::default();
-        event.record(&mut fields);
-        fields.values.push(KeyValue::new(
-            "tracing.target",
-            metadata.target().to_owned(),
-        ));
-
-        let line = LogLine {
-            message: fields.message.unwrap_or_default(),
-            severity: severity(level),
-            fields: fields.values,
-            file: metadata.file().map(str::to_owned),
-            line: metadata.line(),
-        };
+        let mut line = log_line(event);
 
         // The span's lock is released at the end of this block, before the report
         // below runs code that locks the span again.
-        let mut trace_context = None;
         if let Some(span) = span
             && let Some(data) = span.extensions_mut().get_mut::<SpanData>()
         {
-            trace_context = Some((data.trace_id, data.span_id, data.sampled));
+            line.trace = Some(TraceContext {
+                trace_id: data.trace_id,
+                span_id: data.span_id,
+                sampled: data.sampled,
+            });
             if span_event {
                 data.add_log_event(&line);
             }
@@ -214,22 +200,27 @@ where
             }
         }
 
-        if send_log {
-            let mut record = line.to_log_record();
-            if let Some((trace_id, span_id, sampled)) = trace_context {
-                record.trace_id = Some(trace_id);
-                record.span_id = Some(span_id);
-                record.flags = u32::from(sampled);
-            }
-            client.send_log(record);
-        }
-        // Report first, so the report's timeline shows what happened before.
-        if report {
-            client.send_report(line.to_report());
-        }
-        if breadcrumb {
-            line.record_breadcrumb();
-        }
+        line.send(&client, targets);
+    }
+}
+
+/// Builds the log line of an event, without its trace context.
+fn log_line(event: &Event<'_>) -> LogLine {
+    let metadata = event.metadata();
+    let mut fields = Fields::default();
+    event.record(&mut fields);
+    fields.values.push(KeyValue::new(
+        "tracing.target",
+        metadata.target().to_owned(),
+    ));
+
+    LogLine {
+        message: fields.message.unwrap_or_default(),
+        severity: severity(*metadata.level()),
+        fields: fields.values,
+        file: metadata.file().map(str::to_owned),
+        line: metadata.line(),
+        trace: None,
     }
 }
 

@@ -55,7 +55,7 @@ use std::fmt;
 
 use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 
-use flareapp_core::LogLine;
+use flareapp_core::{LogLine, Targets};
 use flareapp_otlp::{KeyValue, Severity};
 
 /// A `log` logger that sends records to Flare, and can pass them on to another
@@ -152,33 +152,26 @@ impl Logger {
             return;
         }
 
-        // The worker thread's HTTP client logs too. Capturing that would loop.
-        if flareapp_core::is_worker_thread() {
-            return;
-        }
-
-        let Some(client) = flareapp_core::current() else {
+        let Some(client) = flareapp_core::active_client() else {
             return;
         };
 
-        let line = LogLine {
+        LogLine {
             message: record.args().to_string(),
             severity: severity(level),
             fields: vec![KeyValue::new("log.target", record.target().to_owned())],
             file: record.file().map(str::to_owned),
             line: record.line(),
-        };
-
-        if send_log {
-            client.send_log(line.to_log_record());
+            trace: None,
         }
-        // Report first, so the report's timeline shows what happened before.
-        if report {
-            client.send_report(line.to_report());
-        }
-        if breadcrumb {
-            line.record_breadcrumb();
-        }
+        .send(
+            &client,
+            Targets {
+                log: send_log,
+                report,
+                breadcrumb,
+            },
+        );
     }
 }
 

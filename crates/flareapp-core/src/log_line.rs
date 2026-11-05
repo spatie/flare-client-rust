@@ -10,11 +10,34 @@ use std::thread;
 
 use serde_json::Value;
 
-use flareapp_otlp::{KeyValue, LogRecord, Severity};
+use flareapp_otlp::{KeyValue, LogRecord, Severity, SpanId, TraceId};
 
+use crate::client::Client;
 use crate::level::Level;
 use crate::report::{Frame, Report, to_json};
 use crate::scope::add_log_breadcrumb;
+
+/// The trace and span a log line belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceContext {
+    /// The trace the line happened in.
+    pub trace_id: TraceId,
+    /// The span the line happened in.
+    pub span_id: SpanId,
+    /// Whether the trace is sampled.
+    pub sampled: bool,
+}
+
+/// Where [`LogLine::send`] delivers a line.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Targets {
+    /// Send the line to Flare as an OTLP log record.
+    pub log: bool,
+    /// Send the line as an error report.
+    pub report: bool,
+    /// Keep the line as a breadcrumb in the current scope.
+    pub breadcrumb: bool,
+}
 
 /// A log line, in the shape every logging integration can produce.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +52,8 @@ pub struct LogLine {
     pub file: Option<String>,
     /// The line number in the source file, when known.
     pub line: Option<u32>,
+    /// The trace and span the line happened in, when there is one.
+    pub trace: Option<TraceContext>,
 }
 
 impl LogLine {
@@ -37,11 +62,33 @@ impl LogLine {
         self.severity.into()
     }
 
-    /// Turns the line into an OTLP log record, with the source location and the
-    /// thread name as attributes.
+    /// Delivers the line to the given `targets`.
+    ///
+    /// The report goes first, so its timeline shows what happened before this
+    /// line, and not the line itself.
+    pub fn send(self, client: &Client, targets: Targets) {
+        if targets.log {
+            client.send_log(self.to_log_record());
+        }
+        if targets.report {
+            client.send_report(self.to_report());
+        }
+        if targets.breadcrumb {
+            self.record_breadcrumb();
+        }
+    }
+
+    /// Turns the line into an OTLP log record, with the trace context, the source
+    /// location and the thread name.
     pub fn to_log_record(&self) -> LogRecord {
         let mut record = LogRecord::new(self.severity, self.message.clone());
         record.attributes.clone_from(&self.fields);
+
+        if let Some(trace) = self.trace {
+            record.trace_id = Some(trace.trace_id);
+            record.span_id = Some(trace.span_id);
+            record.flags = u32::from(trace.sampled);
+        }
 
         if let Some(file) = &self.file {
             record
@@ -116,6 +163,7 @@ mod tests {
             fields: vec![KeyValue::new("order_id", 7_i64)],
             file: Some("src/checkout.rs".to_owned()),
             line: Some(42),
+            trace: None,
         }
     }
 
@@ -142,6 +190,22 @@ mod tests {
             attribute(&record, "code.line.number"),
             Some(&AnyValue::Int(42))
         );
+    }
+
+    #[test]
+    fn log_records_have_the_trace_context() {
+        let mut line = line();
+        line.trace = Some(TraceContext {
+            trace_id: TraceId::random(),
+            span_id: SpanId::random(),
+            sampled: true,
+        });
+
+        let record = line.to_log_record();
+
+        assert_eq!(record.trace_id, line.trace.map(|trace| trace.trace_id));
+        assert_eq!(record.span_id, line.trace.map(|trace| trace.span_id));
+        assert_eq!(record.flags, 1);
     }
 
     #[test]

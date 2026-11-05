@@ -26,11 +26,13 @@ mod worker;
 #[cfg(test)]
 mod test_support;
 
-pub use client::{Client, Guard, current, flush, init, is_worker_thread, set_report_listener};
+pub use client::{
+    Client, Guard, active_client, current, flush, init, is_worker_thread, set_report_listener,
+};
 pub use config::Config;
 pub use entry_point::EntryPoint;
 pub use level::Level;
-pub use log_line::LogLine;
+pub use log_line::{LogLine, Targets, TraceContext};
 pub use process::{command_args, command_line};
 pub use report::{Frame, Report, ReportId, ResolveFrames, erased_exception_class};
 pub use scope::{

@@ -273,6 +273,14 @@ pub fn current() -> Option<Arc<Client>> {
         .clone()
 }
 
+/// Returns the global client, unless this is the worker thread.
+///
+/// Integrations use this to capture data. The worker thread's HTTP client logs
+/// too, and capturing that would loop.
+pub fn active_client() -> Option<Arc<Client>> {
+    if is_worker_thread() { None } else { current() }
+}
+
 /// Starts Flare and returns a guard that keeps it running.
 ///
 /// Without an API key, Flare stays disabled. All functions still work, but they

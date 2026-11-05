@@ -27,11 +27,7 @@ pub fn install() {
 
 fn report_panic(info: &PanicHookInfo<'_>) {
     // Waiting for the worker from the worker itself would hang.
-    if flareapp_core::is_worker_thread() {
-        return;
-    }
-
-    let Some(client) = flareapp_core::current() else {
+    let Some(client) = flareapp_core::active_client() else {
         return;
     };
 
