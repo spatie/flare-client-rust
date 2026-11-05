@@ -16,7 +16,6 @@
 
 use std::error::Error;
 use std::fmt::Debug;
-use std::panic::Location;
 
 use flareapp_core::{Report, erased_exception_class};
 
@@ -45,6 +44,14 @@ impl ReportMainError for &&MainError<'_, Box<dyn Error + Send + Sync>> {
     }
 }
 
+#[cfg(feature = "anyhow")]
+impl ReportMainError for &&MainError<'_, anyhow::Error> {
+    #[track_caller]
+    fn report(&self) {
+        flareapp_anyhow::report(self.0);
+    }
+}
+
 /// Reports a boxed error. Its type is hidden, so the class comes from
 /// [`erased_exception_class`].
 #[track_caller]
@@ -54,14 +61,6 @@ fn report_boxed(error: &(dyn Error + 'static)) {
             report.set_exception_class(class);
         }
     });
-}
-
-#[cfg(feature = "anyhow")]
-impl ReportMainError for &&MainError<'_, anyhow::Error> {
-    #[track_caller]
-    fn report(&self) {
-        flareapp_anyhow::report(self.0);
-    }
 }
 
 // Step 2: types that implement `Error`.
@@ -76,27 +75,16 @@ impl<E: Error + ?Sized> ReportMainError for &MainError<'_, E> {
 impl<E: Debug + ?Sized> ReportMainError for MainError<'_, E> {
     #[track_caller]
     fn report(&self) {
-        let Some(client) = flareapp_core::current() else {
-            return;
-        };
-
-        #[cfg_attr(
-            not(feature = "backtrace"),
-            expect(unused_mut, reason = "only the backtrace feature adds frames")
-        )]
-        let mut report = Report::new(
-            std::any::type_name::<E>(),
-            format!("{:?}", self.0),
-            Location::caller(),
+        crate::report_with_frames(
+            |location| {
+                Report::new(
+                    std::any::type_name::<E>(),
+                    format!("{:?}", self.0),
+                    location,
+                )
+            },
+            |_| {},
         );
-
-        #[cfg(feature = "backtrace")]
-        report.set_frames(Box::new(flareapp_backtrace::capture(
-            &client,
-            Location::caller(),
-        )));
-
-        client.send_report(report);
     }
 }
 
@@ -156,6 +144,18 @@ mod tests {
             .filter(|request| request.url.ends_with("/v1/errors"))
             .map(|request| serde_json::from_slice(&request.body).unwrap())
             .collect()
+    }
+
+    /// The tests live in the `flareapp` crate, so their own frames are removed
+    /// too. What matters is that no frame of the reporting code is left.
+    fn assert_no_reporting_frames(frames: &Value) {
+        for frame in frames.as_array().unwrap() {
+            let method = frame["method"].as_str().unwrap_or_default();
+            assert!(
+                !method.starts_with("report"),
+                "reporting frame left in the stack trace: {method}"
+            );
+        }
     }
 
     #[derive(Debug)]
@@ -229,7 +229,7 @@ mod tests {
         let frames = &reports[0]["stacktrace"];
 
         assert_eq!(frames[0]["lineNumber"], attribute_line);
-        assert_eq!(frames[1]["method"], "main");
+        assert_no_reporting_frames(frames);
     }
 
     #[test]
@@ -245,7 +245,7 @@ mod tests {
         let frames = &reports[0]["stacktrace"];
 
         assert_eq!(frames[0]["lineNumber"], attribute_line);
-        assert_eq!(frames[1]["method"], "main");
+        assert_no_reporting_frames(frames);
     }
 
     #[test]

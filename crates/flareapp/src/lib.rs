@@ -171,17 +171,7 @@ where
     E: Error + ?Sized,
     F: FnOnce(&mut Report),
 {
-    let client = flareapp_core::current()?;
-    let mut report = Report::from_error(error, Location::caller());
-
-    #[cfg(feature = "backtrace")]
-    report.set_frames(Box::new(flareapp_backtrace::capture(
-        &client,
-        Location::caller(),
-    )));
-
-    configure(&mut report);
-    client.send_report(report)
+    report_with_frames(|location| Report::from_error(error, location), configure)
 }
 
 /// Reports a message, like a log line that needs attention.
@@ -190,19 +180,32 @@ where
 /// `before_send` dropped the report.
 #[track_caller]
 pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<ReportId> {
+    report_with_frames(
+        |location| Report::from_message(message, level, location),
+        |_| {},
+    )
+}
+
+/// Builds a report, adds its stack trace, lets `configure` change it, and sends it.
+///
+/// Every function that sends a report goes through here. `make_report` only runs
+/// when Flare is enabled, and gets the place where the public function was called.
+/// The name of this function starts with `report_`, so `flareapp-backtrace` removes
+/// its frame from the stack trace.
+#[track_caller]
+fn report_with_frames<M, C>(make_report: M, configure: C) -> Option<ReportId>
+where
+    M: FnOnce(&'static Location<'static>) -> Report,
+    C: FnOnce(&mut Report),
+{
     let client = flareapp_core::current()?;
-    #[cfg_attr(
-        not(feature = "backtrace"),
-        expect(unused_mut, reason = "only the backtrace feature adds frames")
-    )]
-    let mut report = Report::from_message(message, level, Location::caller());
+    let location = Location::caller();
+    let mut report = make_report(location);
 
     #[cfg(feature = "backtrace")]
-    report.set_frames(Box::new(flareapp_backtrace::capture(
-        &client,
-        Location::caller(),
-    )));
+    report.set_frames(Box::new(flareapp_backtrace::capture(&client, location)));
 
+    configure(&mut report);
     client.send_report(report)
 }
 
