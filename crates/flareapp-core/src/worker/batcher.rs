@@ -224,23 +224,14 @@ impl<T> Batcher<T> {
 
 #[cfg(test)]
 mod tests {
-    use flareapp_otlp::Severity;
-
     use super::*;
+    use crate::test_support::{log, secs};
 
     fn config() -> Config {
         Config::new()
             .batch_size(3)
             .batch_interval(Duration::from_secs(5))
             .queue_capacity(5)
-    }
-
-    fn log(body: &str) -> LogRecord {
-        LogRecord::new(Severity::Info, body.to_owned())
-    }
-
-    fn secs(seconds: u64) -> Duration {
-        Duration::from_secs(seconds)
     }
 
     #[test]

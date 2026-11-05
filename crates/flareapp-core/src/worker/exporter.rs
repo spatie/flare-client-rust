@@ -170,18 +170,12 @@ impl Exporter {
 
 #[cfg(test)]
 mod tests {
-    use flareapp_otlp::{LogRecord, Severity};
-
     use super::*;
-    use crate::test_support::FakeTransport;
+    use crate::test_support::{FakeTransport, log};
     use crate::worker::batcher::Trace;
 
     fn exporter() -> Exporter {
         Exporter::new(&Config::new(), Arc::new(FakeTransport::default()), "key")
-    }
-
-    fn log(body: &str) -> LogRecord {
-        LogRecord::new(Severity::Info, body.to_owned())
     }
 
     #[test]

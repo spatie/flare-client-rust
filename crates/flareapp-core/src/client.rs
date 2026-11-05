@@ -374,10 +374,9 @@ impl fmt::Debug for Guard {
 
 #[cfg(test)]
 mod tests {
-    use flareapp_otlp::Severity;
 
     use super::*;
-    use crate::test_support::{FakeTransport, json, span};
+    use crate::test_support::{FakeTransport, json, log, span};
     use crate::transport::{Response, Signal};
     use crate::worker::RetryPolicy;
 
@@ -394,10 +393,6 @@ mod tests {
                 base_delay: Duration::from_millis(1),
                 max_delay: Duration::from_millis(1),
             })
-    }
-
-    fn log(body: &str) -> LogRecord {
-        LogRecord::new(Severity::Info, body.to_owned())
     }
 
     fn record_count(request: &crate::transport::Request) -> usize {

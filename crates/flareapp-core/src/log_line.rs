@@ -187,7 +187,7 @@ mod tests {
         let record = line().to_log_record();
 
         assert_eq!(record.severity_number, Severity::Warn);
-        assert_eq!(record.body, AnyValue::String("payment declined".to_owned()));
+        assert_eq!(record.body, "payment declined");
     }
 
     #[test]

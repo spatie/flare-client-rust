@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use flareapp_otlp::{Span, SpanId, SpanKind, TraceId};
+use flareapp_otlp::{AnyValue, KeyValue, LogRecord, Severity, Span, SpanId, SpanKind, TraceId};
 
 use crate::config::Config;
 use crate::transport::{Request, Response, Transport, TransportError};
@@ -102,6 +102,24 @@ impl Transport for FakeTransport {
 /// Parses the JSON body of a request.
 pub fn json(request: &Request) -> Value {
     serde_json::from_slice(&request.body).unwrap()
+}
+
+/// Returns an info log record with `body` as its message.
+pub fn log(body: &str) -> LogRecord {
+    LogRecord::new(Severity::Info, body.to_owned())
+}
+
+/// Returns a duration of `seconds` seconds.
+pub fn secs(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+/// Returns the value of the attribute called `key`, if there is one.
+pub fn attribute<'a>(attributes: &'a [KeyValue], key: &str) -> Option<&'a AnyValue> {
+    attributes
+        .iter()
+        .find(|attribute| attribute.key == key)
+        .map(|attribute| &attribute.value)
 }
 
 /// Returns a short span without a parent.

@@ -112,13 +112,10 @@ mod tests {
     use flareapp_otlp::AnyValue;
 
     use super::*;
+    use crate::test_support::attribute;
 
     fn value<'a>(resource: &'a Resource, key: &str) -> Option<&'a AnyValue> {
-        resource
-            .attributes
-            .iter()
-            .find(|attribute| attribute.key == key)
-            .map(|attribute| &attribute.value)
+        attribute(&resource.attributes, key)
     }
 
     fn string(value: &str) -> AnyValue {

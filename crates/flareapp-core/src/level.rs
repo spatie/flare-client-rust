@@ -1,3 +1,6 @@
+//! The levels Flare knows for messages and glows, and how OTLP severities map to
+//! them.
+
 use std::fmt;
 
 use flareapp_otlp::Severity;

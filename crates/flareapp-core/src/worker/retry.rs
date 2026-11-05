@@ -75,10 +75,7 @@ pub(super) fn classify(result: &Result<Response, TransportError>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn secs(seconds: u64) -> Duration {
-        Duration::from_secs(seconds)
-    }
+    use crate::test_support::secs;
 
     #[test]
     fn backoff_doubles_with_jitter() {
