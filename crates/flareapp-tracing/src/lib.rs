@@ -119,12 +119,14 @@ where
             return;
         };
 
-        let data = match span.parent() {
-            Some(parent) => match parent.extensions().get::<SpanData>() {
-                Some(parent) => SpanData::child(parent, attributes),
-                None => return,
-            },
-            None => SpanData::root(attributes, sample_rate),
+        let data = if let Some(parent) = span.parent() {
+            let extensions = parent.extensions();
+            let Some(parent_data) = extensions.get::<SpanData>() else {
+                return;
+            };
+            SpanData::child(parent_data, attributes)
+        } else {
+            SpanData::root(attributes, sample_rate)
         };
 
         span.extensions_mut().insert(data);
@@ -146,9 +148,7 @@ where
             return;
         };
 
-        if let Some(finished) = data.finish() {
-            data.keep(finished);
-        }
+        data.finish();
 
         if data.is_local_root
             && data.sampled

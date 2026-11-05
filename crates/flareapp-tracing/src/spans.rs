@@ -36,13 +36,6 @@ pub(crate) struct TraceBuffer {
 }
 
 impl TraceBuffer {
-    fn push(&self, span: Span) {
-        self.spans
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(span);
-    }
-
     pub(crate) fn take(&self) -> Vec<Span> {
         mem::take(&mut *self.spans.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -62,16 +55,10 @@ pub(crate) struct SpanData {
     recording: Option<Recording>,
 }
 
+/// The OTLP span that is being built, with what the layer needs to finish it.
 #[derive(Debug)]
 struct Recording {
-    name: Cow<'static, str>,
-    kind: SpanKind,
-    start_time_unix_nano: u64,
-    attributes: Vec<KeyValue>,
-    dropped_attributes_count: u32,
-    events: Vec<Event>,
-    dropped_events_count: u32,
-    status: Status,
+    span: Span,
     /// Set by `otel.status_code`. An explicit status isn't overwritten by errors.
     status_is_explicit: bool,
 }
@@ -82,15 +69,17 @@ impl SpanData {
     pub(crate) fn root(attributes: &Attributes<'_>, sample_rate: f64) -> Self {
         let trace = Arc::new(TraceBuffer::default());
         trace.started.fetch_add(1, Ordering::Relaxed);
+        let trace_id = TraceId::random();
+        let span_id = SpanId::random();
 
         Self {
-            trace_id: TraceId::random(),
-            span_id: SpanId::random(),
+            trace_id,
+            span_id,
             parent_span_id: None,
             sampled: fastrand::f64() < sample_rate,
             is_local_root: true,
             trace,
-            recording: Some(Recording::new(attributes)),
+            recording: Some(Recording::new(trace_id, span_id, None, attributes)),
         }
     }
 
@@ -100,14 +89,18 @@ impl SpanData {
         let started = parent.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
         let records = parent.sampled && started <= MAX_SPANS_PER_TRACE;
 
+        let span_id = SpanId::random();
+
         Self {
             trace_id: parent.trace_id,
-            span_id: SpanId::random(),
+            span_id,
             parent_span_id: Some(parent.span_id),
             sampled: parent.sampled,
             is_local_root: false,
             trace: Arc::clone(&parent.trace),
-            recording: records.then(|| Recording::new(attributes)),
+            recording: records.then(|| {
+                Recording::new(parent.trace_id, span_id, Some(parent.span_id), attributes)
+            }),
         }
     }
 
@@ -191,13 +184,16 @@ impl SpanData {
         true
     }
 
-    /// Turns the closed span into an OTLP span, when it is sent.
-    pub(crate) fn finish(&mut self) -> Option<Span> {
+    /// Turns the closed span into an OTLP span and puts it in the trace's buffer.
+    /// Does nothing when the span isn't sent.
+    pub(crate) fn finish(&mut self) {
         if !self.sampled {
-            return None;
+            return;
         }
+        let Some(mut recording) = self.recording.take() else {
+            return;
+        };
 
-        let mut recording = self.recording.take()?;
         // A `flare.span_type` field wins over the mapped type.
         if !recording.has_attribute("flare.span_type")
             && let Some(span_type) = recording.mapped_span_type(self.is_local_root)
@@ -208,45 +204,39 @@ impl SpanData {
             recording.add_entry_point();
         }
 
-        let mut span = Span::new(
-            self.trace_id,
-            self.span_id,
-            self.parent_span_id,
-            recording.name,
-            recording.kind,
-            recording.start_time_unix_nano,
-            now_unix_nanos(),
-        );
+        let mut span = recording.span;
+        // A remote parent can change these after the span started.
+        span.trace_id = self.trace_id;
+        span.parent_span_id = self.parent_span_id;
         span.flags = 1;
-        span.attributes = recording.attributes;
-        span.dropped_attributes_count = recording.dropped_attributes_count;
-        span.events = recording.events;
-        span.dropped_events_count = recording.dropped_events_count;
-        span.status = recording.status;
-        Some(span)
-    }
+        span.end_time_unix_nano = now_unix_nanos();
 
-    /// Puts a finished span in the trace's buffer.
-    pub(crate) fn keep(&self, span: Span) {
-        self.trace.push(span);
+        self.trace
+            .spans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(span);
     }
 }
 
 impl Recording {
-    fn new(attributes: &Attributes<'_>) -> Self {
+    fn new(
+        trace_id: TraceId,
+        span_id: SpanId,
+        parent_span_id: Option<SpanId>,
+        attributes: &Attributes<'_>,
+    ) -> Self {
         let metadata = attributes.metadata();
         let mut recording = Self {
-            name: Cow::Borrowed(metadata.name()),
-            kind: SpanKind::Internal,
-            start_time_unix_nano: now_unix_nanos(),
-            attributes: Vec::new(),
-            dropped_attributes_count: 0,
-            events: Vec::new(),
-            dropped_events_count: 0,
-            status: Status {
-                message: None,
-                code: StatusCode::Unset,
-            },
+            span: Span::new(
+                trace_id,
+                span_id,
+                parent_span_id,
+                metadata.name(),
+                SpanKind::Internal,
+                now_unix_nanos(),
+                0,
+            ),
             status_is_explicit: false,
         };
 
@@ -275,16 +265,18 @@ impl Recording {
             };
 
             match (field.key.as_ref(), text) {
-                ("otel.name", Some(name)) => self.name = Cow::Owned(name.to_owned()),
-                ("otel.kind", Some(kind)) => self.kind = parse_kind(kind).unwrap_or(self.kind),
+                ("otel.name", Some(name)) => self.span.name = Cow::Owned(name.to_owned()),
+                ("otel.kind", Some(kind)) => {
+                    self.span.kind = parse_kind(kind).unwrap_or(self.span.kind)
+                }
                 ("otel.status_code", Some(code)) => {
                     if let Some(code) = parse_status_code(code) {
-                        self.status.code = code;
+                        self.span.status.code = code;
                         self.status_is_explicit = true;
                     }
                 }
                 ("otel.status_description", Some(message)) => {
-                    self.status.message = Some(message.to_owned());
+                    self.span.status.message = Some(message.to_owned());
                 }
                 _ => self.set_attribute(field.key, field.value),
             }
@@ -297,50 +289,52 @@ impl Recording {
         let attribute = KeyValue::new(key, value);
 
         if let Some(existing) = self
+            .span
             .attributes
             .iter_mut()
             .find(|existing| existing.key == attribute.key)
         {
             existing.value = attribute.value;
-        } else if self.attributes.len() < MAX_ATTRIBUTES {
-            self.attributes.push(attribute);
+        } else if self.span.attributes.len() < MAX_ATTRIBUTES {
+            self.span.attributes.push(attribute);
         } else {
-            self.dropped_attributes_count += 1;
+            self.span.dropped_attributes_count += 1;
         }
     }
 
     fn add_event<N: Into<Cow<'static, str>>>(&mut self, name: N, attributes: Vec<KeyValue>) {
-        if self.events.len() >= MAX_EVENTS {
-            self.dropped_events_count += 1;
+        if self.span.events.len() >= MAX_EVENTS {
+            self.span.dropped_events_count += 1;
             return;
         }
 
-        self.events.push(Event {
-            time_unix_nano: now_unix_nanos(),
-            name: name.into(),
-            attributes,
-            dropped_attributes_count: 0,
-        });
+        self.span
+            .events
+            .push(Event::new(now_unix_nanos(), name, attributes));
     }
 
     fn mark_error(&mut self, message: &str) {
-        if self.status_is_explicit || self.status.code == StatusCode::Error {
+        if self.status_is_explicit || self.span.status.code == StatusCode::Error {
             return;
         }
 
-        self.status = Status {
+        self.span.status = Status {
             message: Some(message.to_owned()),
             code: StatusCode::Error,
         };
     }
 
     fn has_attribute(&self, key: &str) -> bool {
-        self.attributes.iter().any(|attribute| attribute.key == key)
+        self.span
+            .attributes
+            .iter()
+            .any(|attribute| attribute.key == key)
     }
 
     /// Returns the value of a string attribute.
     fn string_attribute(&self, key: &str) -> Option<&str> {
-        self.attributes
+        self.span
+            .attributes
             .iter()
             .find_map(|attribute| match &attribute.value {
                 AnyValue::String(value) if attribute.key == key => Some(value.as_str()),
@@ -352,11 +346,11 @@ impl Recording {
     /// that match nothing become `rust_command`, so Flare treats them as a
     /// container.
     fn mapped_span_type(&self, is_local_root: bool) -> Option<&'static str> {
-        if self.kind == SpanKind::Server && self.has_attribute("http.request.method") {
+        if self.span.kind == SpanKind::Server && self.has_attribute("http.request.method") {
             Some("rust_request")
         } else if self.has_attribute("db.statement") || self.has_attribute("db.query.text") {
             Some("rust_query")
-        } else if self.kind == SpanKind::Client && self.has_attribute("url.full") {
+        } else if self.span.kind == SpanKind::Client && self.has_attribute("url.full") {
             Some("rust_http_request")
         } else if is_local_root {
             Some("rust_command")
@@ -418,17 +412,15 @@ mod tests {
 
     fn recording() -> Recording {
         Recording {
-            name: Cow::Borrowed("checkout"),
-            kind: SpanKind::Internal,
-            start_time_unix_nano: 0,
-            attributes: Vec::new(),
-            dropped_attributes_count: 0,
-            events: Vec::new(),
-            dropped_events_count: 0,
-            status: Status {
-                message: None,
-                code: StatusCode::Unset,
-            },
+            span: Span::new(
+                TraceId::random(),
+                SpanId::random(),
+                None,
+                "checkout",
+                SpanKind::Internal,
+                0,
+                0,
+            ),
             status_is_explicit: false,
         }
     }
@@ -465,8 +457,8 @@ mod tests {
 
         assert_eq!(
             (
-                recording.attributes.len(),
-                recording.dropped_attributes_count
+                recording.span.attributes.len(),
+                recording.span.dropped_attributes_count
             ),
             (MAX_ATTRIBUTES, 2)
         );
@@ -479,7 +471,7 @@ mod tests {
         recording.set_attribute("status", 200_i64);
         recording.set_attribute("status", 500_i64);
 
-        assert_eq!(recording.attributes.len(), 1);
+        assert_eq!(recording.span.attributes.len(), 1);
     }
 
     #[test]
@@ -491,7 +483,10 @@ mod tests {
         }
 
         assert_eq!(
-            (recording.events.len(), recording.dropped_events_count),
+            (
+                recording.span.events.len(),
+                recording.span.dropped_events_count
+            ),
             (MAX_EVENTS, 2)
         );
     }
