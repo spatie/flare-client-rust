@@ -16,7 +16,6 @@
 
 use std::error::Error;
 use std::fmt::Debug;
-use std::panic::Location;
 
 use flareapp_core::{Report, erased_exception_class};
 
@@ -45,6 +44,14 @@ impl ReportMainError for &&MainError<'_, Box<dyn Error + Send + Sync>> {
     }
 }
 
+#[cfg(feature = "anyhow")]
+impl ReportMainError for &&MainError<'_, anyhow::Error> {
+    #[track_caller]
+    fn report(&self) {
+        flareapp_anyhow::report(self.0);
+    }
+}
+
 /// Reports a boxed error. Its type is hidden, so the class comes from
 /// [`erased_exception_class`].
 #[track_caller]
@@ -54,14 +61,6 @@ fn report_boxed(error: &(dyn Error + 'static)) {
             report.set_exception_class(class);
         }
     });
-}
-
-#[cfg(feature = "anyhow")]
-impl ReportMainError for &&MainError<'_, anyhow::Error> {
-    #[track_caller]
-    fn report(&self) {
-        flareapp_anyhow::report(self.0);
-    }
 }
 
 // Step 2: types that implement `Error`.
@@ -76,27 +75,16 @@ impl<E: Error + ?Sized> ReportMainError for &MainError<'_, E> {
 impl<E: Debug + ?Sized> ReportMainError for MainError<'_, E> {
     #[track_caller]
     fn report(&self) {
-        let Some(client) = flareapp_core::current() else {
-            return;
-        };
-
-        #[cfg_attr(
-            not(feature = "backtrace"),
-            expect(unused_mut, reason = "only the backtrace feature adds frames")
-        )]
-        let mut report = Report::new(
-            std::any::type_name::<E>(),
-            format!("{:?}", self.0),
-            Location::caller(),
+        crate::report_with_frames(
+            |location| {
+                Report::new(
+                    std::any::type_name::<E>(),
+                    format!("{:?}", self.0),
+                    location,
+                )
+            },
+            |_| {},
         );
-
-        #[cfg(feature = "backtrace")]
-        report.set_frames(Box::new(flareapp_backtrace::capture(
-            &client,
-            Location::caller(),
-        )));
-
-        client.send_report(report);
     }
 }
 
@@ -114,48 +102,39 @@ macro_rules! __report_main_error {
 #[cfg(feature = "macros")]
 mod tests {
     use std::error::Error;
-    use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+    use std::sync::LazyLock;
 
     use serde_json::Value;
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
+    use flareapp_core::Config;
+    use flareapp_core::test_support::{self, FakeTransport};
 
-    /// The tests share the global Flare client, so they run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    static RECORDER: LazyLock<Recorder> = LazyLock::new(Recorder::default);
-
-    #[derive(Debug, Clone, Default)]
-    struct Recorder {
-        requests: Arc<Mutex<Vec<Request>>>,
-    }
-
-    impl Transport for Recorder {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(Response::new(201))
-        }
-    }
+    static TRANSPORT: LazyLock<FakeTransport> = LazyLock::new(FakeTransport::default);
 
     fn test_config() -> Config {
-        Config::new().api_key("secret").transport(RECORDER.clone())
+        Config::new().api_key("secret").transport(TRANSPORT.clone())
     }
 
     /// Runs `main`, then returns the reports it sent.
     fn reports_of<T, F: FnOnce() -> T>(main: F) -> Vec<Value> {
-        let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        RECORDER.requests.lock().unwrap().clear();
+        let _serial = test_support::serial();
+        TRANSPORT.clear();
 
         main();
 
-        RECORDER
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.ends_with("/v1/errors"))
-            .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
+        TRANSPORT.bodies("/v1/errors")
+    }
+
+    /// The tests live in the `flareapp` crate, so their own frames are removed
+    /// too. What matters is that no frame of the reporting code is left.
+    fn assert_no_reporting_frames(frames: &Value) {
+        for frame in frames.as_array().unwrap() {
+            let method = frame["method"].as_str().unwrap_or_default();
+            assert!(
+                !method.starts_with("report"),
+                "reporting frame left in the stack trace: {method}"
+            );
+        }
     }
 
     #[derive(Debug)]
@@ -229,7 +208,7 @@ mod tests {
         let frames = &reports[0]["stacktrace"];
 
         assert_eq!(frames[0]["lineNumber"], attribute_line);
-        assert_eq!(frames[1]["method"], "main");
+        assert_no_reporting_frames(frames);
     }
 
     #[test]
@@ -245,7 +224,7 @@ mod tests {
         let frames = &reports[0]["stacktrace"];
 
         assert_eq!(frames[0]["lineNumber"], attribute_line);
-        assert_eq!(frames[1]["method"], "main");
+        assert_no_reporting_frames(frames);
     }
 
     #[test]

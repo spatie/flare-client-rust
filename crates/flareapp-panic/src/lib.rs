@@ -27,18 +27,14 @@ pub fn install() {
 
 fn report_panic(info: &PanicHookInfo<'_>) {
     // Waiting for the worker from the worker itself would hang.
-    if flareapp_core::is_worker_thread() {
-        return;
-    }
-
-    let Some(client) = flareapp_core::current() else {
+    let Some(client) = flareapp_core::active_client() else {
         return;
     };
 
     let location = info.location().unwrap_or_else(|| Location::caller());
     let mut report = Report::new("Panic", panic_message(info.payload()), location);
     report.set_handled(false);
-    report.set_frames(Box::new(flareapp_backtrace::capture(&client, location)));
+    report.set_frames(flareapp_backtrace::capture(&client));
 
     if let Some(name) = thread::current().name() {
         report.set_attribute("thread.name", name);
@@ -61,26 +57,11 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use serde_json::Value;
-
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
+    use flareapp_core::test_support;
 
     use super::*;
-
-    #[derive(Debug, Clone, Default)]
-    struct Recorder {
-        requests: Arc<Mutex<Vec<Request>>>,
-    }
-
-    impl Transport for Recorder {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(Response::new(201))
-        }
-    }
 
     #[test]
     fn reads_a_static_panic_message() {
@@ -100,27 +81,28 @@ mod tests {
     /// Only one test may install the hook and start Flare, because both are global.
     #[test]
     fn sends_the_panic_report_before_the_thread_ends() {
-        let recorder = Recorder::default();
-        let _flare = flareapp_core::init(
-            Config::new()
-                .api_key("secret")
-                .shutdown_timeout(Duration::from_secs(5))
-                .transport(recorder.clone()),
+        let mut result = None;
+        let transport = test_support::run(
+            |config| config.shutdown_timeout(Duration::from_secs(5)),
+            || {
+                install();
+
+                result = Some(
+                    thread::Builder::new()
+                        .name("checkout".to_owned())
+                        .spawn(|| panic!("payment failed"))
+                        .unwrap()
+                        .join(),
+                );
+            },
         );
-        install();
 
-        let result = thread::Builder::new()
-            .name("checkout".to_owned())
-            .spawn(|| panic!("payment failed"))
-            .unwrap()
-            .join();
-
-        assert!(result.is_err());
-        let requests = recorder.requests.lock().unwrap();
+        assert!(result.unwrap().is_err());
+        let requests = transport.requests();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].url.ends_with("/v1/errors"));
 
-        let report: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let report = &transport.bodies("/v1/errors")[0];
         assert_eq!(report["exceptionClass"], "Panic");
         assert_eq!(report["message"], "payment failed");
         assert_eq!(report["handled"], false);

@@ -1,67 +1,29 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::{Config, Request, Response, Transport, TransportError};
+use flareapp_core::test_support::{self, FakeTransport};
 
 use super::*;
 
-/// The tests share the global Flare client, so they run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-#[derive(Debug, Clone, Default)]
-struct Recorder {
-    requests: Arc<Mutex<Vec<Request>>>,
-}
-
-impl Transport for Recorder {
-    fn send(&self, request: &Request) -> Result<Response, TransportError> {
-        self.requests.lock().unwrap().push(request.clone());
-        Ok(Response::new(201))
-    }
-}
-
-impl Recorder {
-    fn bodies(&self, path: &str) -> Vec<Value> {
-        self.requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.ends_with(path))
-            .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
-    }
-}
-
 /// Starts Flare with a recording transport and runs `work` with `layer`.
-fn run<W: FnOnce()>(layer: FlareLayer, work: W) -> Recorder {
+fn run<W: FnOnce()>(layer: FlareLayer, work: W) -> FakeTransport {
     run_traced(0.0, layer, work)
 }
 
 /// Like [`run`], with tracing turned on at `sample_rate`.
-fn run_traced<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> Recorder {
-    let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-    let recorder = Recorder::default();
-    let flare = flareapp_core::init(
-        Config::new()
-            .api_key("secret")
-            .traces_sample_rate(sample_rate)
-            .transport(recorder.clone()),
-    );
-
-    let subscriber = tracing_subscriber::registry().with(layer);
-    tracing::subscriber::with_default(subscriber, || {
-        flareapp_core::with_scope(|_| {}, work);
-    });
-
-    flareapp_core::flush(Duration::from_secs(2));
-    drop(flare);
-    recorder
+fn run_traced<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> FakeTransport {
+    test_support::run(
+        |config| config.traces_sample_rate(sample_rate),
+        || {
+            let subscriber = tracing_subscriber::registry().with(layer);
+            tracing::subscriber::with_default(subscriber, || {
+                flareapp_core::with_scope(|_| {}, work);
+            });
+        },
+    )
 }
 
-fn log_records(recorder: &Recorder) -> Vec<Value> {
+fn log_records(recorder: &FakeTransport) -> Vec<Value> {
     recorder
         .bodies("/v1/logs")
         .iter()
@@ -151,6 +113,18 @@ fn debug_fields_are_sent_as_text() {
 }
 
 #[test]
+fn a_number_message_is_sent_as_its_value() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!(message = 5);
+    });
+
+    assert_eq!(
+        log_records(&recorder)[0]["body"],
+        json!({ "stringValue": "5" })
+    );
+}
+
+#[test]
 fn logs_have_the_target_and_code_location() {
     let recorder = run(layer().send_logs(Level::INFO), || {
         tracing::info!("order placed");
@@ -165,8 +139,8 @@ fn logs_have_the_target_and_code_location() {
     assert!(attribute(&records[0], "code.line.number").is_some());
 }
 
-#[test]
-fn error_reports_show_recent_events_as_breadcrumbs() {
+/// Reports an error after a few events, and returns the events of the report.
+fn breadcrumb_events() -> Vec<Value> {
     let recorder = run(layer(), || {
         tracing::debug!("not a breadcrumb");
         tracing::info!(order_id = 7, "checkout started");
@@ -179,8 +153,15 @@ fn error_reports_show_recent_events_as_breadcrumbs() {
         ));
     });
 
-    let reports = recorder.bodies("/v1/errors");
-    let events = reports[0]["events"].as_array().unwrap();
+    recorder.bodies("/v1/errors")[0]["events"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn error_reports_show_events_from_the_breadcrumb_level_as_breadcrumbs() {
+    let events = breadcrumb_events();
     let messages: Vec<&Value> = events
         .iter()
         .map(|event| &event["attributes"]["log.message"])
@@ -190,36 +171,86 @@ fn error_reports_show_recent_events_as_breadcrumbs() {
         messages,
         [&json!("checkout started"), &json!("payment slow")]
     );
-    assert_eq!(events[0]["type"], "rust_log");
-    assert_eq!(events[0]["attributes"]["log.level"], "info");
-    assert_eq!(events[0]["attributes"]["log.context"]["order_id"], 7);
-    assert_eq!(events[1]["attributes"]["log.level"], "warning");
 }
 
 #[test]
-fn reports_error_events_when_asked() {
+fn breadcrumbs_are_rust_log_events() {
+    assert_eq!(breadcrumb_events()[0]["type"], "rust_log");
+}
+
+#[test]
+fn breadcrumbs_have_the_level_of_the_event() {
+    let events = breadcrumb_events();
+
+    assert_eq!(
+        (
+            &events[0]["attributes"]["log.level"],
+            &events[1]["attributes"]["log.level"]
+        ),
+        (&json!("info"), &json!("warning"))
+    );
+}
+
+#[test]
+fn breadcrumbs_have_the_fields_of_the_event() {
+    assert_eq!(
+        breadcrumb_events()[0]["attributes"]["log.context"]["order_id"],
+        7
+    );
+}
+
+/// Logs an `error!` event with a layer that reports errors, and returns the
+/// reports Flare got.
+fn error_event_reports() -> Vec<Value> {
     let recorder = run(layer().report_errors(true), || {
         tracing::error!(order_id = 7, "payment failed");
     });
 
-    let reports = recorder.bodies("/v1/errors");
-    assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0]["exceptionClass"], "Log");
-    assert_eq!(reports[0]["message"], "payment failed");
-    assert_eq!(reports[0]["level"], "error");
+    recorder.bodies("/v1/errors")
+}
+
+#[test]
+fn reports_error_events_when_asked() {
+    assert_eq!(error_event_reports().len(), 1);
+}
+
+#[test]
+fn error_event_reports_have_the_class_message_and_level() {
+    let reports = error_event_reports();
+
+    assert_eq!(
+        (
+            &reports[0]["exceptionClass"],
+            &reports[0]["message"],
+            &reports[0]["level"]
+        ),
+        (&json!("Log"), &json!("payment failed"), &json!("error"))
+    );
+}
+
+#[test]
+fn error_event_reports_point_to_the_log_location() {
+    let reports = error_event_reports();
+
     assert!(
         reports[0]["stacktrace"][0]["file"]
             .as_str()
             .unwrap()
             .ends_with("tests.rs")
     );
+}
+
+#[test]
+fn error_event_reports_have_the_fields_of_the_event() {
+    let reports = error_event_reports();
+
     assert_eq!(
         reports[0]["attributes"]["context.custom"]["log"]["order_id"],
         7
     );
 }
 
-fn spans(recorder: &Recorder) -> Vec<Value> {
+fn spans(recorder: &FakeTransport) -> Vec<Value> {
     recorder
         .bodies("/v1/traces")
         .iter()
@@ -305,17 +336,28 @@ fn span_fields_become_attributes() {
 #[test]
 fn root_spans_are_commands() {
     let spans = checkout_trace();
-    let root = span_named(&spans, "checkout");
 
     assert_eq!(
-        attribute(root, "flare.span_type"),
+        attribute(span_named(&spans, "checkout"), "flare.span_type"),
         Some(&text("rust_command"))
     );
+}
+
+#[test]
+fn root_commands_use_the_cli_entry_point() {
+    let spans = checkout_trace();
+
     assert_eq!(
-        attribute(root, "flare.entry_point.type"),
+        attribute(span_named(&spans, "checkout"), "flare.entry_point.type"),
         Some(&text("cli"))
     );
-    assert!(attribute(root, "process.command").is_some());
+}
+
+#[test]
+fn root_commands_have_the_process_command() {
+    let spans = checkout_trace();
+
+    assert!(attribute(span_named(&spans, "checkout"), "process.command").is_some());
 }
 
 #[test]
@@ -338,8 +380,9 @@ fn other_child_spans_get_no_type() {
     );
 }
 
-#[test]
-fn reads_the_special_otel_fields() {
+/// Runs a span that sets its details with the special `otel.*` fields, and returns
+/// the span Flare got.
+fn otel_request_span() -> Value {
     let recorder = run_traced(1.0, layer(), || {
         let _request = tracing::info_span!(
             "request",
@@ -352,18 +395,38 @@ fn reads_the_special_otel_fields() {
     });
 
     let spans = spans(&recorder);
-    let request = span_named(&spans, "GET /orders/{id}");
-    assert_eq!(request["kind"], 2);
-    assert_eq!(request["status"]["code"], 1);
+    span_named(&spans, "GET /orders/{id}").clone()
+}
+
+#[test]
+fn otel_kind_sets_the_span_kind() {
+    assert_eq!(otel_request_span()["kind"], 2);
+}
+
+#[test]
+fn otel_status_code_sets_the_span_status() {
+    assert_eq!(otel_request_span()["status"]["code"], 1);
+}
+
+#[test]
+fn server_spans_with_a_method_are_requests() {
     assert_eq!(
-        attribute(request, "flare.span_type"),
+        attribute(&otel_request_span(), "flare.span_type"),
         Some(&text("rust_request"))
     );
+}
+
+#[test]
+fn request_spans_use_the_web_entry_point() {
     assert_eq!(
-        attribute(request, "flare.entry_point.type"),
+        attribute(&otel_request_span(), "flare.entry_point.type"),
         Some(&text("web"))
     );
-    assert_eq!(attribute(request, "otel.kind"), None);
+}
+
+#[test]
+fn otel_fields_are_not_attributes() {
+    assert_eq!(attribute(&otel_request_span(), "otel.kind"), None);
 }
 
 #[test]
@@ -481,8 +544,9 @@ fn logs_in_a_span_carry_its_trace_ids() {
     assert_eq!(records[0]["flags"], 1);
 }
 
-#[test]
-fn reports_in_a_span_become_exception_events() {
+/// Sends an unhandled report inside a span. Returns the span Flare got, and the id
+/// of the report.
+fn span_with_unhandled_report() -> (Value, String) {
     let mut id = None;
     let recorder = run_traced(1.0, layer(), || {
         let _root = tracing::info_span!("checkout").entered();
@@ -496,26 +560,51 @@ fn reports_in_a_span_become_exception_events() {
         id = client.send_report(report);
     });
 
-    let spans = spans(&recorder);
-    let event = &spans[0]["events"][0];
+    (spans(&recorder)[0].clone(), id.unwrap().to_string())
+}
+
+#[test]
+fn reports_in_a_span_become_exception_events() {
+    let (span, _) = span_with_unhandled_report();
+    let event = &span["events"][0];
+
     assert_eq!(event["name"], "Exception - my_app::PaymentFailed");
     assert_eq!(
         attribute(event, "flare.span_event_type"),
         Some(&text("rust_exception"))
     );
-    assert_eq!(
-        attribute(event, "exception.handled"),
-        Some(&json!({ "boolValue": false }))
-    );
-    assert_eq!(
-        attribute(event, "exception.id"),
-        Some(&text(&id.unwrap().to_string()))
-    );
-    assert_eq!(spans[0]["status"]["code"], 2);
 }
 
 #[test]
-fn continues_the_trace_of_an_incoming_request() {
+fn exception_events_have_the_handled_flag() {
+    let (span, _) = span_with_unhandled_report();
+
+    assert_eq!(
+        attribute(&span["events"][0], "exception.handled"),
+        Some(&json!({ "boolValue": false }))
+    );
+}
+
+#[test]
+fn exception_events_have_the_report_id() {
+    let (span, id) = span_with_unhandled_report();
+
+    assert_eq!(
+        attribute(&span["events"][0], "exception.id"),
+        Some(&text(&id))
+    );
+}
+
+#[test]
+fn unhandled_reports_mark_the_span_as_failed() {
+    let (span, _) = span_with_unhandled_report();
+
+    assert_eq!(span["status"]["code"], 2);
+}
+
+/// Continues a remote trace in a `request` span with a `call` child. Returns the
+/// spans Flare got, and the `traceparent` that `call` would send.
+fn continued_trace() -> (Vec<Value>, Option<String>) {
     let traceparent = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
     let mut outgoing = None;
 
@@ -527,11 +616,32 @@ fn continues_the_trace_of_an_incoming_request() {
         outgoing = current_traceparent();
     });
 
-    let spans = spans(&recorder);
+    (spans(&recorder), outgoing)
+}
+
+#[test]
+fn continues_the_trace_of_an_incoming_request() {
+    let (spans, _) = continued_trace();
     let root = span_named(&spans, "request");
-    let call = span_named(&spans, "call");
+
     assert_eq!(root["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
-    assert_eq!(root["parentSpanId"], "051a2b3c4d5e6f70");
+}
+
+#[test]
+fn the_incoming_span_becomes_the_parent_of_the_root() {
+    let (spans, _) = continued_trace();
+
+    assert_eq!(
+        span_named(&spans, "request")["parentSpanId"],
+        "051a2b3c4d5e6f70"
+    );
+}
+
+#[test]
+fn outgoing_traceparents_point_to_the_current_span() {
+    let (spans, outgoing) = continued_trace();
+    let call = span_named(&spans, "call");
+
     assert_eq!(
         outgoing,
         Some(format!(

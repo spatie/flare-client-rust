@@ -11,7 +11,7 @@ use crate::debug::flare_debug;
 use crate::report::{Report, ReportId};
 use crate::scope;
 use crate::time::later;
-use crate::worker::{Message, Worker};
+use crate::worker::{FlushWaiter, Message, Worker};
 
 /// The global Flare client.
 ///
@@ -174,16 +174,6 @@ impl Client {
         &self.app_crates
     }
 
-    /// Returns the absolute path of a source file from `Location::file()` or
-    /// `file!()`, which are relative to the workspace root. See
-    /// [`Config::workspace_root`].
-    ///
-    /// When no workspace root is set, or the path is already absolute, the path
-    /// stays the same.
-    pub fn source_file(&self, file: &str) -> String {
-        crate::source_path::absolute(self.workspace_root.as_deref(), file)
-    }
-
     /// Puts a message on the queue without waiting.
     ///
     /// When the queue is full, the message is dropped. That way, a slow network
@@ -206,7 +196,7 @@ impl Client {
     /// Same as [`Client::flush`], but with an end time instead of a duration.
     fn flush_until(&self, deadline: Instant) -> bool {
         let (done, finished) = mpsc::sync_channel(1);
-        let mut message = Message::Flush { done, deadline };
+        let mut message = Message::Flush(FlushWaiter { done, deadline });
 
         // The queue can be full. The worker thread empties it while it works, so
         // we try again until the deadline.
@@ -271,6 +261,14 @@ pub fn current() -> Option<Arc<Client>> {
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
+}
+
+/// Returns the global client, unless this is the worker thread.
+///
+/// Integrations use this to capture data. The worker thread's HTTP client logs
+/// too, and capturing that would loop.
+pub fn active_client() -> Option<Arc<Client>> {
+    if is_worker_thread() { None } else { current() }
 }
 
 /// Starts Flare and returns a guard that keeps it running.
@@ -366,10 +364,9 @@ impl fmt::Debug for Guard {
 
 #[cfg(test)]
 mod tests {
-    use flareapp_otlp::Severity;
 
     use super::*;
-    use crate::test_support::{FakeTransport, json, span};
+    use crate::test_support::{FakeTransport, json, log, span};
     use crate::transport::{Response, Signal};
     use crate::worker::RetryPolicy;
 
@@ -386,10 +383,6 @@ mod tests {
                 base_delay: Duration::from_millis(1),
                 max_delay: Duration::from_millis(1),
             })
-    }
-
-    fn log(body: &str) -> LogRecord {
-        LogRecord::new(Severity::Info, body.to_owned())
     }
 
     fn record_count(request: &crate::transport::Request) -> usize {

@@ -251,19 +251,13 @@ impl RequestDetails {
             otel.kind = "server",
             otel.status_code = Empty,
             http.request.method = %self.method,
-            http.route = Empty,
+            http.route = self.route.as_deref(),
             http.response.status_code = Empty,
-            flare.framework.name = Empty,
+            flare.framework.name = self.framework,
             url.full = %self.url,
             url.path = %self.path,
         );
 
-        if let Some(route) = &self.route {
-            span.record("http.route", route.as_str());
-        }
-        if let Some(framework) = self.framework {
-            span.record("flare.framework.name", framework);
-        }
         if let Some(traceparent) = &self.traceparent {
             span.set_parent_from_traceparent(traceparent);
         }

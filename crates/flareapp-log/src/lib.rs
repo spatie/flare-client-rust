@@ -55,7 +55,7 @@ use std::fmt;
 
 use log::{Level, LevelFilter, Log, Metadata, Record, SetLoggerError};
 
-use flareapp_core::{Level as FlareLevel, LogLine};
+use flareapp_core::{LogLine, Targets};
 use flareapp_otlp::{KeyValue, Severity};
 
 /// A `log` logger that sends records to Flare, and can pass them on to another
@@ -130,56 +130,50 @@ impl Logger {
             return LevelFilter::Trace;
         }
 
-        // In `log`, a more detailed level is a bigger value, so `max` picks it.
+        // In `log`, a more detailed level is a bigger value, so the last one wins.
         [
-            self.send_logs,
-            self.breadcrumbs,
-            self.report_errors.then_some(Level::Error),
+            Level::Error,
+            Level::Warn,
+            Level::Info,
+            Level::Debug,
+            Level::Trace,
         ]
         .into_iter()
-        .flatten()
-        .max()
+        .rev()
+        .find(|level| self.wants(*level).any())
         .map_or(LevelFilter::Off, |level| level.to_level_filter())
+    }
+
+    /// Returns where a record at `level` goes in Flare.
+    fn wants(&self, level: Level) -> Targets {
+        Targets {
+            log: wanted(level, self.send_logs),
+            report: self.report_errors && level == Level::Error,
+            breadcrumb: wanted(level, self.breadcrumbs),
+        }
     }
 
     fn capture(&self, record: &Record<'_>) {
         let level = record.level();
-        let send_log = wanted(level, self.send_logs);
-        let breadcrumb = wanted(level, self.breadcrumbs);
-        let report = self.report_errors && level == Level::Error;
+        let targets = self.wants(level);
 
-        if !(send_log || breadcrumb || report) {
+        if !targets.any() {
             return;
         }
 
-        // The worker thread's HTTP client logs too. Capturing that would loop.
-        if flareapp_core::is_worker_thread() {
-            return;
-        }
-
-        let Some(client) = flareapp_core::current() else {
+        let Some(client) = flareapp_core::active_client() else {
             return;
         };
 
-        let line = LogLine {
+        LogLine {
             message: record.args().to_string(),
-            level: flare_level(level),
             severity: severity(level),
             fields: vec![KeyValue::new("log.target", record.target().to_owned())],
             file: record.file().map(str::to_owned),
             line: record.line(),
-        };
-
-        if send_log {
-            client.send_log(line.to_log_record());
+            trace: None,
         }
-        // Report first, so the report's timeline shows what happened before.
-        if report {
-            client.send_report(line.to_report());
-        }
-        if breadcrumb {
-            line.record_breadcrumb();
-        }
+        .send(&client, targets);
     }
 }
 
@@ -209,14 +203,10 @@ impl fmt::Debug for Logger {
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        let level = metadata.level();
-
         self.destination
             .as_ref()
             .is_some_and(|destination| destination.enabled(metadata))
-            || wanted(level, self.send_logs)
-            || wanted(level, self.breadcrumbs)
-            || (self.report_errors && level == Level::Error)
+            || self.wants(metadata.level()).any()
     }
 
     fn log(&self, record: &Record<'_>) {
@@ -246,53 +236,15 @@ fn severity(level: Level) -> Severity {
     }
 }
 
-/// Flare has no trace level, so TRACE becomes debug.
-fn flare_level(level: Level) -> FlareLevel {
-    match level {
-        Level::Trace | Level::Debug => FlareLevel::Debug,
-        Level::Info => FlareLevel::Info,
-        Level::Warn => FlareLevel::Warning,
-        Level::Error => FlareLevel::Error,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
 
-    use flareapp_core::{Config, Request, Response, Transport, TransportError};
+    use flareapp_core::test_support::{self, FakeTransport};
 
     use super::*;
-
-    /// The tests share the global Flare client, so they run one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    #[derive(Debug, Clone, Default)]
-    struct Recorder {
-        requests: Arc<Mutex<Vec<Request>>>,
-    }
-
-    impl Transport for Recorder {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            self.requests.lock().unwrap().push(request.clone());
-            Ok(Response::new(201))
-        }
-    }
-
-    impl Recorder {
-        fn bodies(&self, path: &str) -> Vec<Value> {
-            self.requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|request| request.url.ends_with(path))
-                .map(|request| serde_json::from_slice(&request.body).unwrap())
-                .collect()
-        }
-    }
 
     /// A destination logger that counts the records it gets.
     #[derive(Debug, Clone, Default)]
@@ -325,17 +277,8 @@ mod tests {
     }
 
     /// Starts Flare with a recording transport and runs `work` in its own scope.
-    fn run<W: FnOnce()>(work: W) -> Recorder {
-        let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        let recorder = Recorder::default();
-        let flare =
-            flareapp_core::init(Config::new().api_key("secret").transport(recorder.clone()));
-
-        flareapp_core::with_scope(|_| {}, work);
-
-        flareapp_core::flush(Duration::from_secs(2));
-        drop(flare);
-        recorder
+    fn run<W: FnOnce()>(work: W) -> FakeTransport {
+        test_support::run(|config| config, || flareapp_core::with_scope(|_| {}, work))
     }
 
     #[test]
@@ -348,42 +291,80 @@ mod tests {
         assert_eq!(*counter.count.lock().unwrap(), 1);
     }
 
+    /// Returns the log records Flare got.
+    fn log_records(transport: &FakeTransport) -> Vec<Value> {
+        transport.bodies("/v1/logs")[0]["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
     #[test]
     fn sends_logs_from_the_chosen_level() {
         let logger = Logger::new().send_logs(Level::Info);
 
-        let recorder = run(|| {
+        let transport = run(|| {
             log(&logger, Level::Debug, "too detailed");
             log(&logger, Level::Warn, "payment slow");
         });
 
-        let bodies = recorder.bodies("/v1/logs");
-        let records = bodies[0]["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-            .as_array()
-            .unwrap();
+        let records = log_records(&transport);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["body"], json!({ "stringValue": "payment slow" }));
-        assert_eq!(records[0]["severityNumber"], 13);
+    }
+
+    #[test]
+    fn logs_have_the_severity_of_the_record() {
+        let logger = Logger::new().send_logs(Level::Info);
+
+        let transport = run(|| log(&logger, Level::Warn, "payment slow"));
+
+        assert_eq!(log_records(&transport)[0]["severityNumber"], 13);
+    }
+
+    #[test]
+    fn logs_have_the_target_of_the_record() {
+        let logger = Logger::new().send_logs(Level::Info);
+
+        let transport = run(|| log(&logger, Level::Warn, "payment slow"));
+
         assert_eq!(
-            records[0]["attributes"][0],
+            log_records(&transport)[0]["attributes"][0],
             json!({ "key": "log.target", "value": { "stringValue": "my_app::checkout" } })
         );
+    }
+
+    #[test]
+    fn reports_error_records_when_asked() {
+        let logger = Logger::new().report_errors(true);
+
+        let transport = run(|| log(&logger, Level::Error, "payment failed"));
+
+        let reports = transport.bodies("/v1/errors");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0]["message"], "payment failed");
+    }
+
+    #[test]
+    fn reports_have_the_location_of_the_record() {
+        let logger = Logger::new().report_errors(true);
+
+        let transport = run(|| log(&logger, Level::Error, "payment failed"));
+
+        let reports = transport.bodies("/v1/errors");
+        assert_eq!(reports[0]["stacktrace"][0]["file"], "src/checkout.rs");
     }
 
     #[test]
     fn error_reports_show_recent_records_as_breadcrumbs() {
         let logger = Logger::new().report_errors(true);
 
-        let recorder = run(|| {
+        let transport = run(|| {
             log(&logger, Level::Info, "checkout started");
             log(&logger, Level::Error, "payment failed");
         });
 
-        let reports = recorder.bodies("/v1/errors");
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0]["message"], "payment failed");
-        assert_eq!(reports[0]["stacktrace"][0]["file"], "src/checkout.rs");
-
+        let reports = transport.bodies("/v1/errors");
         let messages: Vec<&Value> = reports[0]["events"]
             .as_array()
             .unwrap()
@@ -430,6 +411,13 @@ mod tests {
 
         assert!(logger.enabled(&metadata(Level::Error)));
         assert!(logger.enabled(&metadata(Level::Warn)));
-        assert!(!logger.enabled(&metadata(Level::Info)));
+    }
+
+    #[test]
+    fn is_disabled_for_the_levels_it_does_not_need() {
+        let logger = Logger::new().send_logs(Level::Warn).breadcrumbs(None);
+        let metadata = Metadata::builder().level(Level::Info).build();
+
+        assert!(!logger.enabled(&metadata));
     }
 }

@@ -6,7 +6,7 @@ use std::time::Instant;
 use flareapp_otlp::{InstrumentationScope, Resource};
 
 use super::batcher::{Batchable, Batcher};
-use super::retry::{Outcome, RetryPolicy, classify};
+use super::retry::{Outcome, classify};
 use crate::config::Config;
 use crate::debug::flare_debug;
 use crate::transport::{Request, Signal, Transport};
@@ -31,7 +31,6 @@ pub(super) struct Exporter {
     headers: Vec<(&'static str, String)>,
     resource: Resource,
     scope: InstrumentationScope,
-    retry: RetryPolicy,
     debug: bool,
 }
 
@@ -52,7 +51,6 @@ impl Exporter {
             headers,
             resource: resource::detect(config),
             scope: InstrumentationScope::new(SDK_NAME, SDK_VERSION),
-            retry: config.retry,
             debug: config.debug,
         }
     }
@@ -81,7 +79,7 @@ impl Exporter {
                 Encoded::Body { body, count } => match self.send(T::SIGNAL, body) {
                     Outcome::Sent | Outcome::Rejected => batcher.remove(count, now),
                     Outcome::Retry(retry_after) => {
-                        if !batcher.schedule_retry(now, retry_after, &self.retry) {
+                        if !batcher.schedule_retry(now, retry_after) {
                             flare_debug!(
                                 self.debug,
                                 ERROR,
@@ -172,18 +170,12 @@ impl Exporter {
 
 #[cfg(test)]
 mod tests {
-    use flareapp_otlp::{LogRecord, Severity};
-
     use super::*;
-    use crate::test_support::FakeTransport;
+    use crate::test_support::{FakeTransport, log};
     use crate::worker::batcher::Trace;
 
     fn exporter() -> Exporter {
         Exporter::new(&Config::new(), Arc::new(FakeTransport::default()), "key")
-    }
-
-    fn log(body: &str) -> LogRecord {
-        LogRecord::new(Severity::Info, body.to_owned())
     }
 
     #[test]

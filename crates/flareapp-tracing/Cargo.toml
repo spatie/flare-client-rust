@@ -18,6 +18,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [dev-dependencies]
+flareapp-core = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 
 [lints]

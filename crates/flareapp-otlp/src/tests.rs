@@ -11,13 +11,10 @@ const CHILD_SPAN_ID: SpanId = SpanId::from_bytes([0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 
 const START: u64 = 1_761_645_600_000_000_000;
 
 fn resource() -> Resource {
-    Resource {
-        attributes: vec![
-            KeyValue::new("service.name", "shop"),
-            KeyValue::new("telemetry.sdk.language", "rust"),
-        ],
-        dropped_attributes_count: 0,
-    }
+    Resource::new(vec![
+        KeyValue::new("service.name", "shop"),
+        KeyValue::new("telemetry.sdk.language", "rust"),
+    ])
 }
 
 fn scope() -> InstrumentationScope {
@@ -27,34 +24,26 @@ fn scope() -> InstrumentationScope {
 /// Returns a span without a parent, with fixed ids and times, so test output stays the same.
 fn span() -> Span {
     Span {
-        trace_id: TRACE_ID,
-        span_id: ROOT_SPAN_ID,
-        trace_state: String::new(),
-        parent_span_id: None,
         flags: 1,
-        name: Cow::Borrowed("GET /users/{id}"),
-        kind: SpanKind::Server,
-        start_time_unix_nano: START,
-        end_time_unix_nano: START + 25_000_000,
         attributes: vec![
             KeyValue::new("flare.span_type", "rust_request"),
             KeyValue::new("http.request.method", "GET"),
             KeyValue::new("http.response.status_code", 200_i64),
         ],
-        dropped_attributes_count: 0,
-        events: vec![Event {
-            time_unix_nano: START + 1_000_000,
-            name: Cow::Borrowed("Cache hit - user:42"),
-            attributes: vec![KeyValue::new("cache.result", "hit")],
-            dropped_attributes_count: 0,
-        }],
-        dropped_events_count: 0,
-        links: Vec::new(),
-        dropped_links_count: 0,
-        status: Status {
-            message: None,
-            code: StatusCode::Unset,
-        },
+        events: vec![Event::new(
+            START + 1_000_000,
+            "Cache hit - user:42",
+            vec![KeyValue::new("cache.result", "hit")],
+        )],
+        ..Span::new(
+            TRACE_ID,
+            ROOT_SPAN_ID,
+            None,
+            "GET /users/{id}",
+            SpanKind::Server,
+            START,
+            START + 25_000_000,
+        )
     }
 }
 

@@ -10,7 +10,7 @@ use tracing_subscriber::Registry;
 use tracing_subscriber::registry::LookupSpan;
 
 use flareapp_core::Report;
-use flareapp_otlp::{SpanId, TraceId};
+use flareapp_otlp::{SpanId, TraceId, parse_hex};
 
 use crate::spans::SpanData;
 
@@ -28,23 +28,15 @@ pub(crate) struct RemoteParent {
 /// `ff` is invalid.
 pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
     let mut parts = value.trim().split('-');
-    let version = parts.next()?;
+    let [version] = parse_hex(parts.next()?)?;
     let trace_id = TraceId::from_hex(parts.next()?)?;
     let span_id = SpanId::from_hex(parts.next()?)?;
-    let flags = parts.next()?;
+    let [flags] = parse_hex(parts.next()?)?;
     let has_more_parts = parts.next().is_some();
 
-    let is_valid_version = version.len() == 2
-        && version != "ff"
-        && version.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if !is_valid_version || (version == "00" && has_more_parts) {
+    if version == 0xff || (version == 0 && has_more_parts) {
         return None;
     }
-
-    if flags.len() != 2 {
-        return None;
-    }
-    let flags = u8::from_str_radix(flags, 16).ok()?;
 
     Some(RemoteParent {
         trace_id,
@@ -154,20 +146,63 @@ mod tests {
         assert!(parse_traceparent(random_and_sampled).unwrap().sampled);
     }
 
+    fn assert_rejected(traceparent: &str) {
+        assert_eq!(parse_traceparent(traceparent), None, "{traceparent}");
+    }
+
     #[test]
-    fn rejects_invalid_traceparents() {
-        for invalid in [
-            "",
-            "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70",
-            "ff-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
-            "00-00000000000000000000000000000000-051a2b3c4d5e6f70-01",
-            "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-0000000000000000-01",
-            "00-5B8EFAF69A4D3C2B1E0F6A7B8C9DAEBF-051a2b3c4d5e6f70-01",
-            "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-1",
-            "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01-extra",
-        ] {
-            assert_eq!(parse_traceparent(invalid), None, "{invalid}");
-        }
+    fn rejects_an_empty_traceparent() {
+        assert_rejected("");
+    }
+
+    #[test]
+    fn rejects_a_traceparent_without_flags() {
+        assert_rejected("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70");
+    }
+
+    #[test]
+    fn rejects_version_ff() {
+        assert_rejected("ff-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+    }
+
+    #[test]
+    fn rejects_an_all_zero_trace_id() {
+        assert_rejected("00-00000000000000000000000000000000-051a2b3c4d5e6f70-01");
+    }
+
+    #[test]
+    fn rejects_an_all_zero_span_id() {
+        assert_rejected("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-0000000000000000-01");
+    }
+
+    #[test]
+    fn rejects_an_uppercase_trace_id() {
+        assert_rejected("00-5B8EFAF69A4D3C2B1E0F6A7B8C9DAEBF-051a2b3c4d5e6f70-01");
+    }
+
+    #[test]
+    fn rejects_an_uppercase_version() {
+        assert_rejected("0A-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+    }
+
+    #[test]
+    fn rejects_uppercase_flags() {
+        assert_rejected("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-0A");
+    }
+
+    #[test]
+    fn rejects_flags_with_a_plus_sign() {
+        assert_rejected("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-+1");
+    }
+
+    #[test]
+    fn rejects_flags_with_one_digit() {
+        assert_rejected("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-1");
+    }
+
+    #[test]
+    fn rejects_extra_parts_in_version_00() {
+        assert_rejected("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01-extra");
     }
 
     #[test]
@@ -178,13 +213,19 @@ mod tests {
     }
 
     #[test]
-    fn writes_a_traceparent() {
+    fn writes_the_sampled_flag() {
         let parent = parse_traceparent(TRACEPARENT).unwrap();
 
         assert_eq!(
             format_traceparent(parent.trace_id, parent.span_id, true),
             TRACEPARENT
         );
+    }
+
+    #[test]
+    fn writes_the_unsampled_flag() {
+        let parent = parse_traceparent(TRACEPARENT).unwrap();
+
         assert!(format_traceparent(parent.trace_id, parent.span_id, false).ends_with("-00"));
     }
 }

@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
+use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
-use crate::{AnyValue, InstrumentationScope, KeyValue, Resource, SpanId, TraceId, now_unix_nanos};
+use crate::{InstrumentationScope, KeyValue, Resource, SpanId, TraceId, now_unix_nanos};
 
 /// How serious a log record is.
 ///
@@ -60,7 +61,8 @@ pub struct LogRecord {
     pub severity_text: Cow<'static, str>,
     /// The log message. Always a `stringValue`, because Flare's ingress fails on
     /// structured messages.
-    pub body: AnyValue,
+    #[serde(serialize_with = "serialize_string_value")]
+    pub body: String,
     /// Extra details about the log, like `user.id`.
     pub attributes: Vec<KeyValue>,
     /// How many attributes were left out because of limits.
@@ -78,6 +80,13 @@ pub struct LogRecord {
     pub event_name: Option<Cow<'static, str>>,
 }
 
+/// Writes a string as an OTLP `AnyValue`: `{"stringValue": "..."}`.
+fn serialize_string_value<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(Some(1))?;
+    map.serialize_entry("stringValue", value)?;
+    map.end()
+}
+
 impl LogRecord {
     /// Creates a log record with the current time and no attributes.
     pub fn new(severity: Severity, body: String) -> Self {
@@ -88,7 +97,7 @@ impl LogRecord {
             observed_time_unix_nano: now,
             severity_number: severity,
             severity_text: Cow::Borrowed(severity.as_str()),
-            body: AnyValue::String(body),
+            body,
             attributes: Vec::new(),
             dropped_attributes_count: 0,
             flags: 0,

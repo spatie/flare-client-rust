@@ -98,7 +98,10 @@ impl Frame {
 /// The `flareapp-backtrace` crate implements it.
 pub trait ResolveFrames: Send + fmt::Debug {
     /// Returns the frames, innermost first.
-    fn resolve(self: Box<Self>) -> Vec<Frame>;
+    ///
+    /// `location` is the place where the report was made. An implementation can
+    /// put it on top when the stack trace lost it.
+    fn resolve(self: Box<Self>, location: &Frame) -> Vec<Frame>;
 }
 
 /// The stack trace of a report, before or after the worker resolved it.
@@ -118,7 +121,8 @@ pub struct Report {
     is_log: bool,
     handled: bool,
     seen_at_unix_nano: u64,
-    /// The place where the report was made. Used when no stack trace is available.
+    /// The place where the report was made. It is the only frame when no stack
+    /// trace is available.
     location: Frame,
     frames: Frames,
     context: BTreeMap<String, Value>,
@@ -147,8 +151,8 @@ impl Report {
             is_log: false,
             handled: true,
             seen_at_unix_nano: now_unix_nanos(),
-            frames: Frames::Resolved(vec![location.clone()]),
             location,
+            frames: Frames::Resolved(Vec::new()),
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
@@ -218,15 +222,12 @@ impl Report {
     /// `location` given to [`Report::new`]. Without a stack trace, this place is
     /// the only frame.
     pub fn set_location(&mut self, location: Frame) {
-        if let Frames::Resolved(frames) = &mut self.frames {
-            *frames = vec![location.clone()];
-        }
         self.location = location;
     }
 
     /// Sets the stack trace. The worker thread resolves it before sending.
-    pub fn set_frames(&mut self, frames: Box<dyn ResolveFrames>) {
-        self.frames = Frames::Unresolved(frames);
+    pub fn set_frames<R: ResolveFrames + 'static>(&mut self, frames: R) {
+        self.frames = Frames::Unresolved(Box::new(frames));
     }
 
     /// Adds the scope and the application path, just before the report is queued.
@@ -242,8 +243,6 @@ impl Report {
         self.scope = scope;
         self.application_path = application_path;
 
-        // Before the worker thread resolves the stack trace, the only frame is the
-        // report location.
         let frames = match &mut self.frames {
             Frames::Resolved(frames) => frames.as_mut_slice(),
             Frames::Unresolved(_) => &mut [],
@@ -255,25 +254,20 @@ impl Report {
         }
     }
 
-    /// Turns a captured stack trace into frames. Falls back to the place where the
-    /// report was made when the stack trace is empty.
+    /// Turns a captured stack trace into frames.
     pub(crate) fn resolve_frames(&mut self) {
-        let frames = match std::mem::replace(&mut self.frames, Frames::Resolved(Vec::new())) {
-            Frames::Unresolved(frames) => frames.resolve(),
-            Frames::Resolved(frames) => frames,
+        self.frames = match std::mem::replace(&mut self.frames, Frames::Resolved(Vec::new())) {
+            Frames::Unresolved(frames) => Frames::Resolved(frames.resolve(&self.location)),
+            resolved @ Frames::Resolved(_) => resolved,
         };
-
-        self.frames = Frames::Resolved(if frames.is_empty() {
-            vec![self.location.clone()]
-        } else {
-            frames
-        });
     }
 
+    /// Returns the frames. Without a stack trace, the place where the report was
+    /// made is the only frame.
     fn frames(&self) -> &[Frame] {
         match &self.frames {
-            Frames::Resolved(frames) => frames,
-            Frames::Unresolved(_) => std::slice::from_ref(&self.location),
+            Frames::Resolved(frames) if !frames.is_empty() => frames,
+            _ => std::slice::from_ref(&self.location),
         }
     }
 }
@@ -350,15 +344,19 @@ mod tests {
 
     #[test]
     fn uses_the_type_name_as_exception_class() {
+        assert_eq!(
+            exception_class(&OrderFailed { order_id: 7 }),
+            "flareapp_core::report::tests::OrderFailed"
+        );
+    }
+
+    #[test]
+    fn io_errors_are_named_after_their_std_type() {
         let error = io::Error::other("disk full");
 
         // The path depends on the Rust version: older versions say `std::…`, newer
         // ones `core::…`.
         assert!(exception_class(&error).ends_with("io::error::Error"));
-        assert_eq!(
-            exception_class(&OrderFailed { order_id: 7 }),
-            "flareapp_core::report::tests::OrderFailed"
-        );
     }
 
     #[test]
@@ -408,13 +406,13 @@ mod tests {
         struct NoFrames;
 
         impl ResolveFrames for NoFrames {
-            fn resolve(self: Box<Self>) -> Vec<Frame> {
+            fn resolve(self: Box<Self>, _location: &Frame) -> Vec<Frame> {
                 Vec::new()
             }
         }
 
         let mut report = Report::new("Panic", "boom", Location::caller());
-        report.set_frames(Box::new(NoFrames));
+        report.set_frames(NoFrames);
         report.resolve_frames();
 
         assert_eq!(report.frames().len(), 1);
@@ -445,16 +443,22 @@ mod tests {
     }
 
     #[test]
-    fn other_locations_keep_their_path() {
-        let mut unknown = located_at("<unknown>", false);
-        let mut dependency = located_at("/cargo/registry/src/axum-0.8.9/src/lib.rs", true);
+    fn an_unknown_location_keeps_its_path() {
+        let mut report = located_at("<unknown>", false);
 
-        unknown.attach(Scope::default(), None, Some("/code/shop"));
-        dependency.attach(Scope::default(), None, Some("/code/shop"));
+        report.attach(Scope::default(), None, Some("/code/shop"));
 
-        assert_eq!(unknown.frames()[0].file, "<unknown>");
+        assert_eq!(report.frames()[0].file, "<unknown>");
+    }
+
+    #[test]
+    fn an_absolute_location_keeps_its_path() {
+        let mut report = located_at("/cargo/registry/src/axum-0.8.9/src/lib.rs", true);
+
+        report.attach(Scope::default(), None, Some("/code/shop"));
+
         assert_eq!(
-            dependency.frames()[0].file,
+            report.frames()[0].file,
             "/cargo/registry/src/axum-0.8.9/src/lib.rs"
         );
     }

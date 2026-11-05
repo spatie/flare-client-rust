@@ -1,3 +1,5 @@
+//! Time helpers for the worker thread.
+
 use std::time::{Duration, Instant};
 
 const MAX_WAIT: Duration = Duration::from_secs(60 * 60);

@@ -91,6 +91,10 @@ mod tests {
         let file = "/home/me/.cargo/registry/src/axum-0.8.9/src/routing/mod.rs";
 
         assert_eq!(absolute(Some("/code/shop"), file), file);
+    }
+
+    #[test]
+    fn relative_files_stay_the_same_without_a_root() {
         assert_eq!(absolute(None, "src/main.rs"), "src/main.rs");
     }
 }

@@ -1,42 +1,13 @@
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
-use std::time::Duration;
 
 use serde_json::json;
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::{Config, Report, Request as FlareRequest, Response as FlareResponse};
-use flareapp_core::{Transport, TransportError};
+use flareapp_core::Report;
+use flareapp_core::test_support::{self, FakeTransport};
 
 use super::*;
-
-/// The tests share the global Flare client, so they run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-#[derive(Debug, Clone, Default)]
-struct Recorder {
-    requests: Arc<Mutex<Vec<FlareRequest>>>,
-}
-
-impl Transport for Recorder {
-    fn send(&self, request: &FlareRequest) -> Result<FlareResponse, TransportError> {
-        self.requests.lock().unwrap().push(request.clone());
-        Ok(FlareResponse::new(201))
-    }
-}
-
-impl Recorder {
-    fn bodies(&self, path: &str) -> Vec<Value> {
-        self.requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.ends_with(path))
-            .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
-    }
-}
 
 /// Polls a future until it is ready. Enough for these tests, which never wait.
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -51,22 +22,14 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 /// Starts Flare with a recording transport and a tracing subscriber with the Flare
 /// layer, and runs `work`.
-fn run<W: FnOnce()>(work: W) -> Recorder {
-    let _serial: MutexGuard<'_, ()> = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-    let recorder = Recorder::default();
-    let flare = flareapp_core::init(
-        Config::new()
-            .api_key("secret")
-            .traces_sample_rate(1.0)
-            .transport(recorder.clone()),
-    );
-
-    let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-    tracing::subscriber::with_default(subscriber, work);
-
-    flareapp_core::flush(Duration::from_secs(2));
-    drop(flare);
-    recorder
+fn run<W: FnOnce()>(work: W) -> FakeTransport {
+    test_support::run(
+        |config| config.traces_sample_rate(1.0),
+        || {
+            let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
+            tracing::subscriber::with_default(subscriber, work);
+        },
+    )
 }
 
 /// A handler that reports an error while it runs, and answers with `status`.
@@ -231,6 +194,19 @@ fn request_spans_are_rust_request_server_spans() {
 }
 
 #[test]
+fn other_services_have_no_route_or_framework_on_the_span() {
+    let span = request_span(200);
+
+    assert_eq!(
+        (
+            attribute(&span, "http.route"),
+            attribute(&span, "flare.framework.name")
+        ),
+        (None, None)
+    );
+}
+
+#[test]
 fn request_spans_get_the_url_as_web_entry_point() {
     let span = request_span(200);
 
@@ -274,8 +250,9 @@ fn errors_mark_the_span_as_failed() {
     assert_eq!(span["status"]["code"], 2);
 }
 
-#[test]
-fn axum_apps_are_detected() {
+/// Sends a request through an axum app with a handler that reports an error, and
+/// returns the attributes of the error report.
+fn axum_report_attributes() -> Value {
     use axum::Router;
     use axum::routing::get;
     use tower::ServiceExt;
@@ -303,16 +280,28 @@ fn axum_apps_are_detected() {
         block_on(app.oneshot(request)).unwrap();
     });
 
-    let attributes = &recorder.bodies("/v1/errors")[0]["attributes"];
-    assert_eq!(attributes["flare.framework.name"], "axum");
+    recorder.bodies("/v1/errors")[0]["attributes"].clone()
+}
 
-    #[cfg(feature = "axum")]
-    {
-        assert_eq!(attributes["http.route"], "/users/{id}");
-        assert_eq!(
-            attributes["flare.entry_point.handler.identifier"],
-            "GET /users/{id}"
-        );
-        assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
-    }
+#[test]
+fn axum_apps_are_detected() {
+    assert_eq!(axum_report_attributes()["flare.framework.name"], "axum");
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn axum_routes_become_the_http_route() {
+    assert_eq!(axum_report_attributes()["http.route"], "/users/{id}");
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn axum_routes_become_the_entry_point_handler() {
+    let attributes = axum_report_attributes();
+
+    assert_eq!(
+        attributes["flare.entry_point.handler.identifier"],
+        "GET /users/{id}"
+    );
+    assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
 }

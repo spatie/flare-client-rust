@@ -28,10 +28,11 @@ impl Serialize for SpanKind {
 }
 
 /// Whether the operation of a span succeeded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum StatusCode {
     /// Nobody marked the span. This is the default.
+    #[default]
     Unset = 0,
     /// The operation succeeded.
     Ok = 1,
@@ -46,7 +47,7 @@ impl Serialize for StatusCode {
 }
 
 /// The status of a span, with an optional message that explains an error.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Status {
     /// Explains what went wrong. Only used with [`StatusCode::Error`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +68,22 @@ pub struct Event {
     pub attributes: Vec<KeyValue>,
     /// How many attributes were left out because of limits.
     pub dropped_attributes_count: u32,
+}
+
+impl Event {
+    /// Creates an event with no dropped attributes.
+    pub fn new<N: Into<Cow<'static, str>>>(
+        time_unix_nano: u64,
+        name: N,
+        attributes: Vec<KeyValue>,
+    ) -> Self {
+        Self {
+            time_unix_nano,
+            name: name.into(),
+            attributes,
+            dropped_attributes_count: 0,
+        }
+    }
 }
 
 /// A reference from one span to another span, often in another trace, like from a
@@ -158,10 +175,7 @@ impl Span {
             dropped_events_count: 0,
             links: Vec::new(),
             dropped_links_count: 0,
-            status: Status {
-                message: None,
-                code: StatusCode::Unset,
-            },
+            status: Status::default(),
         }
     }
 }
