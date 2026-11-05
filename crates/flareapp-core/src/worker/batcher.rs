@@ -98,6 +98,8 @@ pub(super) struct Batcher<T> {
     oldest: Option<Instant>,
     /// When the last request was sent.
     last_sent: Option<Instant>,
+    /// How many times, and how long after, a failed batch is tried again.
+    retry_policy: RetryPolicy,
     /// Set when the current batch failed and has to be tried again later.
     retry: Option<Retry>,
 }
@@ -120,6 +122,7 @@ impl<T: Batchable> Batcher<T> {
             min_interval: T::MIN_INTERVAL,
             oldest: None,
             last_sent: None,
+            retry_policy: config.retry,
             retry: None,
         }
     }
@@ -131,7 +134,10 @@ impl<T> Batcher<T> {
     /// When the batcher is full, the oldest record is dropped to make room, and
     /// this returns `false`.
     pub(super) fn push(&mut self, record: T, now: Instant) -> bool {
-        let dropped = self.records.len() >= self.capacity && self.records.pop_front().is_some();
+        let mut dropped = false;
+        if self.records.len() >= self.capacity {
+            dropped = self.records.pop_front().is_some();
+        }
 
         if self.records.is_empty() {
             self.oldest = Some(now);
@@ -199,12 +205,8 @@ impl<T> Batcher<T> {
     /// Plans a new try of the current batch.
     ///
     /// Returns `false` when all retries are used up. The caller then drops the batch.
-    pub(super) fn schedule_retry(
-        &mut self,
-        now: Instant,
-        retry_after: Option<Duration>,
-        policy: &RetryPolicy,
-    ) -> bool {
+    pub(super) fn schedule_retry(&mut self, now: Instant, retry_after: Option<Duration>) -> bool {
+        let policy = &self.retry_policy;
         let attempt = self.retry.as_ref().map_or(0, |retry| retry.attempt + 1);
 
         if attempt >= policy.max_retries {
@@ -325,7 +327,7 @@ mod tests {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
-        batcher.schedule_retry(now, None, &RetryPolicy::default());
+        batcher.schedule_retry(now, None);
 
         batcher.remove(1, now);
 
@@ -340,7 +342,7 @@ mod tests {
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
 
-        assert!(batcher.schedule_retry(now, Some(secs(60)), &RetryPolicy::default()));
+        assert!(batcher.schedule_retry(now, Some(secs(60))));
 
         assert_eq!(batcher.next_send_at(true), Some(now + secs(60)));
     }
@@ -353,9 +355,9 @@ mod tests {
         batcher.push(log("one"), now);
 
         for _ in 0..policy.max_retries {
-            assert!(batcher.schedule_retry(now, None, &policy));
+            assert!(batcher.schedule_retry(now, None));
         }
 
-        assert!(!batcher.schedule_retry(now, None, &policy));
+        assert!(!batcher.schedule_retry(now, None));
     }
 }
