@@ -60,9 +60,10 @@ pub fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
         return None;
     }
 
+    let (pairs, _) = digits.as_chunks::<2>();
     let mut bytes = [0; N];
-    for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
-        *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (nibble(*high)? << 4) | nibble(*low)?;
     }
     Some(bytes)
 }

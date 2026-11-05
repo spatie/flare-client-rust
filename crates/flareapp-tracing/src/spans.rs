@@ -267,7 +267,7 @@ impl Recording {
             match (field.key.as_ref(), text) {
                 ("otel.name", Some(name)) => self.span.name = Cow::Owned(name.to_owned()),
                 ("otel.kind", Some(kind)) => {
-                    self.span.kind = parse_kind(kind).unwrap_or(self.span.kind)
+                    self.span.kind = parse_kind(kind).unwrap_or(self.span.kind);
                 }
                 ("otel.status_code", Some(code)) => {
                     if let Some(code) = parse_status_code(code) {
