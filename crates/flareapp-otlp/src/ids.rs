@@ -51,21 +51,29 @@ impl SpanId {
 }
 
 /// Reads exactly `N` bytes from `2 * N` lowercase hex characters.
-fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
-    if hex.len() != N * 2
-        || !hex
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
+///
+/// Returns `None` for any other length, and for uppercase letters, signs or spaces.
+/// W3C trace context requires lowercase hex, so all its parts use this rule.
+pub fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let digits = hex.as_bytes();
+    if digits.len() != N * 2 {
         return None;
     }
 
     let mut bytes = [0; N];
-    for (byte, pair) in bytes.iter_mut().zip(hex.as_bytes().chunks(2)) {
-        let pair = std::str::from_utf8(pair).ok()?;
-        *byte = u8::from_str_radix(pair, 16).ok()?;
+    for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
+        *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
     }
     Some(bytes)
+}
+
+/// Returns the value of one lowercase hex digit.
+fn nibble(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    }
 }
 
 /// Writes bytes as lowercase hex, two characters for each byte.

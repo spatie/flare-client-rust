@@ -51,10 +51,7 @@ fn span() -> Span {
         dropped_events_count: 0,
         links: Vec::new(),
         dropped_links_count: 0,
-        status: Status {
-            message: None,
-            code: StatusCode::Unset,
-        },
+        status: Status::default(),
     }
 }
 

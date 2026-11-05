@@ -23,7 +23,7 @@ mod trace;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use common::{AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, Resource};
-pub use ids::{SpanId, TraceId};
+pub use ids::{SpanId, TraceId, parse_hex};
 pub use logs::{LogRecord, Severity, encode_logs};
 pub use trace::{Event, Link, Span, SpanKind, Status, StatusCode, encode_traces};
 

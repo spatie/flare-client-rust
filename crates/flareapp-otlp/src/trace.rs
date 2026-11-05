@@ -28,10 +28,11 @@ impl Serialize for SpanKind {
 }
 
 /// Whether the operation of a span succeeded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum StatusCode {
     /// Nobody marked the span. This is the default.
+    #[default]
     Unset = 0,
     /// The operation succeeded.
     Ok = 1,
@@ -46,7 +47,7 @@ impl Serialize for StatusCode {
 }
 
 /// The status of a span, with an optional message that explains an error.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Status {
     /// Explains what went wrong. Only used with [`StatusCode::Error`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,10 +159,7 @@ impl Span {
             dropped_events_count: 0,
             links: Vec::new(),
             dropped_links_count: 0,
-            status: Status {
-                message: None,
-                code: StatusCode::Unset,
-            },
+            status: Status::default(),
         }
     }
 }
