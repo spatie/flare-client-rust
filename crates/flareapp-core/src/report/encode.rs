@@ -147,7 +147,10 @@ fn breadcrumb_event(breadcrumb: &Breadcrumb) -> WireEvent {
         "log.level".to_owned(),
         Value::from(breadcrumb.level.as_str()),
     );
-    attributes.insert("log.context".to_owned(), to_object(&breadcrumb.context));
+    attributes.insert(
+        "log.context".to_owned(),
+        to_object(breadcrumb.context.clone()),
+    );
 
     WireEvent {
         kind: "rust_log",
@@ -185,8 +188,8 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     let entry_point = report
         .scope
         .entry_point
-        .clone()
-        .unwrap_or_else(EntryPoint::current_process);
+        .as_ref()
+        .map_or_else(|| Cow::Owned(EntryPoint::current_process()), Cow::Borrowed);
     for (key, value) in entry_point.attributes() {
         attributes.insert(key.to_owned(), Value::from(value));
     }
@@ -202,28 +205,26 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
             attributes.insert("user.full_name".to_owned(), Value::from(name.as_str()));
         }
         if !user.attributes.is_empty() {
-            attributes.insert("user.attributes".to_owned(), to_object(&user.attributes));
+            attributes.insert(
+                "user.attributes".to_owned(),
+                to_object(user.attributes.clone()),
+            );
         }
     }
 
     let mut context = report.scope.context.clone();
     context.extend(report.context.clone());
     if !context.is_empty() {
-        attributes.insert("context.custom".to_owned(), to_object(&context));
+        attributes.insert("context.custom".to_owned(), to_object(context));
     }
 
-    attributes.extend(
-        report
-            .attributes
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
+    attributes.extend(report.attributes.clone());
 
     attributes
 }
 
-fn to_object(map: &BTreeMap<String, Value>) -> Value {
-    Value::Object(map.clone().into_iter().collect())
+fn to_object(map: BTreeMap<String, Value>) -> Value {
+    Value::Object(map.into_iter().collect())
 }
 
 /// Converts an OTLP attribute value to a plain JSON value.
@@ -245,6 +246,7 @@ pub(crate) fn to_json(value: &AnyValue) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::panic::Location;
 
     use serde_json::json;
@@ -252,7 +254,8 @@ mod tests {
     use flareapp_otlp::KeyValue;
 
     use super::*;
-    use crate::scope::{Scope, User};
+    use crate::report::ResolveFrames;
+    use crate::scope::{Breadcrumb, Glow, Scope, User};
 
     fn resource() -> Resource {
         Resource {
@@ -267,14 +270,14 @@ mod tests {
 
     fn report() -> Report {
         let mut report = Report::new("my_app::OrderFailed", "order 7 failed", Location::caller());
-        report.frames = super::super::Frames::Resolved(vec![Frame {
+        report.set_location(Frame {
             file: "/app/src/orders.rs".to_owned(),
             line_number: 12,
             column_number: Some(5),
             method: Some("create".to_owned()),
             class: Some("my_app::orders::OrderService".to_owned()),
             is_application_frame: true,
-        }]);
+        });
 
         let mut scope = Scope::default();
         scope.set_user(User::new("42").email("a@b.c").name("Ada"));
@@ -396,14 +399,15 @@ mod tests {
 
     #[test]
     fn glows_become_rust_glow_events() {
-        let mut scope = Scope::default();
-        crate::scope::with_scope(
-            |_| {},
-            || {
-                crate::scope::glow("cart updated", Level::Info, json!({ "items": 3 }));
-                scope = crate::scope::current_scope();
-            },
-        );
+        let scope = Scope {
+            glows: VecDeque::from([Glow {
+                name: "cart updated".to_owned(),
+                level: Level::Info,
+                context: json!({ "items": 3 }),
+                time_unix_nano: 1,
+            }]),
+            ..Scope::default()
+        };
         let mut report = report();
         report.attach(scope, None, None);
 
@@ -419,19 +423,21 @@ mod tests {
 
     #[test]
     fn breadcrumbs_become_rust_log_events_after_older_glows() {
-        let mut scope = Scope::default();
-        crate::scope::with_scope(
-            |_| {},
-            || {
-                crate::scope::glow("checkout started", Level::Info, Value::Null);
-                crate::scope::add_log_breadcrumb(
-                    "payment declined",
-                    Level::Warning,
-                    BTreeMap::from([("order_id".to_owned(), json!(7))]),
-                );
-                scope = crate::scope::current_scope();
-            },
-        );
+        let scope = Scope {
+            glows: VecDeque::from([Glow {
+                name: "checkout started".to_owned(),
+                level: Level::Info,
+                context: Value::Null,
+                time_unix_nano: 1,
+            }]),
+            breadcrumbs: VecDeque::from([Breadcrumb {
+                message: "payment declined".to_owned(),
+                level: Level::Warning,
+                context: BTreeMap::from([("order_id".to_owned(), json!(7))]),
+                time_unix_nano: 2,
+            }]),
+            ..Scope::default()
+        };
         let mut report = report();
         report.attach(scope, None, None);
 
@@ -449,10 +455,22 @@ mod tests {
 
     #[test]
     fn trims_large_reports() {
+        #[derive(Debug)]
+        struct ManyFrames;
+
+        impl ResolveFrames for ManyFrames {
+            fn resolve(self: Box<Self>, location: &Frame) -> Vec<Frame> {
+                let frame = Frame {
+                    method: Some("x".repeat(10_000)),
+                    ..location.clone()
+                };
+                vec![frame; 200]
+            }
+        }
+
         let mut report = report();
-        let mut frame = report.frames()[0].clone();
-        frame.method = Some("x".repeat(10_000));
-        report.frames = super::super::Frames::Resolved(vec![frame; 200]);
+        report.set_frames(ManyFrames);
+        report.resolve_frames();
 
         let body = encode_report(&report, &resource()).unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();
@@ -466,19 +484,16 @@ mod tests {
 
     #[test]
     fn drops_the_timeline_when_nothing_else_helps() {
-        let scope = crate::scope::with_scope(
-            |_| {},
-            || {
-                for _ in 0..100 {
-                    crate::scope::add_log_breadcrumb(
-                        "x".repeat(10_000),
-                        Level::Info,
-                        BTreeMap::new(),
-                    );
-                }
-                crate::scope::current_scope()
-            },
-        );
+        let breadcrumb = Breadcrumb {
+            message: "x".repeat(10_000),
+            level: Level::Info,
+            context: BTreeMap::new(),
+            time_unix_nano: 1,
+        };
+        let scope = Scope {
+            breadcrumbs: vec![breadcrumb; 100].into(),
+            ..Scope::default()
+        };
         let mut report = report();
         report.attach(scope, None, None);
 

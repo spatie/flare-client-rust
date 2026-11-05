@@ -34,7 +34,7 @@ fn report_panic(info: &PanicHookInfo<'_>) {
     let location = info.location().unwrap_or_else(|| Location::caller());
     let mut report = Report::new("Panic", panic_message(info.payload()), location);
     report.set_handled(false);
-    report.set_frames(Box::new(flareapp_backtrace::capture(&client, location)));
+    report.set_frames(flareapp_backtrace::capture(&client));
 
     if let Some(name) = thread::current().name() {
         report.set_attribute("thread.name", name);

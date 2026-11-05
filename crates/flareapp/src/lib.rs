@@ -201,7 +201,7 @@ where
     let mut report = make_report(location);
 
     #[cfg(feature = "backtrace")]
-    report.set_frames(Box::new(flareapp_backtrace::capture(&client, location)));
+    report.set_frames(flareapp_backtrace::capture(&client));
 
     configure(&mut report);
     client.send_report(report)
@@ -238,20 +238,15 @@ mod config_tests {
 
     #[test]
     fn config_finds_the_workspace_root() {
-        let config = format!("{:?}", crate::config!());
-
         // This crate lives in `crates/flareapp` of the workspace.
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
             .unwrap();
-        assert!(
-            config.contains(&format!(
-                "workspace_root: Some({:?})",
-                root.to_string_lossy()
-            )),
-            "{config}"
-        );
+
+        let found = crate::__private::workspace_root(env!("CARGO_MANIFEST_DIR"), file!());
+
+        assert_eq!(Path::new(&found), root);
     }
 }
 

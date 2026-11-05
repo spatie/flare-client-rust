@@ -4,7 +4,9 @@
 //! microseconds. [`from_std_backtrace`] reads a stack trace that Rust's standard
 //! library captured, like the one in an `anyhow::Error`. The worker thread later
 //! turns them into function names, files and lines, and decides which frames are
-//! your code.
+//! your code. Optimized builds can lose the frame of the place where the report
+//! was made, like the body of an `async fn`, so the stack trace gets that frame
+//! back on top when it is missing.
 //!
 //! Release builds need debug info for files, lines and full function names:
 //!
@@ -18,7 +20,6 @@
 //! `create` instead of `my_app::orders::OrderService::create`.
 
 use std::ffi::OsStr;
-use std::panic::Location;
 use std::path::Path;
 
 use flareapp_core::{Client, Frame, ResolveFrames};
@@ -59,7 +60,6 @@ const DEPENDENCY_PATHS: &[&str] = &["/rustc/", "/registry/src/", "/git/checkouts
 pub struct Backtrace {
     inner: backtrace::Backtrace,
     frames: FrameBuilder,
-    location: Frame,
 }
 
 /// A stack trace in the text format of Rust's standard library, read on the worker
@@ -80,17 +80,10 @@ struct FrameBuilder {
 /// Captures the stack trace of the current thread.
 ///
 /// Uses the client's settings to decide later which frames are application code.
-/// `location` is the place where the report was made, from `#[track_caller]` or
-/// the panic. Optimized builds can lose the frame of that place when the compiler
-/// inlined it, like the body of an `async fn`, so the stack trace gets it back on
-/// top when it is missing.
-pub fn capture(client: &Client, location: &Location<'_>) -> Backtrace {
-    let frames = FrameBuilder::new(client);
-
+pub fn capture(client: &Client) -> Backtrace {
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
-        location: frames.location(client, location),
-        frames,
+        frames: FrameBuilder::new(client),
     }
 }
 
@@ -105,7 +98,7 @@ pub fn from_std_backtrace(text: String, client: &Client) -> TextBacktrace {
 }
 
 impl ResolveFrames for Backtrace {
-    fn resolve(mut self: Box<Self>) -> Vec<Frame> {
+    fn resolve(mut self: Box<Self>, location: &Frame) -> Vec<Frame> {
         self.inner.resolve();
 
         // One address can hold several functions when the compiler inlined them, so
@@ -128,12 +121,12 @@ impl ResolveFrames for Backtrace {
             })
             .collect();
 
-        with_location_on_top(frames, self.location)
+        with_location_on_top(frames, location_frame(location))
     }
 }
 
 impl ResolveFrames for TextBacktrace {
-    fn resolve(self: Box<Self>) -> Vec<Frame> {
+    fn resolve(self: Box<Self>, _location: &Frame) -> Vec<Frame> {
         parse_std_backtrace(&self.text)
             .into_iter()
             .skip_while(|symbol| is_internal(&symbol.name, symbol.file.as_deref().map(Path::new)))
@@ -191,43 +184,30 @@ fn parse_std_backtrace(text: &str) -> Vec<TextSymbol> {
 }
 
 /// Splits `file:line:column`. File paths can contain `:` too, so the numbers are
-/// taken from the end.
+/// taken from the end. The line and column can be missing.
 fn parse_location(location: &str) -> (&str, Option<u32>, Option<u32>) {
-    let mut parts = location.rsplitn(3, ':');
-    let last = parts.next().and_then(|part| part.parse().ok());
-    let middle = parts.next();
-    let rest = parts.next();
+    let Some((rest, last)) = split_number(location) else {
+        return (location, None, None);
+    };
 
-    match (rest, middle.and_then(|part| part.parse().ok())) {
-        (Some(file), Some(line)) => (file, Some(line), last),
-        _ => match location.rsplit_once(':') {
-            Some((file, _)) if last.is_some() => (file, last, None),
-            _ => (location, None, None),
-        },
+    match split_number(rest) {
+        Some((file, line)) => (file, Some(line), Some(last)),
+        None => (rest, Some(last), None),
     }
+}
+
+/// Splits `text:number` at the last `:`. Returns `None` when `text` doesn't end
+/// with a number.
+fn split_number(text: &str) -> Option<(&str, u32)> {
+    let (rest, number) = text.rsplit_once(':')?;
+
+    Some((rest, number.parse().ok()?))
 }
 
 impl FrameBuilder {
     fn new(client: &Client) -> Self {
         Self {
             app_crates: client.app_crates().to_vec(),
-        }
-    }
-
-    /// Turns the place where a report was made into a frame. `#[track_caller]`
-    /// only knows the file, line and column, not the function. The file gets the
-    /// absolute path that the debug info has too.
-    fn location(&self, client: &Client, location: &Location<'_>) -> Frame {
-        let file = client.source_file(location.file());
-
-        Frame {
-            is_application_frame: is_application_frame(
-                "",
-                Some(Path::new(&file)),
-                &self.app_crates,
-            ),
-            file,
-            ..Frame::from_location(location)
         }
     }
 
@@ -252,6 +232,14 @@ impl FrameBuilder {
             class: class.map(str::to_owned),
             is_application_frame,
         }
+    }
+}
+
+/// Marks the report location as application code, unless it is in a dependency.
+fn location_frame(location: &Frame) -> Frame {
+    Frame {
+        is_application_frame: !is_dependency(Path::new(&location.file)),
+        ..location.clone()
     }
 }
 
@@ -310,18 +298,17 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
         previous = character;
     }
 
-    let is_generic_arguments = |index: usize| {
-        name.get(index + 2..)
+    // In `create::<Order>`, the last `::` belongs to the generic arguments.
+    if let Some(&last) = separators.last()
+        && name
+            .get(last + 2..)
             .is_some_and(|rest| rest.starts_with('<'))
-    };
-    let separator = match separators.as_slice() {
-        [.., before, last] if is_generic_arguments(*last) => Some(*before),
-        [.., last] if !is_generic_arguments(*last) => Some(*last),
-        _ => None,
-    };
+    {
+        separators.pop();
+    }
 
-    match separator {
-        Some(index) => (name.get(..index), name.get(index + 2..).unwrap_or_default()),
+    match separators.last() {
+        Some(&index) => (name.get(..index), name.get(index + 2..).unwrap_or_default()),
         None => (None, name),
     }
 }
@@ -435,22 +422,38 @@ mod tests {
     }
 
     #[test]
-    fn detects_internal_frames() {
+    fn frames_of_the_backtrace_crate_are_internal() {
         assert!(is_internal("backtrace::backtrace::trace", None));
         assert!(is_internal(
             "<backtrace::capture::Backtrace>::new_unresolved",
             None
         ));
+    }
+
+    #[test]
+    fn frames_of_the_panic_machinery_are_internal() {
         assert!(is_internal("std::panicking::begin_panic_handler", None));
+    }
+
+    #[test]
+    fn frames_of_flare_crates_are_internal() {
         assert!(is_internal("flareapp::report_error_with", None));
         assert!(is_internal(
             "flareapp_anyhow::report_with::<flareapp_anyhow::report::{closure#0}>",
             None
         ));
+    }
+
+    #[test]
+    fn the_panic_hook_call_through_a_box_is_internal() {
         assert!(is_internal(
             "<alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call",
             None
         ));
+    }
+
+    #[test]
+    fn app_frames_are_not_internal() {
         assert!(!is_internal("my_app::main", None));
     }
 
@@ -459,11 +462,20 @@ mod tests {
         let registry = "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
         let backtrace = format!("{registry}/backtrace-0.3.77/src/backtrace/libunwind.rs");
         let flareapp = format!("{registry}/flareapp-backtrace-0.1.0/src/lib.rs");
-        let tokio = format!("{registry}/tokio-1.54.1/src/runtime/park.rs");
 
         assert!(is_internal("trace", Some(Path::new(&backtrace))));
         assert!(is_internal("capture", Some(Path::new(&flareapp))));
-        assert!(!is_internal("block_on", Some(Path::new(&tokio))));
+    }
+
+    #[test]
+    fn frames_of_other_dependencies_are_not_internal() {
+        let tokio = "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/runtime/park.rs";
+
+        assert!(!is_internal("block_on", Some(Path::new(tokio))));
+    }
+
+    #[test]
+    fn frames_of_app_files_are_not_internal() {
         assert!(!is_internal("main", Some(Path::new("/app/src/main.rs"))));
     }
 
@@ -498,22 +510,29 @@ mod tests {
             frames: FrameBuilder { app_crates: vec![] },
         });
 
-        let frames = backtrace.resolve();
+        let frames = backtrace.resolve(&located_frame("src/main.rs", 1));
 
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].method.as_deref(), Some("main"));
     }
 
     #[test]
-    fn finds_the_crate_folder_of_a_file() {
+    fn the_crate_folder_of_a_dependency_has_no_version() {
         let tokio =
             Path::new("/home/me/.cargo/registry/src/index/tokio-1.54.1/src/runtime/park.rs");
 
         assert_eq!(crate_folder(tokio), Some("tokio"));
-        assert_eq!(
-            crate_folder(Path::new("/app/crates/flareapp/src/lib.rs")),
-            Some("flareapp")
-        );
+    }
+
+    #[test]
+    fn the_crate_folder_of_a_workspace_crate_is_its_folder() {
+        let file = Path::new("/app/crates/flareapp/src/lib.rs");
+
+        assert_eq!(crate_folder(file), Some("flareapp"));
+    }
+
+    #[test]
+    fn a_file_outside_a_src_folder_has_no_crate_folder() {
         assert_eq!(crate_folder(Path::new("/app/main.rs")), None);
     }
 
@@ -642,7 +661,7 @@ mod tests {
             },
         });
 
-        let frames = backtrace.resolve();
+        let frames = backtrace.resolve(&located_frame("src/main.rs", 1));
 
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].class.as_deref(), Some("my_app"));
@@ -657,10 +676,9 @@ mod tests {
             frames: FrameBuilder {
                 app_crates: vec!["flareapp_backtrace".to_owned()],
             },
-            location: Frame::from_location(Location::caller()),
         });
 
-        let frames = backtrace.resolve();
+        let frames = backtrace.resolve(&located_frame("src/lib.rs", 1));
 
         // This test lives in an internal crate, so its own frames are removed too.
         assert!(frames.len() > 1);
@@ -679,6 +697,20 @@ mod tests {
             class: None,
             is_application_frame: true,
         }
+    }
+
+    #[test]
+    fn a_report_location_in_a_dependency_is_not_application_code() {
+        let location = located_frame("/cargo/registry/src/axum-0.8.9/src/lib.rs", 5);
+
+        assert!(!location_frame(&location).is_application_frame);
+    }
+
+    #[test]
+    fn a_report_location_in_the_app_is_application_code() {
+        let location = located_frame("/app/src/main.rs", 5);
+
+        assert!(location_frame(&location).is_application_frame);
     }
 
     #[test]

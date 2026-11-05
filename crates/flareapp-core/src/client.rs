@@ -174,16 +174,6 @@ impl Client {
         &self.app_crates
     }
 
-    /// Returns the absolute path of a source file from `Location::file()` or
-    /// `file!()`, which are relative to the workspace root. See
-    /// [`Config::workspace_root`].
-    ///
-    /// When no workspace root is set, or the path is already absolute, the path
-    /// stays the same.
-    pub fn source_file(&self, file: &str) -> String {
-        crate::source_path::absolute(self.workspace_root.as_deref(), file)
-    }
-
     /// Puts a message on the queue without waiting.
     ///
     /// When the queue is full, the message is dropped. That way, a slow network

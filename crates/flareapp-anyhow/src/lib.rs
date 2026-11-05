@@ -51,15 +51,12 @@ pub fn report_with<F: FnOnce(&mut Report)>(
 
     let backtrace = error.backtrace();
     if backtrace.status() == BacktraceStatus::Captured {
-        report.set_frames(Box::new(flareapp_backtrace::from_std_backtrace(
+        report.set_frames(flareapp_backtrace::from_std_backtrace(
             backtrace.to_string(),
             &client,
-        )));
+        ));
     } else {
-        report.set_frames(Box::new(flareapp_backtrace::capture(
-            &client,
-            Location::caller(),
-        )));
+        report.set_frames(flareapp_backtrace::capture(&client));
     }
 
     configure(&mut report);
