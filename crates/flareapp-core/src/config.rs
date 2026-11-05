@@ -30,6 +30,7 @@ pub struct Config {
     pub(crate) endpoint: String,
     pub(crate) service_name: Option<String>,
     pub(crate) service_version: Option<String>,
+    pub(crate) git_hash: Option<String>,
     pub(crate) environment: Option<String>,
     pub(crate) debug: bool,
     pub(crate) timeout: Duration,
@@ -71,6 +72,7 @@ impl Config {
             endpoint: DEFAULT_ENDPOINT.to_owned(),
             service_name: None,
             service_version: None,
+            git_hash: None,
             environment: None,
             debug: false,
             timeout: Duration::from_secs(10),
@@ -120,6 +122,19 @@ impl Config {
     /// Sets the version of your application, sent as `service.version`.
     pub fn service_version<S: Into<String>>(mut self, version: S) -> Self {
         self.service_version = Some(version.into());
+        self
+    }
+
+    /// Sets the git commit of the code that runs, sent as `git.hash`. Flare shows
+    /// the first 7 characters as the version of your application. A blank hash
+    /// removes it.
+    ///
+    /// `flareapp::config!` sets it when you build the app with `FLARE_GIT_HASH`,
+    /// or on a CI that gives the commit, like GitHub Actions.
+    pub fn git_hash<S: Into<String>>(mut self, hash: S) -> Self {
+        let hash = hash.into();
+        let hash = hash.trim();
+        self.git_hash = (!hash.is_empty()).then(|| hash.to_owned());
         self
     }
 
@@ -323,6 +338,7 @@ impl fmt::Debug for Config {
             .field("endpoint", &self.endpoint)
             .field("service_name", &self.service_name)
             .field("service_version", &self.service_version)
+            .field("git_hash", &self.git_hash)
             .field("environment", &self.environment)
             .field("debug", &self.debug)
             .field("timeout", &self.timeout)

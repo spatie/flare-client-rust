@@ -78,6 +78,16 @@ mod ureq;
 pub mod __private {
     pub use crate::main_error::{MainError, ReportMainError};
     pub use flareapp_core::workspace_root;
+
+    /// Returns the first value that is set and not blank, or an empty string.
+    pub fn first_set(values: &[Option<&'static str>]) -> &'static str {
+        values
+            .iter()
+            .flatten()
+            .map(|value| value.trim())
+            .find(|value| !value.is_empty())
+            .unwrap_or("")
+    }
 }
 
 #[cfg(feature = "macros")]
@@ -214,6 +224,12 @@ where
 /// application code, sets the application path to the folder of your
 /// `Cargo.toml`, and finds the root of your Cargo workspace.
 ///
+/// It also reads the git commit while your app compiles, from the first of these
+/// variables that is set: `FLARE_GIT_HASH`, `GITHUB_SHA` (GitHub Actions),
+/// `CI_COMMIT_SHA` (GitLab), `CIRCLE_SHA1` (`CircleCI`) or `BITBUCKET_COMMIT`
+/// (Bitbucket). A Docker build doesn't see these variables, so pass the commit
+/// with `--build-arg` and an `ARG FLARE_GIT_HASH` line in the `Dockerfile`.
+///
 /// ```
 /// let config = flareapp::config!().environment("production");
 /// ```
@@ -229,6 +245,13 @@ macro_rules! config {
                 ::core::env!("CARGO_MANIFEST_DIR"),
                 ::core::file!(),
             ))
+            .git_hash($crate::__private::first_set(&[
+                ::core::option_env!("FLARE_GIT_HASH"),
+                ::core::option_env!("GITHUB_SHA"),
+                ::core::option_env!("CI_COMMIT_SHA"),
+                ::core::option_env!("CIRCLE_SHA1"),
+                ::core::option_env!("BITBUCKET_COMMIT"),
+            ]))
     };
 }
 
@@ -247,6 +270,17 @@ mod config_tests {
         let found = crate::__private::workspace_root(env!("CARGO_MANIFEST_DIR"), file!());
 
         assert_eq!(Path::new(&found), root);
+    }
+
+    #[test]
+    fn first_set_skips_missing_and_blank_values() {
+        let first_set = crate::__private::first_set;
+
+        assert_eq!(
+            first_set(&[None, Some(" "), Some("abc"), Some("def")]),
+            "abc"
+        );
+        assert_eq!(first_set(&[None, Some("")]), "");
     }
 }
 
