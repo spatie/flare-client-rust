@@ -23,18 +23,10 @@ use std::path::Path;
 
 use flareapp_core::{Client, Frame, ResolveFrames};
 
-/// Function name prefixes of frames that are part of capturing the stack trace or
-/// of the panic machinery. These frames are removed from the top of the stack.
+/// Function name prefixes of standard library frames that capture the stack trace
+/// or run the panic machinery. These frames are removed from the top of the stack.
 const INTERNAL_PREFIXES: &[&str] = &[
-    "backtrace::",
     "std::backtrace",
-    "anyhow::",
-    "flareapp_backtrace::capture",
-    "flareapp::report_",
-    "flareapp::main_error::MainError",
-    "flareapp::main_error::report_boxed",
-    "flareapp_panic::",
-    "flareapp_anyhow::",
     "std::panicking::",
     "core::panicking::",
     "std::panic::",
@@ -43,9 +35,19 @@ const INTERNAL_PREFIXES: &[&str] = &[
     "__rustc::",
 ];
 
-/// Crates whose frames are removed from the top of the stack, also when their
-/// function names have no module path.
-const INTERNAL_CRATES: &[&str] = &["backtrace", "anyhow"];
+/// Crates that capture the stack trace or report errors. Their frames are removed
+/// from the top of the stack, also when their function names have no module path.
+///
+/// The names must match exactly, so an app crate like `flareapp_demo` stays.
+const INTERNAL_CRATES: &[&str] = &[
+    "backtrace",
+    "anyhow",
+    "flareapp",
+    "flareapp_core",
+    "flareapp_backtrace",
+    "flareapp_panic",
+    "flareapp_anyhow",
+];
 
 /// Paths of source files that belong to the standard library or to dependencies.
 /// Cargo's folders are matched without `.cargo`, because Docker images put them
@@ -277,6 +279,7 @@ fn is_internal(name: &str, file: Option<&Path>) -> bool {
     // `<` and `&`.
     let path = name.trim_start_matches(['<', '&']);
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
+        || INTERNAL_CRATES.contains(&crate_name(name))
         || file.is_some_and(is_internal_file)
         // The panic hook is called through `Box<dyn Fn>`.
         || (name.starts_with("<alloc::boxed::Box<") && name.contains("core::ops::function::Fn"))
@@ -329,7 +332,7 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
 fn is_internal_file(file: &Path) -> bool {
     is_dependency(file)
         && crate_folder(file)
-            .is_some_and(|name| INTERNAL_CRATES.contains(&name) || name.starts_with("flareapp"))
+            .is_some_and(|name| INTERNAL_CRATES.contains(&name.replace('-', "_").as_str()))
 }
 
 fn is_dependency(file: &Path) -> bool {
@@ -469,6 +472,36 @@ mod tests {
         let app = Path::new("/home/me/flareapp-demo/src/main.rs");
 
         assert!(!is_internal("main", Some(app)));
+    }
+
+    #[test]
+    fn crates_that_only_start_like_an_internal_crate_are_not_internal() {
+        let registry = "/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
+        let demo = format!("{registry}/flareapp-demo-0.1.0/src/lib.rs");
+
+        assert!(!is_internal("flareapp_demo::main", None));
+        assert!(!is_internal(
+            "<flareapp_demo::Order as core::fmt::Display>::fmt",
+            None
+        ));
+        assert!(!is_internal("main", Some(Path::new(&demo))));
+    }
+
+    #[test]
+    fn only_the_top_of_the_stack_is_removed() {
+        let text = "   0: flareapp::report_with_frames
+   1: my_app::main
+   2: flareapp::report_error
+";
+        let backtrace = Box::new(TextBacktrace {
+            text: text.to_owned(),
+            frames: FrameBuilder { app_crates: vec![] },
+        });
+
+        let frames = backtrace.resolve();
+
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].method.as_deref(), Some("main"));
     }
 
     #[test]
@@ -628,25 +661,13 @@ mod tests {
         });
 
         let frames = backtrace.resolve();
-        let this_test = frames
-            .iter()
-            .find(|frame| frame.method.as_deref() == Some("resolves_a_real_stack_trace"))
-            .unwrap();
 
-        assert_eq!(
-            this_test.class.as_deref(),
-            Some("flareapp_backtrace::tests")
-        );
-        assert!(this_test.is_application_frame);
-        assert!(this_test.file.ends_with("lib.rs"));
-        assert!(this_test.line_number > 0);
-        assert!(
-            !frames[0]
-                .class
-                .as_deref()
-                .unwrap_or("")
-                .starts_with("backtrace::")
-        );
+        // This test lives in an internal crate, so its own frames are removed too.
+        assert!(frames.len() > 1);
+        assert!(frames.iter().all(|frame| {
+            let class = frame.class.as_deref().unwrap_or_default();
+            !class.starts_with("backtrace::") && !class.starts_with("flareapp_backtrace::")
+        }));
     }
 
     fn located_frame(file: &str, line_number: u32) -> Frame {
