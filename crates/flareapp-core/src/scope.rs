@@ -494,7 +494,7 @@ mod tests {
             Some("42")
         );
         assert_eq!(inside.context.get("order"), Some(&json!({ "id": 7 })));
-        assert!(current_scope().context.get("order").is_none());
+        assert!(!current_scope().context.contains_key("order"));
     }
 
     #[test]
@@ -510,7 +510,7 @@ mod tests {
 
         assert_eq!(inside.context.get("step"), Some(&json!("checkout")));
         assert_eq!(glow_names(&inside), ["paid"]);
-        assert!(current_scope().context.get("step").is_none());
+        assert!(!current_scope().context.contains_key("step"));
     }
 
     #[test]
@@ -520,7 +520,7 @@ mod tests {
         });
 
         assert!(result.is_err());
-        assert!(current_scope().context.get("doomed").is_none());
+        assert!(!current_scope().context.contains_key("doomed"));
     }
 
     /// A future that is pending once, so it is polled twice.
@@ -571,7 +571,7 @@ mod tests {
         );
         assert_eq!(after.user.as_ref().map(|user| user.id.as_str()), Some("42"));
         assert_eq!(after.context.get("step"), Some(&json!("checkout")));
-        assert!(current_scope().context.get("step").is_none());
+        assert!(!current_scope().context.contains_key("step"));
     }
 
     #[test]
