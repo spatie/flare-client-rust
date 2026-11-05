@@ -190,8 +190,6 @@ pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<Repor
 ///
 /// Every function that sends a report goes through here. `make_report` only runs
 /// when Flare is enabled, and gets the place where the public function was called.
-/// The name of this function starts with `report_`, so `flareapp-backtrace` removes
-/// its frame from the stack trace.
 #[track_caller]
 fn report_with_frames<M, C>(make_report: M, configure: C) -> Option<ReportId>
 where
