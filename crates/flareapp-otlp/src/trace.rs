@@ -70,6 +70,22 @@ pub struct Event {
     pub dropped_attributes_count: u32,
 }
 
+impl Event {
+    /// Creates an event with no dropped attributes.
+    pub fn new<N: Into<Cow<'static, str>>>(
+        time_unix_nano: u64,
+        name: N,
+        attributes: Vec<KeyValue>,
+    ) -> Self {
+        Self {
+            time_unix_nano,
+            name: name.into(),
+            attributes,
+            dropped_attributes_count: 0,
+        }
+    }
+}
+
 /// A reference from one span to another span, often in another trace, like from a
 /// queued job to the request that queued it.
 #[derive(Debug, Clone, PartialEq, Serialize)]

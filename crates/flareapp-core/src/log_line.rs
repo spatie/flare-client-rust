@@ -152,9 +152,11 @@ impl LogLine {
 mod tests {
     use serde_json::json;
 
-    use flareapp_otlp::AnyValue;
+    use flareapp_otlp::{AnyValue, Resource};
 
     use super::*;
+    use crate::report::encode_report;
+    use crate::test_support::attribute;
 
     fn line() -> LogLine {
         LogLine {
@@ -167,27 +169,47 @@ mod tests {
         }
     }
 
-    fn attribute<'a>(record: &'a LogRecord, key: &str) -> Option<&'a AnyValue> {
-        record
-            .attributes
-            .iter()
-            .find(|attribute| attribute.key == key)
-            .map(|attribute| &attribute.value)
+    /// Turns the line into an error report, and returns the JSON Flare would get.
+    fn report_json(line: &LogLine) -> Value {
+        let mut report = line.to_report();
+        report.resolve_frames();
+        let resource = Resource {
+            attributes: Vec::new(),
+            dropped_attributes_count: 0,
+        };
+
+        let body = encode_report(&report, &resource).unwrap();
+        serde_json::from_slice(&body).unwrap()
     }
 
     #[test]
-    fn log_records_have_the_fields_and_the_location() {
+    fn log_records_have_the_message_and_severity() {
         let record = line().to_log_record();
 
         assert_eq!(record.severity_number, Severity::Warn);
         assert_eq!(record.body, AnyValue::String("payment declined".to_owned()));
-        assert_eq!(attribute(&record, "order_id"), Some(&AnyValue::Int(7)));
+    }
+
+    #[test]
+    fn log_records_have_the_fields() {
+        let record = line().to_log_record();
+
         assert_eq!(
-            attribute(&record, "code.file.path"),
+            attribute(&record.attributes, "order_id"),
+            Some(&AnyValue::Int(7))
+        );
+    }
+
+    #[test]
+    fn log_records_have_the_source_location() {
+        let record = line().to_log_record();
+
+        assert_eq!(
+            attribute(&record.attributes, "code.file.path"),
             Some(&AnyValue::String("src/checkout.rs".to_owned()))
         );
         assert_eq!(
-            attribute(&record, "code.line.number"),
+            attribute(&record.attributes, "code.line.number"),
             Some(&AnyValue::Int(42))
         );
     }
@@ -209,22 +231,26 @@ mod tests {
     }
 
     #[test]
-    fn reports_use_the_log_location_and_fields() {
-        let mut report = line().to_report();
-        report.resolve_frames();
-        let resource = flareapp_otlp::Resource {
-            attributes: Vec::new(),
-            dropped_attributes_count: 0,
-        };
-
-        let body = crate::report::encode_report(&report, &resource).unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
+    fn reports_have_the_message_and_level() {
+        let json = report_json(&line());
 
         assert_eq!(json["exceptionClass"], "Log");
         assert_eq!(json["message"], "payment declined");
         assert_eq!(json["level"], "warning");
+    }
+
+    #[test]
+    fn reports_use_the_log_location_as_their_frame() {
+        let json = report_json(&line());
+
         assert_eq!(json["stacktrace"][0]["file"], "src/checkout.rs");
         assert_eq!(json["stacktrace"][0]["lineNumber"], 42);
+    }
+
+    #[test]
+    fn reports_have_the_fields_as_context() {
+        let json = report_json(&line());
+
         assert_eq!(
             json["attributes"]["context.custom"]["log"],
             json!({ "order_id": 7 })
@@ -236,14 +262,7 @@ mod tests {
         let mut line = line();
         line.file = None;
 
-        let mut report = line.to_report();
-        report.resolve_frames();
-        let resource = flareapp_otlp::Resource {
-            attributes: Vec::new(),
-            dropped_attributes_count: 0,
-        };
-        let body = crate::report::encode_report(&report, &resource).unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
+        let json = report_json(&line);
 
         assert_eq!(json["stacktrace"][0]["isApplicationFrame"], false);
     }

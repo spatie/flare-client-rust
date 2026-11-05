@@ -77,6 +77,16 @@ pub struct Resource {
     pub dropped_attributes_count: u32,
 }
 
+impl Resource {
+    /// Creates a resource with the given attributes and no dropped attributes.
+    pub const fn new(attributes: Vec<KeyValue>) -> Self {
+        Self {
+            attributes,
+            dropped_attributes_count: 0,
+        }
+    }
+}
+
 /// Describes which library recorded the data.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
