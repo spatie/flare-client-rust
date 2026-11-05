@@ -11,7 +11,7 @@ use crate::debug::flare_debug;
 use crate::report::{Report, ReportId};
 use crate::scope;
 use crate::time::later;
-use crate::worker::{Message, Worker};
+use crate::worker::{FlushWaiter, Message, Worker};
 
 /// The global Flare client.
 ///
@@ -206,7 +206,7 @@ impl Client {
     /// Same as [`Client::flush`], but with an end time instead of a duration.
     fn flush_until(&self, deadline: Instant) -> bool {
         let (done, finished) = mpsc::sync_channel(1);
-        let mut message = Message::Flush { done, deadline };
+        let mut message = Message::Flush(FlushWaiter { done, deadline });
 
         // The queue can be full. The worker thread empties it while it works, so
         // we try again until the deadline.

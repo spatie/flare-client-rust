@@ -16,17 +16,32 @@ mod retry;
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use flareapp_otlp::{LogRecord, Span};
 
-use self::batcher::{Batcher, Trace};
+use self::batcher::{Batchable, Batcher, Trace};
 use self::exporter::Exporter;
 pub(crate) use self::retry::RetryPolicy;
 use crate::config::Config;
 use crate::debug::flare_debug;
 use crate::report::Report;
 use crate::transport::Transport;
+
+/// How long the worker thread waits for a message when it has nothing else to do.
+const IDLE_WAIT: Duration = Duration::from_secs(3600);
+
+/// Adds a record to `batcher`, and prints a warning when that dropped the oldest one.
+fn enqueue<T: Batchable>(batcher: &mut Batcher<T>, record: T, now: Instant, debug: bool) {
+    if !batcher.push(record, now) {
+        flare_debug!(
+            debug,
+            WARN,
+            "{:?} buffer full, dropped the oldest record",
+            T::SIGNAL
+        );
+    }
+}
 
 /// A message from the application to the worker thread.
 pub(crate) enum Message {
@@ -38,18 +53,15 @@ pub(crate) enum Message {
     Report(Box<Report>),
     /// Asks the worker to send everything now. The worker sends `()` on `done` when
     /// nothing is left to send, or gives up when `deadline` has passed.
-    Flush {
-        done: SyncSender<()>,
-        deadline: Instant,
-    },
+    Flush(FlushWaiter),
     /// Stops the worker thread. Records that still wait are dropped.
     Shutdown,
 }
 
 /// A caller of `flush` that waits for the worker thread to send everything.
-struct FlushWaiter {
-    done: SyncSender<()>,
-    deadline: Instant,
+pub(crate) struct FlushWaiter {
+    pub(crate) done: SyncSender<()>,
+    pub(crate) deadline: Instant,
 }
 
 /// The state of the worker thread: one batcher for each kind of record, and the
@@ -80,49 +92,26 @@ impl Worker {
     /// Runs until it gets [`Message::Shutdown`], or until the client is dropped.
     pub(crate) fn run(mut self, messages: &Receiver<Message>) {
         loop {
-            let message = match self.next_wake() {
-                Some(wake_at) => {
-                    match messages.recv_timeout(wake_at.saturating_duration_since(Instant::now())) {
-                        Ok(message) => Some(message),
-                        Err(RecvTimeoutError::Timeout) => None,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
-                }
-                None => match messages.recv() {
-                    Ok(message) => Some(message),
-                    Err(_) => return,
-                },
+            let wait = self.next_wake().map_or(IDLE_WAIT, |wake_at| {
+                wake_at.saturating_duration_since(Instant::now())
+            });
+            let message = match messages.recv_timeout(wait) {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
             };
 
             let now = Instant::now();
             match message {
-                Some(Message::Log(record)) => {
-                    if !self.logs.push(record, now) {
-                        flare_debug!(self.debug, WARN, "log buffer full, dropped the oldest log");
-                    }
-                }
+                Some(Message::Log(record)) => enqueue(&mut self.logs, record, now, self.debug),
                 Some(Message::Trace(spans)) => {
-                    if !self.traces.push(Trace(spans), now) {
-                        flare_debug!(
-                            self.debug,
-                            WARN,
-                            "trace buffer full, dropped the oldest trace"
-                        );
-                    }
+                    enqueue(&mut self.traces, Trace(spans), now, self.debug);
                 }
                 Some(Message::Report(mut report)) => {
                     report.resolve_frames();
-                    if !self.reports.push(*report, now) {
-                        flare_debug!(
-                            self.debug,
-                            WARN,
-                            "report buffer full, dropped the oldest report"
-                        );
-                    }
+                    enqueue(&mut self.reports, *report, now, self.debug);
                 }
-                Some(Message::Flush { done, deadline }) => {
-                    self.flush_waiters.push(FlushWaiter { done, deadline });
-                }
+                Some(Message::Flush(waiter)) => self.flush_waiters.push(waiter),
                 Some(Message::Shutdown) => return,
                 None => {}
             }
