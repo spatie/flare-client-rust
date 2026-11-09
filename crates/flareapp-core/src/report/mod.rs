@@ -76,6 +76,10 @@ pub struct Frame {
     /// Whether the frame is part of your application, not of a dependency or the
     /// standard library.
     pub is_application_frame: bool,
+    /// The address in memory that this frame returns to. Flare uses it to find the
+    /// function, file and line in an uploaded debug file, so an app can ship a
+    /// stripped binary. It is `None` when Flare must keep the frame as it is.
+    pub instruction_addr: Option<usize>,
 }
 
 impl Frame {
@@ -88,8 +92,32 @@ impl Frame {
             method: None,
             class: None,
             is_application_frame: true,
+            instruction_addr: None,
         }
     }
+}
+
+/// A binary or library that was loaded in the app when the report was made.
+///
+/// Flare uses it to link the address of a frame to the debug file of that binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugImage {
+    /// The ID that links this binary to its debug file, like
+    /// `f12a7db2-03d7-370d-a820-107402c0c6e7`.
+    pub debug_id: String,
+    /// The address in memory where the binary starts.
+    pub image_addr: usize,
+    /// The size of the binary in memory, in bytes.
+    pub image_size: usize,
+}
+
+/// A stack trace after the worker thread resolved it.
+#[derive(Debug, Default)]
+pub struct StackTrace {
+    /// The frames, innermost first.
+    pub frames: Vec<Frame>,
+    /// The binaries and libraries that hold the addresses of the frames.
+    pub debug_images: Vec<DebugImage>,
 }
 
 /// Turns a captured stack trace into frames. The worker thread calls it, so the
@@ -97,18 +125,18 @@ impl Frame {
 ///
 /// The `flareapp-backtrace` crate implements it.
 pub trait ResolveFrames: Send + fmt::Debug {
-    /// Returns the frames, innermost first.
+    /// Returns the stack trace.
     ///
     /// `location` is the place where the report was made. An implementation can
     /// put it on top when the stack trace lost it.
-    fn resolve(self: Box<Self>, location: &Frame) -> Vec<Frame>;
+    fn resolve(self: Box<Self>, location: &Frame) -> StackTrace;
 }
 
 /// The stack trace of a report, before or after the worker resolved it.
 #[derive(Debug)]
 enum Frames {
     Unresolved(Box<dyn ResolveFrames>),
-    Resolved(Vec<Frame>),
+    Resolved(StackTrace),
 }
 
 /// One error, panic or message, on its way to Flare.
@@ -152,7 +180,7 @@ impl Report {
             handled: true,
             seen_at_unix_nano: now_unix_nanos(),
             location,
-            frames: Frames::Resolved(Vec::new()),
+            frames: Frames::Resolved(StackTrace::default()),
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
@@ -244,7 +272,7 @@ impl Report {
         self.application_path = application_path;
 
         let frames = match &mut self.frames {
-            Frames::Resolved(frames) => frames.as_mut_slice(),
+            Frames::Resolved(stack_trace) => stack_trace.frames.as_mut_slice(),
             Frames::Unresolved(_) => &mut [],
         };
         for frame in std::iter::once(&mut self.location).chain(frames) {
@@ -256,18 +284,27 @@ impl Report {
 
     /// Turns a captured stack trace into frames.
     pub(crate) fn resolve_frames(&mut self) {
-        self.frames = match std::mem::replace(&mut self.frames, Frames::Resolved(Vec::new())) {
-            Frames::Unresolved(frames) => Frames::Resolved(frames.resolve(&self.location)),
-            resolved @ Frames::Resolved(_) => resolved,
-        };
+        self.frames =
+            match std::mem::replace(&mut self.frames, Frames::Resolved(StackTrace::default())) {
+                Frames::Unresolved(frames) => Frames::Resolved(frames.resolve(&self.location)),
+                resolved @ Frames::Resolved(_) => resolved,
+            };
     }
 
     /// Returns the frames. Without a stack trace, the place where the report was
     /// made is the only frame.
     fn frames(&self) -> &[Frame] {
         match &self.frames {
-            Frames::Resolved(frames) if !frames.is_empty() => frames,
+            Frames::Resolved(stack_trace) if !stack_trace.frames.is_empty() => &stack_trace.frames,
             _ => std::slice::from_ref(&self.location),
+        }
+    }
+
+    /// Returns the binaries and libraries that hold the addresses of the frames.
+    fn debug_images(&self) -> &[DebugImage] {
+        match &self.frames {
+            Frames::Resolved(stack_trace) => &stack_trace.debug_images,
+            Frames::Unresolved(_) => &[],
         }
     }
 }
@@ -406,8 +443,8 @@ mod tests {
         struct NoFrames;
 
         impl ResolveFrames for NoFrames {
-            fn resolve(self: Box<Self>, _location: &Frame) -> Vec<Frame> {
-                Vec::new()
+            fn resolve(self: Box<Self>, _location: &Frame) -> StackTrace {
+                StackTrace::default()
             }
         }
 
@@ -428,6 +465,7 @@ mod tests {
             method: None,
             class: None,
             is_application_frame,
+            instruction_addr: None,
         });
         report
     }

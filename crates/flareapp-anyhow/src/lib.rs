@@ -20,7 +20,9 @@
 //!   errors have no type, so they get `anyhow::Error`.
 //! - **Stack trace**: the one `anyhow` captured where the error was created. `anyhow`
 //!   only captures it when `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` is set;
-//!   otherwise the stack trace is taken where the error is reported.
+//!   otherwise the stack trace is taken where the error is reported. It is also
+//!   taken there for a stripped binary, because the one from `anyhow` has no files
+//!   and no addresses that Flare can resolve.
 
 use std::backtrace::BacktraceStatus;
 use std::panic::Location;
@@ -50,13 +52,11 @@ pub fn report_with<F: FnOnce(&mut Report)>(
     );
 
     let backtrace = error.backtrace();
-    if backtrace.status() == BacktraceStatus::Captured {
-        report.set_frames(flareapp_backtrace::from_std_backtrace(
-            backtrace.to_string(),
-            &client,
-        ));
-    } else {
-        report.set_frames(flareapp_backtrace::capture(&client));
+    let text = (backtrace.status() == BacktraceStatus::Captured).then(|| backtrace.to_string());
+
+    match text.filter(|text| flareapp_backtrace::has_source_locations(text)) {
+        Some(text) => report.set_frames(flareapp_backtrace::from_std_backtrace(text, &client)),
+        None => report.set_frames(flareapp_backtrace::capture(&client)),
     }
 
     configure(&mut report);

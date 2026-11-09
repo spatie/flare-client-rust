@@ -15,7 +15,7 @@ The tool lives in this workspace, because it must stay in sync with the SDK payl
 - Flare API commands, like `list-projects`. The PHP CLI (`spatie/flare-cli`) keeps those.
 - OAuth login. CI uses a token from an environment variable.
 - The symbolication service and its storage. The backend plan in `flareapp.io/docs/rust-errors.md` covers them.
-- The SDK payload change (`instructionAddr` on frames, a top-level `debugImages`). It gets its own plan, but this tool depends on it for an end-to-end test.
+- The SDK payload change (`instructionAddr` on frames, a top-level `debugImages`). It is done. See "Stack frames" in `docs/design.md`.
 
 ## 3. Crate and binary
 
@@ -111,18 +111,18 @@ A source bundle is a zip file with the source files that one debug file refers t
 
 - **Fixtures.** A small fixture crate in `crates/flareapp-cli/tests/fixtures`. CI builds it on Linux, macOS and Windows with the settings from section 5. The repo does not hold built binaries.
 - **Discovery.** Tests that check which files the walk keeps and skips, and that duplicates go away.
-- **Contract.** A test that reads the debug ID of a fixture binary with the SDK's reader and with this tool, and checks that both are equal. It runs on all three platforms. It needs the SDK change from section 2.
+- **Contract.** A test that reads the debug ID of the running test binary with the SDK's reader and with this tool, and checks that both are equal. It runs on all three platforms.
 - **Upload.** Tests against a local mock server for each response: nothing missing, some files missing, a part that fails once, and an invalid key.
 
 ## 10. Milestones
 
-1. **Spike.** Done on macOS and Linux, not on Windows yet. The binary and its debug file have the same debug ID. Without a build ID, the tool refuses the ELF file. A `.dwp` file is not readable. The comparison with the SDK's reader waits for the SDK change.
+1. **Spike.** Done on macOS and Linux, not on Windows yet. The binary and its debug file have the same debug ID. Without a build ID, the tool refuses the ELF file. A `.dwp` file is not readable. The contract test in section 9 compares the ID with the SDK's reader.
 2. **`check` and discovery.** Done. `upload-debug-files` works with `--dry-run` and fails without it, until milestone 3.
 3. **Upload.** Needs the agreed protocol from section 6 and a backend endpoint on staging.
 4. **Source bundles.**
 5. **Release.** Prebuilt binaries on GitHub releases for Linux (x86_64 and aarch64, static musl), macOS (arm64 and x86_64) and Windows (x86_64), and `cargo install flareapp-cli`. A user guide with the Cargo profile, the `RUSTFLAGS` and the `objcopy` commands per platform.
 
-The end-to-end test (upload, then a report from the stripped binary that Flare resolves) waits for the SDK payload change and the symbolication service.
+The end-to-end test (upload, then a report from the stripped binary that Flare resolves) waits for the upload in milestone 3.
 
 ## 11. Open questions
 

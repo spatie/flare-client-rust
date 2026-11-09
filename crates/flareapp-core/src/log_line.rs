@@ -138,6 +138,7 @@ impl LogLine {
             method: None,
             class: None,
             is_application_frame: self.file.is_some(),
+            instruction_addr: None,
         });
 
         if !self.fields.is_empty() {

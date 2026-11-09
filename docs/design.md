@@ -248,10 +248,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 - For `Box<dyn Error>`, the type isn't known at runtime. We then use the first word of the error's `Debug` output, which is the struct or enum variant name for derived `Debug`.
 - It returns `Option<ReportId>`: the tracking UUID, so an app can show "error id: â€¦". `None` when Flare is disabled or `before_send` dropped the report.
 
-**`anyhow`** (feature `anyhow`): uses the backtrace that `anyhow` captured when the error was created, which is better than one captured at report time.
+**`anyhow`** (feature `anyhow`): uses the backtrace that `anyhow` captured when the error was created, which is better than one captured at report time. A stripped binary is the exception. That backtrace is only text, with no files and no addresses, so the stack trace is captured at report time instead, and Flare can resolve it.
 
 **Stack frames**:
 - **Capture**: the caller thread only takes raw addresses (`backtrace::Backtrace::new_unresolved`), which is cheap. Resolving names, files and lines happens on the worker thread.
+- **Addresses**: a frame sends its return address as `instructionAddr`. The report lists the loaded binaries and libraries that hold those addresses as `debugImages`, each with a `debugId`, `imageAddr` and `imageSize`. Flare uses them to resolve frames with an uploaded debug file. An address with no symbols still gets a frame, because almost no address of a stripped Linux binary has a symbol. An address with several functions, because the compiler inlined them, is not sent: Flare replaces a frame that has an address with all functions at that address, so they would show up several times. Those frames keep what the SDK resolved, without a code snippet. A binary without a debug ID, like a Linux binary built without a build ID, is left out of `debugImages`.
 - **Names**: demangled. `app::orders::OrderService::create::h1a2bâ€¦` becomes module `app::orders::OrderService` and function `create`.
 - **In-app**: a frame is not in-app when its path contains `/rustc/` or `/rustlib/` (std) or `/registry/src/` / `/git/checkouts/` (dependencies). Cargo's folder is matched without `.cargo`, because Docker images use `/usr/local/cargo`. Frames from the panic and backtrace machinery are dropped. Config `in_app_include` / `in_app_exclude` lets users override this by crate name.
 - **Report location**: `report_error`, `report_message`, the panic hook and `#[flareapp::main]` know the exact place of the report from `#[track_caller]` or the panic. Optimized builds lose the frame of a function the compiler inlined, like the body of an `async fn`, and the standard library's own backtrace has the same gap. When no frame points at the report location, that location becomes the top frame. It has a file and line, but no function name. Rust gives that path relative to the workspace root, like `crates/app/src/main.rs`. The SDK joins it with the root, so it matches the absolute paths in the debug info and Flare groups both the same. `config!()` finds the root from `CARGO_MANIFEST_DIR` and `file!()`; with `--remap-path-prefix`, set `Config::workspace_root` to the new prefix.
@@ -581,7 +582,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`. **Done.** Decisions: tracing is off until `traces_sample_rate`; Rust span types and `rust_log` / `rust_exception` span events; logs inside sent spans become span events.
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`, `flareapp-reqwest`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`, `/anyhow`. **Done.** Decisions: the handler type is `axum_route`; reqwest support is its own crate on `reqwest-middleware`; `anyhow` reports send the whole context chain as the message. Axum is detected automatically. Request bodies and the client IP are not captured yet.
 6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
-7. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding, raw-address frames once Flare has a debug-file upload (see "Parked").
+7. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding.
 
 ## 16. Open questions for the Flare backend
 
@@ -605,7 +606,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 
 **Parked** (wanted eventually):
 
-10. **Debug-file upload for Rust**, like the sourcemap upload for JS. Apps could then ship stripped binaries, the client would send raw addresses, and the backend would resolve them and show code from uploaded sources. Needs DWARF, dSYM and PDB parsing on the backend.
+10. **Debug-file upload for Rust**, like the sourcemap upload for JS. Apps could then ship stripped binaries. The client already sends raw addresses, and the backend would resolve them and show code from uploaded sources. Needs DWARF, dSYM and PDB parsing on the backend.
 
 ## Sources
 

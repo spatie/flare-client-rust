@@ -13,7 +13,7 @@ use serde_json::{Map, Number, Value};
 
 use flareapp_otlp::{AnyValue, Resource};
 
-use super::{FALLBACK_EXCEPTION_CLASS, Frame, Report};
+use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report};
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::scope::{Breadcrumb, Glow};
@@ -29,12 +29,12 @@ const MAX_TRIMMED_MESSAGE: usize = 10_000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WireReport<'a> {
+struct ReportPayload<'a> {
     exception_class: &'a str,
     message: Cow<'a, str>,
     seen_at_unix_nano: u64,
-    stacktrace: Vec<WireFrame<'a>>,
-    events: Vec<WireEvent>,
+    stacktrace: Vec<FramePayload<'a>>,
+    events: Vec<EventPayload>,
     attributes: Map<String, Value>,
     handled: bool,
     tracking_uuid: String,
@@ -44,11 +44,21 @@ struct WireReport<'a> {
     is_log: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     application_path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    debug_images: Vec<DebugImagePayload<'a>>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WireFrame<'a> {
+struct DebugImagePayload<'a> {
+    debug_id: &'a str,
+    image_addr: String,
+    image_size: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FramePayload<'a> {
     file: &'a str,
     line_number: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,11 +70,13 @@ struct WireFrame<'a> {
     /// Always `null`: Rust can't read function arguments at runtime.
     arguments: (),
     is_application_frame: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instruction_addr: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WireEvent {
+struct EventPayload {
     #[serde(rename = "type")]
     kind: &'static str,
     start_time_unix_nano: u64,
@@ -78,11 +90,11 @@ struct WireEvent {
 /// frames and the start of the message, and then drops the timeline. The body can
 /// still be too big, for example when the context is very large.
 pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json::Result<Vec<u8>> {
-    let mut wire = WireReport {
+    let mut payload = ReportPayload {
         exception_class: exception_class(&report.exception_class),
         message: Cow::Borrowed(&report.message),
         seen_at_unix_nano: report.seen_at_unix_nano,
-        stacktrace: report.frames().iter().map(wire_frame).collect(),
+        stacktrace: report.frames().iter().map(frame_payload).collect(),
         events: events(report),
         attributes: attributes(report, resource),
         handled: report.handled,
@@ -90,27 +102,32 @@ pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json:
         level: report.level.map(Level::as_str),
         is_log: report.is_log,
         application_path: report.application_path.as_deref(),
+        debug_images: report
+            .debug_images()
+            .iter()
+            .map(debug_image_payload)
+            .collect(),
     };
 
-    let body = serde_json::to_vec(&wire)?;
+    let body = serde_json::to_vec(&payload)?;
     if body.len() <= MAX_REPORT_BYTES {
         return Ok(body);
     }
 
-    wire.stacktrace.truncate(MAX_TRIMMED_FRAMES);
-    wire.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
-    let body = serde_json::to_vec(&wire)?;
+    payload.stacktrace.truncate(MAX_TRIMMED_FRAMES);
+    payload.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
+    let body = serde_json::to_vec(&payload)?;
     if body.len() <= MAX_REPORT_BYTES {
         return Ok(body);
     }
 
     // The timeline is the last thing to go. Flare still needs the `events` list.
-    wire.events.clear();
-    serde_json::to_vec(&wire)
+    payload.events.clear();
+    serde_json::to_vec(&payload)
 }
 
-fn wire_frame(frame: &Frame) -> WireFrame<'_> {
-    WireFrame {
+fn frame_payload(frame: &Frame) -> FramePayload<'_> {
+    FramePayload {
         file: &frame.file,
         line_number: frame.line_number,
         column_number: frame.column_number,
@@ -119,12 +136,26 @@ fn wire_frame(frame: &Frame) -> WireFrame<'_> {
         code_snippet: (),
         arguments: (),
         is_application_frame: frame.is_application_frame,
+        instruction_addr: frame.instruction_addr.map(hex_address),
     }
 }
 
+fn debug_image_payload(image: &DebugImage) -> DebugImagePayload<'_> {
+    DebugImagePayload {
+        debug_id: &image.debug_id,
+        image_addr: hex_address(image.image_addr),
+        image_size: image.image_size,
+    }
+}
+
+/// Formats an address as Flare expects it, like `0x100bb1070`.
+fn hex_address(address: usize) -> String {
+    format!("{address:#x}")
+}
+
 /// Builds the timeline: glows and log breadcrumbs, oldest first.
-fn events(report: &Report) -> Vec<WireEvent> {
-    let mut events: Vec<WireEvent> = report
+fn events(report: &Report) -> Vec<EventPayload> {
+    let mut events: Vec<EventPayload> = report
         .scope
         .glows
         .iter()
@@ -136,7 +167,7 @@ fn events(report: &Report) -> Vec<WireEvent> {
 }
 
 /// Turns a log breadcrumb into a timeline event of type `rust_log`.
-fn breadcrumb_event(breadcrumb: &Breadcrumb) -> WireEvent {
+fn breadcrumb_event(breadcrumb: &Breadcrumb) -> EventPayload {
     let mut attributes = Map::new();
     attributes.insert(
         "log.message".to_owned(),
@@ -151,7 +182,7 @@ fn breadcrumb_event(breadcrumb: &Breadcrumb) -> WireEvent {
         to_object(breadcrumb.context.clone()),
     );
 
-    WireEvent {
+    EventPayload {
         kind: "rust_log",
         start_time_unix_nano: breadcrumb.time_unix_nano,
         end_time_unix_nano: None,
@@ -160,13 +191,13 @@ fn breadcrumb_event(breadcrumb: &Breadcrumb) -> WireEvent {
 }
 
 /// Turns a glow into a timeline event of type `rust_glow`.
-fn glow_event(glow: &Glow) -> WireEvent {
+fn glow_event(glow: &Glow) -> EventPayload {
     let mut attributes = Map::new();
     attributes.insert("glow.name".to_owned(), Value::from(glow.name.clone()));
     attributes.insert("glow.level".to_owned(), Value::from(glow.level.as_str()));
     attributes.insert("glow.context".to_owned(), glow.context.clone());
 
-    WireEvent {
+    EventPayload {
         kind: "rust_glow",
         start_time_unix_nano: glow.time_unix_nano,
         end_time_unix_nano: None,
@@ -263,7 +294,7 @@ mod tests {
     use flareapp_otlp::KeyValue;
 
     use super::*;
-    use crate::report::ResolveFrames;
+    use crate::report::{ResolveFrames, StackTrace};
     use crate::scope::{Breadcrumb, Glow, Scope, User};
 
     fn resource() -> Resource {
@@ -283,6 +314,7 @@ mod tests {
             method: Some("create".to_owned()),
             class: Some("my_app::orders::OrderService".to_owned()),
             is_application_frame: true,
+            instruction_addr: None,
         });
 
         let mut scope = Scope::default();
@@ -320,6 +352,7 @@ mod tests {
         assert_eq!(json["trackingUuid"].as_str().map(str::len), Some(36));
         assert!(json.get("level").is_none());
         assert!(json.get("isLog").is_none());
+        assert!(json.get("debugImages").is_none());
     }
 
     #[test]
@@ -338,6 +371,53 @@ mod tests {
                 "arguments": null,
                 "isApplicationFrame": true,
             })
+        );
+    }
+
+    #[derive(Debug)]
+    struct StrippedStack;
+
+    impl ResolveFrames for StrippedStack {
+        fn resolve(self: Box<Self>, location: &Frame) -> StackTrace {
+            StackTrace {
+                frames: vec![Frame {
+                    instruction_addr: Some(0x1_00bb_1070),
+                    ..location.clone()
+                }],
+                debug_images: vec![DebugImage {
+                    debug_id: "f12a7db2-03d7-370d-a820-107402c0c6e7".to_owned(),
+                    image_addr: 0x1_00b9_8000,
+                    image_size: 557_056,
+                }],
+            }
+        }
+    }
+
+    fn stripped_report() -> Value {
+        let mut report = report();
+        report.set_frames(StrippedStack);
+        report.resolve_frames();
+
+        encode(&report)
+    }
+
+    #[test]
+    fn frames_send_their_address_as_hex() {
+        assert_eq!(
+            stripped_report()["stacktrace"][0]["instructionAddr"],
+            "0x100bb1070"
+        );
+    }
+
+    #[test]
+    fn debug_images_use_flare_field_names() {
+        assert_eq!(
+            stripped_report()["debugImages"],
+            json!([{
+                "debugId": "f12a7db2-03d7-370d-a820-107402c0c6e7",
+                "imageAddr": "0x100b98000",
+                "imageSize": 557_056,
+            }])
         );
     }
 
@@ -476,12 +556,16 @@ mod tests {
         struct ManyFrames;
 
         impl ResolveFrames for ManyFrames {
-            fn resolve(self: Box<Self>, location: &Frame) -> Vec<Frame> {
+            fn resolve(self: Box<Self>, location: &Frame) -> StackTrace {
                 let frame = Frame {
                     method: Some("x".repeat(10_000)),
                     ..location.clone()
                 };
-                vec![frame; 200]
+
+                StackTrace {
+                    frames: vec![frame; 200],
+                    debug_images: Vec::new(),
+                }
             }
         }
 
