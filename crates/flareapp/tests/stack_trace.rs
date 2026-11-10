@@ -55,3 +55,58 @@ fn report_error_starts_at_the_calling_function() {
 fn report_message_starts_at_the_calling_function() {
     assert_starts_at(&stack_trace_of(report_a_message), "report_a_message");
 }
+
+/// Reads an address in the format that Flare sends it, like `0x100bb1070`.
+fn parse_address(address: &Value) -> Option<u64> {
+    let digits = address.as_str()?.strip_prefix("0x")?;
+
+    u64::from_str_radix(digits, 16).ok()
+}
+
+fn addresses_of(frames: &Value) -> Vec<u64> {
+    frames
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|frame| frame.get("instructionAddr"))
+        .filter_map(parse_address)
+        .collect()
+}
+
+#[test]
+fn frames_send_their_address() {
+    assert_ne!(
+        addresses_of(&stack_trace_of(report_an_error)),
+        Vec::<u64>::new()
+    );
+}
+
+/// A binary on Linux only has a debug ID when the linker wrote a build ID, so this
+/// test doesn't run there.
+#[test]
+#[cfg(target_os = "macos")]
+fn every_address_is_inside_a_debug_image() {
+    let transport = test_support::run_with(flareapp::config!().api_key("secret"), report_an_error);
+    let report = transport.bodies("/v1/errors").remove(0);
+
+    let images: Vec<(u64, u64)> = report["debugImages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|image| {
+            (
+                parse_address(&image["imageAddr"]).unwrap(),
+                image["imageSize"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+
+    for address in addresses_of(&report["stacktrace"]) {
+        assert!(
+            images
+                .iter()
+                .any(|(start, size)| address.wrapping_sub(*start) < *size),
+            "{address:#x} is in no image of {images:x?}"
+        );
+    }
+}

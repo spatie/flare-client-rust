@@ -12,7 +12,10 @@ categories.workspace = true
 
 [dependencies]
 backtrace.workspace = true
+debugid.workspace = true
+findshlibs.workspace = true
 flareapp-core.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

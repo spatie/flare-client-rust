@@ -167,6 +167,26 @@ mod tests {
         );
     }
 
+    /// The debug ID links a report to its debug file, so the SDK and this tool must
+    /// read the same ID from the same binary. This test binary is that binary.
+    #[test]
+    fn the_sdk_and_this_tool_read_the_same_debug_id() {
+        let address = the_sdk_and_this_tool_read_the_same_debug_id as fn() as usize;
+
+        let files = read(&std::env::current_exe().unwrap()).unwrap();
+        let file = files.first().unwrap();
+        let images = flareapp_backtrace::debug_images(&[address]);
+
+        // A Linux linker can leave out the build ID. The SDK then skips the binary,
+        // and `upload-debug-files` refuses it.
+        if file.code_id.is_none() {
+            assert_eq!(images, Vec::new());
+            return;
+        }
+
+        assert_eq!(images.first().unwrap().debug_id, file.debug_id.to_string());
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn refuses_elf_files_without_a_build_id() {

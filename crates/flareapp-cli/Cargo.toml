@@ -22,6 +22,7 @@ symbolic-debuginfo.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+flareapp-backtrace.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -8,7 +8,12 @@
 //! was made, like the body of an `async fn`, so the stack trace gets that frame
 //! back on top when it is missing.
 //!
-//! Release builds need debug info for files, lines and full function names:
+//! [`capture`] also keeps the addresses and lists the binaries and libraries they
+//! are in, so Flare can resolve them with an uploaded debug file. An app can then
+//! ship a stripped binary.
+//!
+//! Without an uploaded debug file, release builds need debug info for files, lines
+//! and full function names:
 //!
 //! ```toml
 //! [profile.release]
@@ -22,7 +27,15 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use flareapp_core::{Client, Frame, ResolveFrames};
+use backtrace::BacktraceSymbol;
+use debugid::DebugId;
+use findshlibs::{SharedLibrary, SharedLibraryId, TargetSharedLibrary};
+use uuid::Uuid;
+
+use flareapp_core::{Client, DebugImage, Frame, ResolveFrames, StackTrace};
+
+/// The file or function of a frame when it isn't known.
+const UNKNOWN: &str = "<unknown>";
 
 /// Function name prefixes of standard library frames that capture the stack trace
 /// or run the panic machinery. These frames are removed from the top of the stack.
@@ -97,37 +110,154 @@ pub fn from_std_backtrace(text: String, client: &Client) -> TextBacktrace {
     }
 }
 
+/// Returns whether a stack trace that Rust's standard library printed has files.
+///
+/// A stripped binary prints only names, and they mean nothing. That text also never
+/// holds addresses, so [`capture`] gives Flare more to work with.
+pub fn has_source_locations(text: &str) -> bool {
+    parse_std_backtrace(text)
+        .iter()
+        .any(|symbol| symbol.file.is_some())
+}
+
+/// Returns the loaded binaries and libraries that hold one of `addresses`.
+///
+/// A binary without a debug ID is left out, because Flare can't link it to a debug
+/// file. On Linux, that is a binary that was built without a GNU build ID.
+pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
+    let mut images = Vec::new();
+
+    TargetSharedLibrary::each(|library| {
+        let start = library.actual_load_addr().0;
+        let size = library.len();
+
+        // An address before `start` wraps around to a huge number, so it doesn't match.
+        if !addresses
+            .iter()
+            .any(|address| address.wrapping_sub(start) < size)
+        {
+            return;
+        }
+
+        if let Some(debug_id) = library.debug_id().as_ref().and_then(debug_id) {
+            images.push(DebugImage {
+                debug_id: debug_id.to_string(),
+                image_addr: start,
+                image_size: size,
+            });
+        }
+    });
+
+    images
+}
+
+/// Turns the ID of a loaded binary into the debug ID of its debug file. This must
+/// give the same result as `symbolic`, which reads the ID from the debug file.
+fn debug_id(id: &SharedLibraryId) -> Option<DebugId> {
+    let debug_id = match id {
+        SharedLibraryId::Uuid(bytes) => DebugId::from_uuid(Uuid::from_bytes(*bytes)),
+        SharedLibraryId::GnuBuildId(build_id) => {
+            // A build ID can have any length. A debug ID uses the first 16 bytes.
+            let mut guid = [0; 16];
+            for (byte, build_id_byte) in guid.iter_mut().zip(build_id) {
+                *byte = *build_id_byte;
+            }
+            DebugId::from_guid_age(&guid, 0).ok()?
+        }
+        SharedLibraryId::PdbSignature(guid, age) => DebugId::from_guid_age(guid, *age).ok()?,
+        SharedLibraryId::PeSignature(..) => return None,
+    };
+
+    (!debug_id.is_nil()).then_some(debug_id)
+}
+
 impl ResolveFrames for Backtrace {
-    fn resolve(mut self: Box<Self>, location: &Frame) -> Vec<Frame> {
+    fn resolve(mut self: Box<Self>, location: &Frame) -> StackTrace {
         self.inner.resolve();
 
-        // One address can hold several functions when the compiler inlined them, so
-        // every symbol becomes its own frame.
-        let frames = self
+        let frames: Vec<Frame> = self
             .inner
             .frames()
             .iter()
-            .flat_map(backtrace::BacktraceFrame::symbols)
-            .map(|symbol| {
-                let name = symbol
-                    .name()
-                    .map_or_else(|| "<unknown>".to_owned(), |name| format!("{name:#}"));
-                (name, symbol)
-            })
-            .skip_while(|(name, symbol)| is_internal(name, symbol.filename()))
-            .map(|(name, symbol)| {
-                self.frames
-                    .frame(&name, symbol.filename(), symbol.lineno(), symbol.colno())
+            // The stack can end with an empty address. No code lives there.
+            .filter(|frame| !frame.ip().is_null())
+            .flat_map(|frame| functions_at(frame.ip() as usize, frame.symbols()))
+            .skip_while(|function| is_internal(&function.name, function.file))
+            .map(|function| {
+                self.frames.frame(
+                    &function.name,
+                    function.file,
+                    function.line,
+                    function.column,
+                    function.address,
+                )
             })
             .collect();
 
-        with_location_on_top(frames, location_frame(location))
+        let addresses: Vec<usize> = frames
+            .iter()
+            .filter_map(|frame| frame.instruction_addr)
+            .collect();
+
+        StackTrace {
+            debug_images: debug_images(&addresses),
+            frames: with_location_on_top(frames, location_frame(location)),
+        }
+    }
+}
+
+/// One function on the stack.
+struct StackFunction<'a> {
+    name: String,
+    file: Option<&'a Path>,
+    line: Option<u32>,
+    column: Option<u32>,
+    /// The address to send to Flare. See [`functions_at`].
+    address: Option<usize>,
+}
+
+impl<'a> StackFunction<'a> {
+    fn new(symbol: &'a BacktraceSymbol, address: Option<usize>) -> Self {
+        Self {
+            name: symbol
+                .name()
+                .map_or_else(|| UNKNOWN.to_owned(), |name| format!("{name:#}")),
+            file: symbol.filename(),
+            line: symbol.lineno(),
+            column: symbol.colno(),
+            address,
+        }
+    }
+}
+
+/// Returns the functions at one address of the stack, innermost first.
+///
+/// An address without symbols still gets a function, because Flare can resolve it.
+/// On Linux, almost no address of a stripped binary has a symbol.
+///
+/// An address with several functions, because the compiler inlined them, is not
+/// sent. Flare replaces a frame that has an address with all functions at that
+/// address, so every inlined function would show up several times.
+fn functions_at(address: usize, symbols: &[BacktraceSymbol]) -> Vec<StackFunction<'_>> {
+    match symbols {
+        [] => vec![StackFunction {
+            name: UNKNOWN.to_owned(),
+            file: None,
+            line: None,
+            column: None,
+            address: Some(address),
+        }],
+        [symbol] => vec![StackFunction::new(symbol, Some(address))],
+        symbols => symbols
+            .iter()
+            .map(|symbol| StackFunction::new(symbol, None))
+            .collect(),
     }
 }
 
 impl ResolveFrames for TextBacktrace {
-    fn resolve(self: Box<Self>, _location: &Frame) -> Vec<Frame> {
-        parse_std_backtrace(&self.text)
+    fn resolve(self: Box<Self>, _location: &Frame) -> StackTrace {
+        let frames = parse_std_backtrace(&self.text)
             .into_iter()
             .skip_while(|symbol| is_internal(&symbol.name, symbol.file.as_deref().map(Path::new)))
             .map(|symbol| {
@@ -136,9 +266,15 @@ impl ResolveFrames for TextBacktrace {
                     symbol.file.as_deref().map(Path::new),
                     symbol.line,
                     symbol.column,
+                    None,
                 )
             })
-            .collect()
+            .collect();
+
+        StackTrace {
+            frames,
+            debug_images: Vec::new(),
+        }
     }
 }
 
@@ -217,13 +353,14 @@ impl FrameBuilder {
         file: Option<&Path>,
         line: Option<u32>,
         column: Option<u32>,
+        instruction_addr: Option<usize>,
     ) -> Frame {
         let (class, method) = split_name(name);
         let is_application_frame = is_application_frame(name, file, &self.app_crates);
 
         Frame {
             file: file.map_or_else(
-                || "<unknown>".to_owned(),
+                || UNKNOWN.to_owned(),
                 |file| file.to_string_lossy().into_owned(),
             ),
             line_number: line.unwrap_or(0),
@@ -231,6 +368,7 @@ impl FrameBuilder {
             method: Some(method.to_owned()),
             class: class.map(str::to_owned),
             is_application_frame,
+            instruction_addr,
         }
     }
 }
@@ -510,7 +648,7 @@ mod tests {
             frames: FrameBuilder { app_crates: vec![] },
         });
 
-        let frames = backtrace.resolve(&located_frame("src/main.rs", 1));
+        let frames = backtrace.resolve(&located_frame("src/main.rs", 1)).frames;
 
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].method.as_deref(), Some("main"));
@@ -661,12 +799,139 @@ mod tests {
             },
         });
 
-        let frames = backtrace.resolve(&located_frame("src/main.rs", 1));
+        let frames = backtrace.resolve(&located_frame("src/main.rs", 1)).frames;
 
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].class.as_deref(), Some("my_app"));
         assert_eq!(frames[0].method.as_deref(), Some("load_config"));
         assert!(frames[0].is_application_frame);
+    }
+
+    #[test]
+    fn text_with_a_file_has_source_locations() {
+        let text = "   0: my_app::load_config
+             at ./src/main.rs:12:9
+   1: main
+";
+
+        assert!(has_source_locations(text));
+    }
+
+    #[test]
+    fn text_of_a_stripped_binary_has_no_source_locations() {
+        let text = "   0: __mh_execute_header
+   1: __mh_execute_header
+";
+
+        assert!(!has_source_locations(text));
+    }
+
+    #[test]
+    fn an_address_without_symbols_keeps_a_frame_with_its_address() {
+        let functions = functions_at(0x1000, &[]);
+
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].name, UNKNOWN);
+        assert_eq!(functions[0].address, Some(0x1000));
+    }
+
+    #[test]
+    fn only_addresses_with_one_function_are_sent() {
+        let mut trace = backtrace::Backtrace::new_unresolved();
+        trace.resolve();
+
+        let sent = trace
+            .frames()
+            .iter()
+            .flat_map(|frame| functions_at(frame.ip() as usize, frame.symbols()))
+            .filter(|function| function.address.is_some())
+            .count();
+        let without_inlining = trace
+            .frames()
+            .iter()
+            .filter(|frame| frame.symbols().len() <= 1)
+            .count();
+
+        assert_eq!(sent, without_inlining);
+    }
+
+    #[test]
+    fn text_backtraces_have_no_addresses_or_debug_images() {
+        let backtrace = Box::new(TextBacktrace {
+            text: "   0: my_app::load_config\n".to_owned(),
+            frames: FrameBuilder { app_crates: vec![] },
+        });
+
+        let stack_trace = backtrace.resolve(&located_frame("src/main.rs", 1));
+
+        assert_eq!(stack_trace.frames[0].instruction_addr, None);
+        assert_eq!(stack_trace.debug_images, Vec::new());
+    }
+
+    #[test]
+    fn a_mach_o_uuid_is_the_debug_id() {
+        let id = SharedLibraryId::Uuid([
+            0xf1, 0x2a, 0x7d, 0xb2, 0x03, 0xd7, 0x37, 0x0d, 0xa8, 0x20, 0x10, 0x74, 0x02, 0xc0,
+            0xc6, 0xe7,
+        ]);
+
+        assert_eq!(
+            debug_id(&id).unwrap().to_string(),
+            "f12a7db2-03d7-370d-a820-107402c0c6e7"
+        );
+    }
+
+    #[test]
+    fn a_build_id_is_read_as_a_little_endian_guid() {
+        let id = SharedLibraryId::GnuBuildId(vec![
+            0xa3, 0x73, 0xa9, 0x87, 0xe7, 0x84, 0x8e, 0x83, 0x32, 0x60, 0x43, 0x23, 0x28, 0x99,
+            0x5b, 0x69, 0xf9, 0x60, 0x38, 0x1d,
+        ]);
+
+        assert_eq!(
+            debug_id(&id).unwrap().to_string(),
+            "87a973a3-84e7-838e-3260-432328995b69"
+        );
+    }
+
+    #[test]
+    fn a_short_build_id_is_filled_with_zeros() {
+        let id = SharedLibraryId::GnuBuildId(vec![0xa3, 0x73, 0xa9, 0x87]);
+
+        assert_eq!(
+            debug_id(&id).unwrap().to_string(),
+            "87a973a3-0000-0000-0000-000000000000"
+        );
+    }
+
+    #[test]
+    fn a_pdb_signature_keeps_its_age() {
+        let guid = [
+            0xa3, 0x73, 0xa9, 0x87, 0xe7, 0x84, 0x8e, 0x83, 0x32, 0x60, 0x43, 0x23, 0x28, 0x99,
+            0x5b, 0x69,
+        ];
+
+        assert_eq!(
+            debug_id(&SharedLibraryId::PdbSignature(guid, 10))
+                .unwrap()
+                .to_string(),
+            "87a973a3-84e7-838e-3260-432328995b69-a"
+        );
+    }
+
+    #[test]
+    fn a_pe_signature_has_no_debug_id() {
+        assert_eq!(debug_id(&SharedLibraryId::PeSignature(1, 2)), None);
+    }
+
+    #[test]
+    fn an_empty_build_id_has_no_debug_id() {
+        assert_eq!(debug_id(&SharedLibraryId::GnuBuildId(Vec::new())), None);
+    }
+
+    #[test]
+    fn no_addresses_need_no_debug_images() {
+        assert_eq!(debug_images(&[]), Vec::new());
     }
 
     #[test]
@@ -678,7 +943,7 @@ mod tests {
             },
         });
 
-        let frames = backtrace.resolve(&located_frame("src/lib.rs", 1));
+        let frames = backtrace.resolve(&located_frame("src/lib.rs", 1)).frames;
 
         // This test lives in an internal crate, so its own frames are removed too.
         assert!(frames.len() > 1);
@@ -696,6 +961,7 @@ mod tests {
             method: None,
             class: None,
             is_application_frame: true,
+            instruction_addr: None,
         }
     }
 
