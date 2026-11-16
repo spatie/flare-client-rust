@@ -179,7 +179,7 @@ Or allow the queries in the filter, like `RUST_LOG=info,sqlx::query=debug`. Then
 ```sh
 cargo test                       # run the tests
 cargo clippy --all-targets       # lint
-cargo run -p axum-playground     # run the axum test app on http://127.0.0.1:3000
+cargo run -p axum-playground     # run the axum and sqlx test app on http://127.0.0.1:3000
 cargo run -p actix-playground    # run the actix and sqlx test app on http://127.0.0.1:3001
 ```
 

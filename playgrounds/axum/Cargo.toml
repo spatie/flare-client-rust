@@ -12,6 +12,7 @@ flareapp = { path = "../../crates/flareapp", features = ["tracing", "axum", "req
 reqwest.workspace = true
 reqwest-middleware.workspace = true
 serde_json.workspace = true
+sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"

@@ -12,6 +12,8 @@ use axum::extract::{Path, State};
 use axum::routing::get;
 use reqwest_middleware::ClientWithMiddleware;
 use serde_json::json;
+use sqlx::SqlitePool;
+use sqlx::sqlite::SqlitePoolOptions;
 use tracing::Instrument;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
@@ -42,6 +44,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .init();
 
+    let state = AppState {
+        http: traced_client(),
+        database: database().await?,
+    };
+
     let app = Router::new()
         .route("/", get(|| async { "ok" }))
         .route("/error", get(error))
@@ -53,7 +60,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/outgoing", get(outgoing))
         .route("/anyhow", get(anyhow_error))
         .layer(flareapp::tower::layer())
-        .with_state(traced_client());
+        .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     tracing::info!("listening on http://127.0.0.1:3000");
@@ -66,6 +73,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // When `main` ends, `#[flareapp::main]` sends queued data before the process exits.
     Ok(())
+}
+
+/// What the handlers share: an HTTP client for outgoing calls and the database.
+#[derive(Clone)]
+struct AppState {
+    http: ClientWithMiddleware,
+    database: SqlitePool,
+}
+
+/// Creates an in-memory SQLite database with two users. One connection, because
+/// every SQLite connection to `:memory:` has a database of its own.
+async fn database() -> Result<SqlitePool, sqlx::Error> {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await?;
+
+    sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO users VALUES (1, 'Ada Lovelace', 'ada@example.com'), \
+         (2, 'Grace Hopper', 'grace@example.com')",
+    )
+    .execute(&pool)
+    .await?;
+
+    Ok(pool)
 }
 
 /// An error type of this app, to show how Flare names exception classes.
@@ -152,21 +187,48 @@ async fn save_order(order_id: u32) {
     tracing::info!(order_id, "order saved");
 }
 
-/// Sets the user and context for this request only, then reports an error. The
-/// report shows the route `GET /users/{id}` as its entry point.
-async fn show_user(Path(id): Path<u32>) -> String {
+/// Loads the user from the database, sets the user and context for this request
+/// only, then reports an error. The queries show up as query spans in the trace,
+/// and the report shows the route `GET /users/{id}` as its entry point. An unknown
+/// user is reported as a message.
+async fn show_user(Path(id): Path<i64>, State(state): State<AppState>) -> String {
+    let (user, count) = match load_user(&state.database, id).await {
+        Ok(found) => found,
+        Err(error) => {
+            let report = flareapp::report_error(&error);
+            return format!("query failed: {error}, id: {}", display_id(report));
+        }
+    };
+
+    let Some((name, email)) = user else {
+        let report = flareapp::report_message(format!("Unknown user {id}"), Level::Warning);
+        return format!("unknown user, id: {}", display_id(report));
+    };
+
     flareapp::configure_scope(|scope| {
-        scope.set_user(
-            User::new(id.to_string())
-                .email("ada@example.com")
-                .name("Ada Lovelace"),
-        );
-        scope.set_context("profile", json!({ "tab": "orders" }));
+        scope.set_user(User::new(id.to_string()).email(email).name(name));
+        scope.set_context("users", json!({ "count": count }));
     });
 
-    let error = PaymentFailed { order_id: id };
-    let id = flareapp::report_error(&error);
-    format!("reported {error}, id: {}", display_id(id))
+    let error = PaymentFailed { order_id: 7 };
+    let report = flareapp::report_error(&error);
+    format!("reported {error}, id: {}", display_id(report))
+}
+
+/// Loads one user and counts all users, with one query each.
+async fn load_user(
+    database: &SqlitePool,
+    id: i64,
+) -> Result<(Option<(String, String)>, i64), sqlx::Error> {
+    let user = sqlx::query_as("SELECT name, email FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(database)
+        .await?;
+    let (count,) = sqlx::query_as("SELECT COUNT(*) FROM users")
+        .fetch_one(database)
+        .await?;
+
+    Ok((user, count))
 }
 
 /// A reqwest client that continues the trace in outgoing calls. Build it once:
@@ -178,8 +240,8 @@ fn traced_client() -> ClientWithMiddleware {
 }
 
 /// Calls `/slow` on this app through reqwest. Both requests end up in one trace.
-async fn outgoing(State(client): State<ClientWithMiddleware>) -> String {
-    match client.get("http://127.0.0.1:3000/slow").send().await {
+async fn outgoing(State(state): State<AppState>) -> String {
+    match state.http.get("http://127.0.0.1:3000/slow").send().await {
         Ok(response) => format!("called /slow: {}", response.status()),
         Err(error) => format!("call failed: {error}"),
     }
