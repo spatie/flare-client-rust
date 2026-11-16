@@ -7,11 +7,14 @@
 //! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
 //! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
 
+use std::net::IpAddr;
+
 use serde_json::{Map, Value};
 use tracing::Span;
 use tracing::field::Empty;
 
 use flareapp_core::{EntryPoint, Scope};
+use flareapp_otlp::{AnyValue, ArrayValue};
 use flareapp_tracing::SpanExt;
 
 /// Headers whose values are replaced with `<CENSORED>`. The same defaults as the
@@ -46,6 +49,9 @@ pub struct RequestDetails {
     pub route: Option<String>,
     /// The `User-Agent` header.
     pub user_agent: Option<String>,
+    /// The IP address of the client, from [`client_address`]. `None` when it is
+    /// unknown or censored.
+    pub client_address: Option<String>,
     /// The `traceparent` header of a caller that continues its trace.
     pub traceparent: Option<String>,
     /// All headers, from [`redact_headers`].
@@ -85,6 +91,9 @@ impl RequestDetails {
         if let Some(user_agent) = self.user_agent {
             scope.set_attribute("user_agent.original", user_agent);
         }
+        if let Some(client_address) = self.client_address {
+            scope.set_attribute("client.address", client_address);
+        }
         if let Some(route) = self.route {
             scope.set_attribute("http.route", route);
         }
@@ -100,6 +109,9 @@ impl RequestDetails {
     /// The span is always a root (`parent: None`), so a span around the whole
     /// server doesn't swallow every request. It continues the trace of the
     /// `traceparent` header. Record the response with [`record_status`].
+    ///
+    /// Each header becomes an `http.request.header.<name>` attribute, the
+    /// OpenTelemetry name, with sensitive values redacted.
     pub fn span(&self) -> Span {
         let span = tracing::info_span!(
             parent: None,
@@ -117,14 +129,38 @@ impl RequestDetails {
             flare.framework.name = self.framework,
             url.full = %self.url,
             url.path = %self.path,
+            user_agent.original = self.user_agent.as_deref(),
+            client.address = self.client_address.as_deref(),
         );
 
         if let Some(traceparent) = &self.traceparent {
             span.set_parent_from_traceparent(traceparent);
         }
 
+        for (name, value) in &self.headers {
+            if let Some(value) = value.as_str() {
+                // OpenTelemetry sends a list of values. Repeated headers are
+                // already joined into one value.
+                let values = AnyValue::Array(ArrayValue {
+                    values: vec![AnyValue::from(value)],
+                });
+                span.set_attribute(format!("http.request.header.{name}"), values);
+            }
+        }
+
         span
     }
+}
+
+/// Returns the IP address of a client for [`RequestDetails::client_address`].
+///
+/// Returns `None` when Flare isn't running, or when
+/// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on.
+/// An IPv4 address that the server got as an IPv6 address, like
+/// `::ffff:192.0.2.1`, is sent as IPv4.
+pub fn client_address(ip: IpAddr) -> Option<String> {
+    let client = flareapp_core::current()?;
+    (!client.censors_client_ips()).then(|| ip.to_canonical().to_string())
 }
 
 /// Records the response status on a request span. A 5xx status marks the span as

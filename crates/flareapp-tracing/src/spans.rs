@@ -135,6 +135,14 @@ impl SpanData {
         }
     }
 
+    /// Sets an attribute, or replaces it when the span already has one with that
+    /// key.
+    pub(crate) fn set_attribute(&mut self, attribute: KeyValue) {
+        if let Some(recording) = &mut self.recording {
+            recording.set_attribute(attribute.key, attribute.value);
+        }
+    }
+
     /// Adds a log line as a `log` span event.
     pub(crate) fn add_log_event(&mut self, line: &LogLine) {
         if !self.sampled {

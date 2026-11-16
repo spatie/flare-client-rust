@@ -22,6 +22,11 @@
 //!
 //! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
 //! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
+//!
+//! With the `axum` feature, the IP address of the client is sent as
+//! `client.address`. axum only knows it when the app serves with
+//! `into_make_service_with_connect_info::<SocketAddr>()`. Turn it off with
+//! `Config::censor_client_ips`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -161,6 +166,7 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         host,
         route: route(request),
         user_agent: header(headers, "user-agent"),
+        client_address: client_address(request),
         traceparent: header(headers, "traceparent"),
         headers: flareapp_web::redact_headers(
             headers
@@ -189,6 +195,21 @@ fn route<B>(request: &Request<B>) -> Option<String> {
 
 #[cfg(not(feature = "axum"))]
 fn route<B>(_request: &Request<B>) -> Option<String> {
+    None
+}
+
+/// The IP address of the client, when the app serves with
+/// `into_make_service_with_connect_info::<SocketAddr>()`.
+#[cfg(feature = "axum")]
+fn client_address<B>(request: &Request<B>) -> Option<String> {
+    let axum::extract::ConnectInfo(address) = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?;
+    flareapp_web::client_address(address.ip())
+}
+
+#[cfg(not(feature = "axum"))]
+fn client_address<B>(_request: &Request<B>) -> Option<String> {
     None
 }
 

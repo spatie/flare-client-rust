@@ -10,14 +10,15 @@ use flareapp_core::test_support::{self, FakeTransport};
 use super::*;
 
 /// Starts Flare with a recording transport and a tracing subscriber with the Flare
-/// layer, and runs `work` on an actix runtime.
-fn run<W, F>(work: W) -> FakeTransport
+/// layer, and runs `work` on an actix runtime. `configure` adds more settings.
+fn run<C, W, F>(configure: C, work: W) -> FakeTransport
 where
+    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
     W: FnOnce() -> F,
     F: Future<Output = ()>,
 {
     test_support::run(
-        |config| config.traces_sample_rate(1.0),
+        |config| configure(config.traces_sample_rate(1.0)),
         || {
             let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
             tracing::subscriber::with_default(subscriber, || {
@@ -58,8 +59,17 @@ async fn find_order() -> Result<HttpResponse, Error> {
 
 /// Sends a request for `path` through an app with the middleware.
 fn send(middleware: Middleware, path: &str) -> FakeTransport {
+    send_configured(|config| config, middleware, path)
+}
+
+/// Like [`send`], with more settings from `configure`. The request comes from the
+/// client `192.0.2.1`.
+fn send_configured<C>(configure: C, middleware: Middleware, path: &str) -> FakeTransport
+where
+    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
+{
     let path = path.to_owned();
-    run(|| async move {
+    run(configure, || async move {
         let app = actix_test::init_service(
             App::new()
                 .wrap(middleware)
@@ -77,6 +87,7 @@ fn send(middleware: Middleware, path: &str) -> FakeTransport {
         let request = actix_test::TestRequest::default()
             .method(method)
             .uri(&path)
+            .peer_addr(std::net::SocketAddr::from(([192, 0, 2, 1], 51234)))
             .insert_header(("host", "shop.test"))
             .insert_header(("user-agent", "curl/8.0"))
             .insert_header(("authorization", "Bearer secret"))
@@ -125,6 +136,47 @@ fn reports_get_the_request_data() {
     assert_eq!(attributes["server.address"], "shop.test");
     assert_eq!(attributes["user_agent.original"], "curl/8.0");
     assert_eq!(attributes["http.route"], "/users/{id}");
+    assert_eq!(attributes["client.address"], "192.0.2.1");
+}
+
+#[test]
+fn request_spans_get_the_client_data() {
+    let span = request_span("/users/7");
+
+    assert_eq!(
+        attribute(&span, "user_agent.original"),
+        Some(&text("curl/8.0"))
+    );
+    assert_eq!(attribute(&span, "client.address"), Some(&text("192.0.2.1")));
+}
+
+#[test]
+fn request_spans_get_the_request_headers() {
+    let span = request_span("/users/7");
+
+    assert_eq!(
+        attribute(&span, "http.request.header.user-agent"),
+        Some(&json!({ "arrayValue": { "values": [text("curl/8.0")] } }))
+    );
+    assert_eq!(
+        attribute(&span, "http.request.header.authorization"),
+        Some(&json!({ "arrayValue": { "values": [text("<CENSORED>")] } }))
+    );
+}
+
+#[test]
+fn client_addresses_can_be_censored() {
+    let recorder = send_configured(
+        |config| config.censor_client_ips(true),
+        middleware(),
+        "/users/7",
+    );
+
+    let report = &recorder.bodies("/v1/errors")[0]["attributes"];
+    assert!(report.get("client.address").is_none());
+    let traces = recorder.bodies("/v1/traces");
+    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(attribute(span, "client.address"), None);
 }
 
 #[test]
