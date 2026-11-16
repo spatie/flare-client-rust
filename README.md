@@ -125,6 +125,37 @@ let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
     .build();
 ```
 
+## actix-web
+
+```rust
+HttpServer::new(|| {
+    App::new()
+        .wrap(flareapp::actix::middleware())
+        .route("/users/{id}", web::get().to(show_user))
+})
+```
+
+The middleware (feature `actix`) gives each request the same as the tower middleware: its own scope, a `web` entry point with the route like `GET /users/{id}`, `flare.framework.name: actix`, and a root span when tracing is on.
+
+It also **reports server errors**: when a handler returns an error that becomes a 5xx response, Flare gets a report with the request data. Turn it off with `flareapp::actix::middleware().report_server_errors(false)`.
+
+`#[flareapp::main]` works together with `#[actix_web::main]`.
+
+## sqlx
+
+With the `tracing` integration, every sqlx query becomes a `query` span in the trace, with its SQL and the number of rows it returned. sqlx needs no extra setup.
+
+sqlx logs each query as a DEBUG event, so the event must get past your filters. A filter on the whole subscriber drops it. Put the filter on your log output only:
+
+```rust
+tracing_subscriber::registry()
+    .with(tracing_subscriber::fmt::layer().with_filter(LevelFilter::INFO))
+    .with(flareapp::tracing::layer())
+    .init();
+```
+
+Or allow the queries in the filter, like `RUST_LOG=info,sqlx::query=debug`. Then your log output also shows every query.
+
 ## `anyhow` errors
 
 `anyhow::Error` doesn't implement `std::error::Error`, so use `flareapp::anyhow::report(&error)` (feature `anyhow`). It sends the whole context chain as the message, and the stack trace `anyhow` captured, when `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` is set.
@@ -134,10 +165,11 @@ let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
 ```sh
 cargo test                       # run the tests
 cargo clippy --all-targets       # lint
-cargo run -p axum-playground     # run the test app on http://127.0.0.1:3000
+cargo run -p axum-playground     # run the axum test app on http://127.0.0.1:3000
+cargo run -p actix-playground    # run the actix and sqlx test app on http://127.0.0.1:3001
 ```
 
 CI runs formatting, clippy, docs and tests on every pull request, and fails on warnings. See `.github/workflows/ci.yml` for the exact commands.
 
-The playground reads `FLARE_KEY` and `FLARE_ENDPOINT` from `playgrounds/axum/.env`.
-Copy `playgrounds/axum/.env.example` to get started.
+Each playground reads `FLARE_KEY` and `FLARE_ENDPOINT` from the `.env` file in its folder, like `playgrounds/axum/.env`.
+Copy the `.env.example` next to it to get started.

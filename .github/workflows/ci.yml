@@ -59,7 +59,7 @@ jobs:
           tool: cargo-hack
       - uses: Swatinem/rust-cache@v2
       # Every feature alone and every pair of features, per crate.
-      - run: cargo hack clippy --workspace --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
+      - run: cargo hack clippy --workspace --exclude actix-playground --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
 
   msrv:
     name: Minimum Rust version
@@ -76,9 +76,9 @@ jobs:
         with:
           tool: cargo-hack
       - uses: Swatinem/rust-cache@v2
-      # Builds with the `rust-version` from Cargo.toml. The playground isn't
-      # published, so it has no minimum version.
-      - run: cargo hack check --workspace --exclude axum-playground --rust-version --all-features --locked
+      # Builds with the `rust-version` from Cargo.toml. The playgrounds aren't
+      # published, so they have no minimum version.
+      - run: cargo hack check --workspace --exclude actix-playground --exclude axum-playground --rust-version --all-features --locked
 
   docs:
     name: Docs

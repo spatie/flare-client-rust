@@ -50,6 +50,13 @@ impl TraceBuffer {
     pub(crate) fn take(&self) -> Vec<Span> {
         mem::take(&mut *self.spans.lock().unwrap_or_else(PoisonError::into_inner))
     }
+
+    fn push(&self, span: Span) {
+        self.spans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(span);
+    }
 }
 
 /// What the layer keeps on each span.
@@ -206,39 +213,69 @@ impl SpanData {
         if !self.sampled {
             return;
         }
-        let Some(mut recording) = self.recording.take() else {
+        let Some(recording) = self.recording.take() else {
             return;
         };
 
-        // A `flare.span_type` field wins over the mapped type.
-        if !recording.has_attribute("flare.span_type")
-            && let Some(span_type) = recording.mapped_span_type(self.is_local_root)
-        {
-            recording.set_attribute("flare.span_type", span_type);
-        }
-        if self.is_local_root {
-            recording.add_entry_point();
-        }
-
-        let mut span = recording.span;
+        let mut span = recording.into_span(self.is_local_root);
         // A remote parent can change these after the span started.
         span.trace_id = self.trace_id;
         span.parent_span_id = self.parent_span_id;
-        span.flags = FLAG_SAMPLED | FLAG_HAS_IS_REMOTE;
-        if self.parent_is_remote {
-            span.flags |= FLAG_IS_REMOTE;
-        }
+        span.flags = flags(self.parent_is_remote);
         span.end_time_unix_nano = now_unix_nanos();
 
-        self.trace
-            .spans
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(span);
+        self.trace.push(span);
+    }
+
+    /// Adds a span that ended before the layer heard of it, like a sqlx query, as
+    /// a child of this span. The span gets its ids from this span.
+    pub(crate) fn add_finished_child(&self, span: Span) {
+        let started = self.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
+        if !self.sampled || started > MAX_SPANS_PER_TRACE {
+            return;
+        }
+
+        let recording = Recording {
+            span,
+            status_is_explicit: false,
+        };
+        let mut span = recording.into_span(false);
+        span.trace_id = self.trace_id;
+        span.span_id = SpanId::random();
+        span.parent_span_id = Some(self.span_id);
+        span.flags = flags(false);
+
+        self.trace.push(span);
+    }
+}
+
+/// Returns the OTLP span `flags` of a sampled span.
+fn flags(parent_is_remote: bool) -> u32 {
+    let flags = FLAG_SAMPLED | FLAG_HAS_IS_REMOTE;
+    if parent_is_remote {
+        flags | FLAG_IS_REMOTE
+    } else {
+        flags
     }
 }
 
 impl Recording {
+    /// Adds the span type, and the entry point on a local root, and returns the
+    /// OTLP span.
+    fn into_span(mut self, is_local_root: bool) -> Span {
+        // A `flare.span_type` field wins over the mapped type.
+        if !self.has_attribute("flare.span_type")
+            && let Some(span_type) = self.mapped_span_type(is_local_root)
+        {
+            self.set_attribute("flare.span_type", span_type);
+        }
+        if is_local_root {
+            self.add_entry_point();
+        }
+
+        self.span
+    }
+
     fn new(
         trace_id: TraceId,
         span_id: SpanId,

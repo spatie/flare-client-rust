@@ -57,6 +57,7 @@ const INTERNAL_CRATES: &[&str] = &[
     "backtrace",
     "anyhow",
     "flareapp",
+    "flareapp_actix",
     "flareapp_core",
     "flareapp_backtrace",
     "flareapp_panic",

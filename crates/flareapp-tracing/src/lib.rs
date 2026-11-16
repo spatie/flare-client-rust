@@ -19,6 +19,8 @@
 //!   a command.
 //! - **Span events**: events at INFO or above inside a sent span are added to it as
 //!   `log` events. Errors reported inside a span become `exception` events.
+//! - **sqlx queries**: each query that sqlx logs becomes a `query` span, a child of
+//!   the span the query runs in. See [sqlx queries](#sqlx-queries).
 //!
 //! Sending logs uses your Flare log quota, so you turn it on with
 //! [`FlareLayer::send_logs`].
@@ -29,10 +31,28 @@
 //!
 //! The layer needs a subscriber built on `tracing_subscriber::registry()`, which is
 //! what `tracing_subscriber::fmt()` uses too.
+//!
+//! # sqlx queries
+//!
+//! sqlx doesn't create spans, but it logs every query as a DEBUG event with the
+//! target `sqlx::query`. The layer turns these events into `query` spans, with the
+//! SQL as the name and as `db.query.text`. This needs no setup, but the events
+//! must reach the layer:
+//!
+//! - A filter on the whole subscriber, like `.with(EnvFilter::new("info"))`, drops
+//!   DEBUG events before the layer sees them. Allow the queries, like
+//!   `info,sqlx::query=debug`, or put the filter on your log output only:
+//!   `fmt::layer().with_filter(EnvFilter::new("info"))`.
+//! - `log_statements(LevelFilter::Off)` on the sqlx connect options turns the
+//!   events off.
+//!
+//! Queries only become spans inside a sent trace. sqlx doesn't say which database
+//! it talks to, so the spans have no `db.system.name`.
 
 mod fields;
 mod propagation;
 mod spans;
+mod sqlx;
 
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
@@ -45,6 +65,7 @@ use flareapp_otlp::KeyValue;
 use crate::fields::{Fields, severity};
 pub use crate::propagation::{SpanExt, current_traceparent};
 use crate::spans::SpanData;
+use crate::sqlx::Query;
 
 /// Creates the Flare layer. Add it to your `tracing_subscriber` registry.
 pub fn layer() -> FlareLayer {
@@ -167,9 +188,21 @@ where
             report: self.report_errors && level == Level::ERROR,
             breadcrumb: at_least(self.breadcrumbs),
         };
-        let span_event = at_least(self.span_events);
         let span = context.event_span(event);
-        let touches_span = span.is_some() && (span_event || level == Level::ERROR);
+
+        // A sqlx query becomes a span of its own, so it isn't also a span event.
+        let is_query = metadata.target() == sqlx::QUERY_TARGET;
+        if is_query
+            && let Some(span) = &span
+            && let Some(data) = span.extensions().get::<SpanData>()
+            && let Some(query) = Query::read(event)
+        {
+            data.add_finished_child(query.into_span());
+        }
+
+        let span_event = !is_query && at_least(self.span_events);
+        let marks_error = !is_query && level == Level::ERROR;
+        let touches_span = span.is_some() && (span_event || marks_error);
 
         if !(targets.log || targets.report || targets.breadcrumb || touches_span) {
             return;
@@ -194,7 +227,7 @@ where
             if span_event {
                 data.add_log_event(&line);
             }
-            if level == Level::ERROR {
+            if marks_error {
                 data.mark_error(&line.message);
             }
         }

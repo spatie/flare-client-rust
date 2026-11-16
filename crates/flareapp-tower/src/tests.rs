@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::task::Waker;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
 use flareapp_core::Report;
