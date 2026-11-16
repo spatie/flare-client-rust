@@ -22,8 +22,9 @@ const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
 /// }
 /// ```
 ///
-/// - Configuration comes from the `FLARE_*` environment variables or the `.env`
-///   file, the name and version of your crate, and these arguments:
+/// - Configuration comes from the environment variables or the `.env` file (see
+///   `flareapp::Config::new`), the name and version of your crate, and these
+///   arguments:
 ///   - `environment = "production"`
 ///   - `traces_sample_rate = 0.1`
 ///   - `debug = true`

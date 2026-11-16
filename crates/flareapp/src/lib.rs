@@ -57,8 +57,8 @@
 //!   has the line where it was made.
 //! - `panic` (default): reports panics.
 //! - `macros` (default): the `#[flareapp::main]` attribute.
-//! - `dotenv` (default): reads the `FLARE_*` settings from the `.env` file, when
-//!   the environment doesn't set them. See [`Config::new`].
+//! - `dotenv` (default): reads the settings of [`Config::new`] from the `.env`
+//!   file, when the environment doesn't set them.
 //! - `tracing`: sends `tracing` spans as traces, and events as logs and
 //!   breadcrumbs. sqlx queries become query spans. See the `flareapp::tracing`
 //!   module.
