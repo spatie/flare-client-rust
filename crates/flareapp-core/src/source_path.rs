@@ -80,9 +80,12 @@ mod tests {
 
     #[test]
     fn relative_files_are_joined_with_the_root() {
+        let file = absolute(Some("/code/shop"), "crates/app/src/main.rs");
+
+        // `Path` compares components, so the `\` that Windows joins with matches `/`.
         assert_eq!(
-            absolute(Some("/code/shop"), "crates/app/src/main.rs"),
-            "/code/shop/crates/app/src/main.rs"
+            Path::new(&file),
+            Path::new("/code/shop/crates/app/src/main.rs")
         );
     }
 

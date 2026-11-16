@@ -354,6 +354,7 @@ fn debug_name(debug: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::path::Path;
 
     use super::*;
 
@@ -477,7 +478,11 @@ mod tests {
         report.attach(Scope::default(), None, Some("/code/shop"));
         report.resolve_frames();
 
-        assert_eq!(report.frames()[0].file, "/code/shop/crates/app/src/main.rs");
+        // `Path` compares components, so the `\` that Windows joins with matches `/`.
+        assert_eq!(
+            Path::new(&report.frames()[0].file),
+            Path::new("/code/shop/crates/app/src/main.rs")
+        );
     }
 
     #[test]
