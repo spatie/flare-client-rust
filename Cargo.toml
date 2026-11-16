@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "playgrounds/axum"]
+members = ["crates/*", "playgrounds/actix", "playgrounds/axum"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ keywords = ["flare", "error-reporting", "opentelemetry", "logging", "tracing"]
 categories = ["development-tools::debugging"]
 
 [workspace.dependencies]
+flareapp-actix = { path = "crates/flareapp-actix", version = "0.1.0" }
 flareapp-backtrace = { path = "crates/flareapp-backtrace", version = "0.1.0" }
 flareapp-anyhow = { path = "crates/flareapp-anyhow", version = "0.1.0" }
 flareapp-core = { path = "crates/flareapp-core", version = "0.1.0" }
@@ -23,7 +24,9 @@ flareapp-panic = { path = "crates/flareapp-panic", version = "0.1.0" }
 flareapp-reqwest = { path = "crates/flareapp-reqwest", version = "0.1.0" }
 flareapp-tower = { path = "crates/flareapp-tower", version = "0.1.0" }
 flareapp-tracing = { path = "crates/flareapp-tracing", version = "0.1.0" }
+flareapp-web = { path = "crates/flareapp-web", version = "0.1.0" }
 
+actix-web = { version = "4.17.0", default-features = false }
 anyhow = "1.0.104"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }

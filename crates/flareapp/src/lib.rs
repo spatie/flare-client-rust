@@ -58,13 +58,16 @@
 //! - `panic` (default): reports panics.
 //! - `macros` (default): the `#[flareapp::main]` attribute.
 //! - `tracing`: sends `tracing` spans as traces, and events as logs and
-//!   breadcrumbs. See the `flareapp::tracing` module.
+//!   breadcrumbs. sqlx queries become query spans. See the `flareapp::tracing`
+//!   module.
 //! - `log`: sends `log` records as logs and breadcrumbs, see the `flareapp::log` module. Only needed
 //!   when your app doesn't use `tracing`.
 //! - `tower`: middleware that gives each request its own scope and root span. See
 //!   the `flareapp::tower` module.
 //! - `axum`: `tower`, plus the route name (`GET /users/{id}`) for axum apps. Axum
 //!   itself is detected without this feature.
+//! - `actix`: actix-web middleware that gives each request its own scope and root
+//!   span, and reports server errors. See the `flareapp::actix` module.
 //! - `reqwest`: continues traces in outgoing reqwest calls. See the
 //!   `flareapp::reqwest` module.
 //! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module.
@@ -109,6 +112,12 @@ pub mod log {
 #[cfg(feature = "tower")]
 pub mod tower {
     pub use flareapp_tower::{RequestLayer, RequestService, ResponseFuture, layer};
+}
+
+/// actix-web middleware for Flare. See the `flareapp-actix` crate.
+#[cfg(feature = "actix")]
+pub mod actix {
+    pub use flareapp_actix::{Middleware, MiddlewareService, ResponseFuture, middleware};
 }
 
 /// Continues traces in outgoing reqwest calls. See the `flareapp-reqwest` crate.

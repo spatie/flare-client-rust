@@ -29,25 +29,12 @@ use std::task::{Context, Poll};
 
 use http::{HeaderMap, Request, Response};
 use pin_project_lite::pin_project;
-use serde_json::{Map, Value};
 use tower_layer::Layer;
 use tower_service::Service;
 use tracing::Span;
-use tracing::field::Empty;
 
-use flareapp_core::{EntryPoint, Scope, ScopeFutureExt, WithScope};
-use flareapp_tracing::SpanExt;
-
-/// Headers whose values are replaced with `<CENSORED>`. The same defaults as the
-/// PHP client.
-const REDACTED_HEADERS: &[&str] = &[
-    "authorization",
-    "cookie",
-    "set-cookie",
-    "api-key",
-    "x-csrf-token",
-    "x-xsrf-token",
-];
+use flareapp_core::{ScopeFutureExt, WithScope};
+use flareapp_web::RequestDetails;
 
 /// Creates the Flare middleware.
 pub fn layer() -> RequestLayer {
@@ -98,7 +85,7 @@ where
     }
 
     fn call(&mut self, request: Request<B>) -> Self::Future {
-        let details = RequestDetails::read(&request, self.framework);
+        let details = request_details(&request, self.framework);
         let span = details.span();
         let future = span.in_scope(|| self.inner.call(request));
 
@@ -132,15 +119,9 @@ where
 
         match &result {
             Poll::Ready(Ok(response)) => {
-                let status = response.status().as_u16();
-                this.span.record("http.response.status_code", status);
-                if status >= 500 {
-                    this.span.record("otel.status_code", "error");
-                }
+                flareapp_web::record_status(this.span, response.status().as_u16());
             }
-            Poll::Ready(Err(_)) => {
-                this.span.record("otel.status_code", "error");
-            }
+            Poll::Ready(Err(_)) => flareapp_web::record_failure(this.span),
             Poll::Pending => {}
         }
 
@@ -148,121 +129,45 @@ where
     }
 }
 
-/// The parts of a request that Flare sends.
-#[derive(Debug)]
-struct RequestDetails {
-    method: String,
-    url: String,
-    path: String,
-    query: Option<String>,
-    scheme: String,
-    host: Option<String>,
-    route: Option<String>,
-    user_agent: Option<String>,
-    traceparent: Option<String>,
-    headers: Map<String, Value>,
-    framework: Option<&'static str>,
-}
+/// Reads the parts of a request that Flare sends.
+fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> RequestDetails {
+    let uri = request.uri();
+    let headers = request.headers();
 
-impl RequestDetails {
-    fn read<B>(request: &Request<B>, framework: Option<&'static str>) -> Self {
-        let uri = request.uri();
-        let headers = request.headers();
+    // Servers usually get only the path. The host and scheme come from headers.
+    let host = uri
+        .host()
+        .map(str::to_owned)
+        .or_else(|| header(headers, "host"));
+    let scheme = uri
+        .scheme_str()
+        .map(str::to_owned)
+        .or_else(|| header(headers, "x-forwarded-proto"))
+        .unwrap_or_else(|| "http".to_owned());
+    let path_and_query = uri
+        .path_and_query()
+        .map_or_else(|| uri.path().to_owned(), ToString::to_string);
+    let url = match &host {
+        Some(host) => format!("{scheme}://{host}{path_and_query}"),
+        None => path_and_query,
+    };
 
-        // Servers usually get only the path. The host and scheme come from headers.
-        let host = uri
-            .host()
-            .map(str::to_owned)
-            .or_else(|| header(headers, "host"));
-        let scheme = uri
-            .scheme_str()
-            .map(str::to_owned)
-            .or_else(|| header(headers, "x-forwarded-proto"))
-            .unwrap_or_else(|| "http".to_owned());
-        let path_and_query = uri
-            .path_and_query()
-            .map_or_else(|| uri.path().to_owned(), ToString::to_string);
-        let url = match &host {
-            Some(host) => format!("{scheme}://{host}{path_and_query}"),
-            None => path_and_query,
-        };
-
-        Self {
-            method: request.method().as_str().to_owned(),
-            url,
-            path: uri.path().to_owned(),
-            query: uri.query().map(str::to_owned),
-            scheme,
-            host,
-            route: route(request),
-            user_agent: header(headers, "user-agent"),
-            traceparent: header(headers, "traceparent"),
-            headers: redacted_headers(headers),
-            framework,
-        }
-    }
-
-    /// The scope of the request: request data as attributes, and the entry point.
-    fn into_scope(self) -> Scope {
-        let mut entry_point = EntryPoint::web(self.url.clone());
-        if let Some(route) = &self.route {
-            entry_point = entry_point
-                .handler_identifier(format!("{} {route}", self.method))
-                .handler_type("axum_route");
-        }
-
-        let mut scope = Scope::default();
-        scope.set_entry_point(entry_point);
-        scope.set_attribute("http.request.method", self.method);
-        scope.set_attribute("url.full", self.url);
-        scope.set_attribute("url.path", self.path);
-        scope.set_attribute("url.scheme", self.scheme);
-        scope.set_attribute("http.request.headers", Value::Object(self.headers));
-        if let Some(query) = self.query {
-            scope.set_attribute("url.query", query);
-        }
-        if let Some(host) = self.host {
-            scope.set_attribute("server.address", host);
-        }
-        if let Some(user_agent) = self.user_agent {
-            scope.set_attribute("user_agent.original", user_agent);
-        }
-        if let Some(route) = self.route {
-            scope.set_attribute("http.route", route);
-        }
-        if let Some(framework) = self.framework {
-            scope.set_attribute("flare.framework.name", framework);
-        }
-
-        scope
-    }
-
-    /// The root span of the request. It is always a root (`parent: None`), so a
-    /// span around the whole server doesn't swallow every request.
-    fn span(&self) -> Span {
-        let span = tracing::info_span!(
-            parent: None,
-            "request",
-            otel.name = %format_args!(
-                "{} {}",
-                self.method,
-                self.route.as_ref().unwrap_or(&self.path)
-            ),
-            otel.kind = "server",
-            otel.status_code = Empty,
-            http.request.method = %self.method,
-            http.route = self.route.as_deref(),
-            http.response.status_code = Empty,
-            flare.framework.name = self.framework,
-            url.full = %self.url,
-            url.path = %self.path,
-        );
-
-        if let Some(traceparent) = &self.traceparent {
-            span.set_parent_from_traceparent(traceparent);
-        }
-
-        span
+    RequestDetails {
+        method: request.method().as_str().to_owned(),
+        url,
+        path: uri.path().to_owned(),
+        query: uri.query().map(str::to_owned),
+        scheme,
+        host,
+        route: route(request),
+        user_agent: header(headers, "user-agent"),
+        traceparent: header(headers, "traceparent"),
+        headers: flareapp_web::redact_headers(
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes())),
+        ),
+        framework,
     }
 }
 
@@ -271,28 +176,6 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
-}
-
-/// Returns all headers as an object, with lowercase names and sensitive values
-/// replaced. A header that appears more than once is joined with `, `.
-fn redacted_headers(headers: &HeaderMap) -> Map<String, Value> {
-    let mut redacted = Map::new();
-
-    for name in headers.keys() {
-        let value = if REDACTED_HEADERS.contains(&name.as_str()) {
-            "<CENSORED>".to_owned()
-        } else {
-            headers
-                .get_all(name)
-                .iter()
-                .map(|value| String::from_utf8_lossy(value.as_bytes()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        redacted.insert(name.as_str().to_owned(), Value::from(value));
-    }
-
-    redacted
 }
 
 /// The route pattern of the request, like `/users/{id}`, when axum has routed it.

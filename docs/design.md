@@ -311,12 +311,13 @@ Tracing is off until `Config::traces_sample_rate(rate)` is set. The `flareapp-tr
 
   | Type | Set when | Flare list |
   |---|---|---|
-  | `query` | `db.system.name`, `db.query.text` or `db.statement` | Queries |
-  | `request` | kind `server` with `http.request.method` (the tower layer) | Routes |
+  | `query` | `db.system.name`, `db.query.text` or `db.statement` (sqlx queries) | Queries |
+  | `request` | kind `server` with `http.request.method` (the tower and actix middleware) | Routes |
   | `http_client` | kind `client` with `http.request.method` (the reqwest middleware) | External HTTP |
   | `operation` | a root span of kind `internal` that matches nothing above | Operations |
 
   Other spans get no type, and Flare picks one: a child span with `code.module.name` becomes a `function`, and a root span of kind `consumer` becomes a `job`. Flare stores a type it doesn't know, like the old `rust_request`, as `unknown` and never lists it. A `flare.span_type` field always wins, for example `job` from a job integration. Flare doesn't show Commands for Rust projects yet, so root spans are operations unless they set `command` themselves. The root span also gets `flare.entry_point.type` (`web` for `request`, otherwise `cli`), `flare.entry_point.value`, and `process.command` for `command`.
+- **sqlx queries**: sqlx creates no spans. It logs one DEBUG event per query, with the target `sqlx::query` and the fields `summary`, `db.statement`, `rows_returned`, `rows_affected` and `elapsed_secs` (the same in sqlx 0.7, 0.8 and 0.9). The layer turns each event into a finished `query` child span of the event's span: kind `client`, the SQL as the name (like Flare's PHP client) and as `db.query.text`, `db.response.returned_rows`, and a start time `elapsed_secs` before the event. The event doesn't become a span event, and doesn't fail the span. sqlx doesn't say which database it talks to, so there is no `db.system.name`. A filter on the whole subscriber that drops DEBUG events also drops the queries, so the docs show how to filter the log output only.
 - **Source**: every span gets `target`, `code.module.name`, `code.file.path` and `code.line.number`, the names that `tracing-opentelemetry` uses. Flare shows them in the trace viewer.
 - **Flags**: bit 0 is the sampled flag, bit 8 is always set, and bit 9 is set when the parent came from a `traceparent` header. Flare reads bit 9 to tell the first span of a service apart from a child span.
 
@@ -335,9 +336,9 @@ The resource is detected once at `init`.
 | `process.pid`, `process.executable.name`, `process.executable.path`, `process.command_args` | `std::process`, `std::env` |
 | `host.name`, `host.arch`, `os.type`, `os.version` | system calls |
 | `flare.language.name` / `.version` | `rust` and the compiler version, the same as `process.runtime.version`. A backend that does not have `rust` in its language enum crashes report processing after a 201. |
-| `flare.entry_point.*` | `type` is `web` (tower layer), `cli` (default) or `queue`; plus `value` and `handler.*` with a `rust_` prefix for `handler.type`, as the docs ask |
+| `flare.entry_point.*` | `type` is `web` (tower and actix middleware), `cli` (default) or `queue`; plus `value` and `handler.*` with a `rust_` prefix for `handler.type`, as the docs ask |
 
-**Per-request data** comes from the web integration (feature `tower`, which works with axum):
+**Per-request data** comes from the web integrations (feature `tower`, which works with axum, and feature `actix`). Both read the request into `flareapp-web`, so they send the same attributes:
 - **Request**: `http.request.method`, `url.full`, `url.path`, `url.query`, `http.route`, `client.address`, `user_agent.original`, request headers.
 - **Response**: `http.response.status_code`.
 
@@ -378,7 +379,7 @@ A `Scope` holds the user, context, glows, log breadcrumbs, attributes (like requ
 
 - **App-wide**: `configure_scope` outside any other scope changes the scope every report gets.
 - **Sync code**: a thread-local stack. `with_scope(|scope| …, || work())` pushes a scope for one unit of work.
-- **Async code**: `future.with_flare_scope(scope)` (`ScopeFutureExt`) installs the scope on the current thread for every poll and takes it back after, so it follows the request across `.await` points and threads. It works with any runtime. The tower middleware uses it for every request.
+- **Async code**: `future.with_flare_scope(scope)` (`ScopeFutureExt`) installs the scope on the current thread for every poll and takes it back after, so it follows the request across `.await` points and threads. It works with any runtime. The tower and actix middleware use it for every request.
 
 ## 12. Crate layout
 
@@ -403,7 +404,11 @@ crates/
   flareapp-anyhow/      anyhow support                                    (phase 5)
   flareapp-tower/       tower / axum middleware                           (phase 5)
   flareapp-reqwest/     traceparent for outgoing reqwest calls            (phase 5)
-playgrounds/axum/       test app, publish = false
+  flareapp-actix/       actix-web middleware                              (phase 7)
+  flareapp-web/         request data and request span, shared by the
+                        tower and actix middleware                        (phase 7)
+playgrounds/axum/       axum test app, publish = false
+playgrounds/actix/      actix-web and sqlx test app, publish = false
 ```
 
 **Who depends on whom:**
@@ -414,7 +419,7 @@ flareapp ──► flareapp-core ──► flareapp-otlp
    └──► integrations (panic, tracing, …) ──┘
 ```
 
-- Applications depend only on `flareapp`. Integrations depend on `flareapp-core`. The one exception: `flareapp-panic` uses `flareapp-backtrace` to capture the stack, as in Sentry.
+- Applications depend only on `flareapp`. Integrations depend on `flareapp-core`. The exceptions: `flareapp-panic`, `flareapp-anyhow` and `flareapp-actix` use `flareapp-backtrace` to capture the stack, as in Sentry, and `flareapp-tower` and `flareapp-actix` share their request handling through `flareapp-web`.
 - `flareapp-core` exposes `Client` and `current()` for integrations. That is public API, so we keep it small.
 - The Flare error report (phase 2) lives in `flareapp-core`, because it is Flare's own format, not OTLP.
 
@@ -422,12 +427,14 @@ flareapp ──► flareapp-core ──► flareapp-otlp
 
 **Features of `flareapp`:**
 - default: `ureq`, `backtrace`, `panic`
-- optional: `tracing`, `log`, `tower`, `axum` (`tower` plus the route name), `reqwest`, `anyhow`
+- optional: `tracing` (also turns sqlx queries into spans), `log`, `tower`, `axum` (`tower` plus the route name), `actix`, `reqwest`, `anyhow`
 - later: `gzip`
 
 ### Framework detection
 
 The tower middleware recognizes axum from the Rust type of the service it wraps (under `Router::layer`, an `axum::…` type) and adds `flare.framework.name: axum` to each request's scope and root span. No feature is needed. A running program can't know the axum version, and logs don't get the framework, because their resource is fixed at `init`. Framework integrations can set both with `Config::framework(name, version)`.
+
+The actix middleware always runs inside actix, so it sets `flare.framework.name: actix` without detection. It reads the route with `match_pattern()`, which works before routing, and uses the handler type `actix_route`.
 
 ### Laravel Omega
 
@@ -439,11 +446,11 @@ The Flare team builds this client with Laravel Omega in mind: Taylor Otwell's La
 
 ### Playground app
 
-The playground lives in `playgrounds/axum/` and is a member of the workspace.
+The playgrounds live in `playgrounds/axum/` and `playgrounds/actix/`, and are members of the workspace.
 
 - **Why a separate crate.** As an `examples/` file, axum and tokio would become dev-dependencies of the SDK. As its own crate, they stay out of the SDK's dependency tree. This also matches `playgrounds/` in the JS repo.
 - **Stack:** axum 0.8, tokio 1, `tracing-subscriber`, and `dotenvy` to read `FLARE_KEY` from a `.env` file. `.env` is git-ignored.
-- **Run:** `cargo run -p axum-playground`.
+- **Run:** `cargo run -p axum-playground`, on port 3000.
 
 Each route triggers one SDK feature, so we can check the result in Flare by hand:
 
@@ -459,6 +466,15 @@ Each route triggers one SDK feature, so we can check the result in Flare by hand
 | `GET /outgoing` | outgoing HTTP call with `traceparent` | 5 |
 
 The app grows with each phase. In phase 1 it only starts, calls `init` and flushes on shutdown.
+
+The actix playground (phase 7) uses actix-web 4 and sqlx with an in-memory SQLite database. Run it with `cargo run -p actix-playground`, on port 3001.
+
+| Route | Triggers |
+|---|---|
+| `GET /` | nothing; a health check |
+| `GET /users/{id}` | two sqlx queries as query spans, the route, user and context on the scope; an unknown id reports a message |
+| `GET /error` | a handler error that becomes a 500, reported by the middleware |
+| `GET /panic` | a panic inside a handler |
 
 To check logs and traces without Flare, set `FLARE_ENDPOINT` to a local OpenTelemetry Collector with the `debug` exporter (OTLP/HTTP on port 4318). It prints every payload it receives, which also proves our output is real OTLP.
 
@@ -556,9 +572,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --lock
 cargo test --workspace --all-features --locked
 
 # Every feature alone and every pair of features, per crate.
-cargo hack clippy --workspace --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
+cargo hack clippy --workspace --exclude actix-playground --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
 # Builds with Rust 1.88, the `rust-version` in Cargo.toml.
-cargo hack check --workspace --exclude axum-playground --rust-version --all-features --locked
+cargo hack check --workspace --exclude actix-playground --exclude axum-playground --rust-version --all-features --locked
 ```
 
 The other checks only build a few feature sets. Code behind `#[cfg(feature = "…")]` can still break in a combination nobody built, like `tracing` without `backtrace`. The MSRV check proves that the `rust-version` we promise is true. It fails when we, or a dependency update, use something from a newer Rust.
@@ -583,7 +599,8 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "�
 4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`. **Done.** Decisions: tracing is off until `traces_sample_rate`; Flare's generic span types and `log` / `exception` span events; logs inside sent spans become span events.
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`, `flareapp-reqwest`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`, `/anyhow`. **Done.** Decisions: the handler type is `axum_route`; reqwest support is its own crate on `reqwest-middleware`; `anyhow` reports send the whole context chain as the message. Axum is detected automatically. Request bodies and the client IP are not captured yet.
 6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
-7. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding.
+7. **actix and sqlx** (`flareapp-actix`, `flareapp-web`, `flareapp-tracing`): actix-web middleware, sqlx queries as spans. Playground: `playgrounds/actix`. **Done.** Decisions: the actix middleware reports handler errors that become a 5xx response, on by default (`report_server_errors(false)` turns it off), like Sentry's actix integration; their exception class comes from the `Debug` output, because `actix_web::Error` hides the type. The tower and actix middleware share `flareapp-web`, so the redaction list and attribute names live in one place. sqlx support reads sqlx's own query events, so it needs no sqlx dependency and works with sqlx 0.7 to 0.9; it is always on. `flareapp-actix` asks for actix-web 4.17 or newer: 4.17 is the last version that builds with Rust 1.88.
+8. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding.
 
 ## 16. Open questions for the Flare backend
 

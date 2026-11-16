@@ -3,3 +3,5 @@
 *.snap.new
 *.pending-snap
 .DS_Store
+graphify-out/*
+!graphify-out/graph.json

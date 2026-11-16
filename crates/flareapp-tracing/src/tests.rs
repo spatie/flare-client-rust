@@ -751,3 +751,115 @@ fn keeps_at_most_1024_spans_per_trace() {
 
     assert_eq!(spans(&recorder).len(), 1024);
 }
+
+/// Sends an event like the one sqlx sends after a query, inside a `checkout` span.
+/// `statement` is empty when the SQL fits in the summary, as in sqlx. A slow query
+/// is a WARN event with a message.
+fn sqlx_query_spans(summary: &str, statement: &str, slow: bool) -> Vec<Value> {
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let elapsed = std::time::Duration::from_millis(500);
+        if slow {
+            tracing::warn!(
+                target: "sqlx::query",
+                summary,
+                db.statement = statement,
+                rows_affected = 0_u64,
+                rows_returned = 2_u64,
+                ?elapsed,
+                elapsed_secs = elapsed.as_secs_f64(),
+                "slow statement: execution time exceeded alert threshold"
+            );
+        } else {
+            tracing::debug!(
+                target: "sqlx::query",
+                summary,
+                db.statement = statement,
+                rows_affected = 0_u64,
+                rows_returned = 2_u64,
+                ?elapsed,
+                elapsed_secs = elapsed.as_secs_f64(),
+            );
+        }
+    });
+
+    spans(&recorder)
+}
+
+const LONG_QUERY: &str = "SELECT id, name FROM users WHERE id = $1";
+
+fn long_query_spans() -> Vec<Value> {
+    sqlx_query_spans(
+        "SELECT id, name FROM …",
+        &format!("\n\n{LONG_QUERY}\n"),
+        false,
+    )
+}
+
+#[test]
+fn sqlx_queries_become_query_spans() {
+    let spans = long_query_spans();
+    let query = span_named(&spans, LONG_QUERY);
+
+    assert_eq!(query["kind"], 3);
+    assert_eq!(attribute(query, "flare.span_type"), Some(&text("query")));
+    assert_eq!(attribute(query, "db.query.text"), Some(&text(LONG_QUERY)));
+}
+
+#[test]
+fn sqlx_query_spans_are_children_of_the_current_span() {
+    let spans = long_query_spans();
+    let root = span_named(&spans, "checkout");
+    let query = span_named(&spans, LONG_QUERY);
+
+    assert_eq!(query["parentSpanId"], root["spanId"]);
+    assert_eq!(query["traceId"], root["traceId"]);
+    assert_eq!(query["flags"], 0x101);
+}
+
+#[test]
+fn sqlx_query_spans_last_as_long_as_the_query() {
+    let spans = long_query_spans();
+    let query = span_named(&spans, LONG_QUERY);
+
+    let start = query["startTimeUnixNano"].as_u64().unwrap();
+    let end = query["endTimeUnixNano"].as_u64().unwrap();
+    assert_eq!(end - start, 500_000_000);
+}
+
+#[test]
+fn sqlx_query_spans_have_the_returned_rows() {
+    let spans = long_query_spans();
+    let query = span_named(&spans, LONG_QUERY);
+
+    assert_eq!(
+        attribute(query, "db.response.returned_rows"),
+        Some(&json!({ "intValue": 2 }))
+    );
+}
+
+#[test]
+fn short_sqlx_queries_use_the_summary() {
+    let spans = sqlx_query_spans("SELECT 1", "", false);
+
+    let query = span_named(&spans, "SELECT 1");
+    assert_eq!(attribute(query, "db.query.text"), Some(&text("SELECT 1")));
+}
+
+#[test]
+fn slow_sqlx_queries_are_not_also_span_events() {
+    let spans = sqlx_query_spans("SELECT 1", "", true);
+
+    let root = span_named(&spans, "checkout");
+    assert_eq!(root["events"], json!([]));
+    assert_eq!(spans.len(), 2);
+}
+
+#[test]
+fn sqlx_queries_outside_a_trace_send_nothing() {
+    let recorder = run_traced(1.0, layer(), || {
+        tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
+    });
+
+    assert_eq!(spans(&recorder), Vec::<Value>::new());
+}

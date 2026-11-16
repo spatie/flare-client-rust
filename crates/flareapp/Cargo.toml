@@ -21,11 +21,13 @@ tracing = ["dep:flareapp-tracing"]
 log = ["dep:flareapp-log"]
 tower = ["dep:flareapp-tower"]
 axum = ["tower", "flareapp-tower/axum"]
+actix = ["dep:flareapp-actix"]
 reqwest = ["tracing", "dep:flareapp-reqwest"]
 anyhow = ["dep:flareapp-anyhow", "dep:anyhow"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
+flareapp-actix = { workspace = true, optional = true }
 flareapp-anyhow = { workspace = true, optional = true }
 flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
