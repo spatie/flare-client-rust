@@ -15,8 +15,11 @@ categories.workspace = true
 testing = []
 # Sends the host's IP address and the OS name and version.
 host-details = ["dep:os_info"]
+# Reads settings from the `.env` file.
+dotenv = ["dep:dotenvy"]
 
 [dependencies]
+dotenvy = { workspace = true, optional = true }
 fastrand.workspace = true
 flareapp-otlp.workspace = true
 gethostname.workspace = true

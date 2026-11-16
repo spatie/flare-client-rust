@@ -227,12 +227,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 - **Errors returned from `main`** are reported before the program exits. Rust only promises `Debug` for that error type, so the report uses the `Error` details when the type has them (`std` errors, `Box<dyn Error>`, `anyhow::Error`) and the `Debug` text otherwise. One trait, `ReportMainError`, is implemented for `&&MainError` (boxed and `anyhow` errors), `&MainError` (types that implement `Error`) and `MainError` (everything else); Rust's method lookup picks the most specific one ("autoref specialization"). The call lives in the `__report_main_error!` macro of `flareapp`, so the app's code gets no lint warnings from it. The error is still returned, so Rust prints it and exits with code 1. The guard is dropped first, so the report is sent before the process ends.
 - **Panics** in `main` are already covered by the panic hook that `init` installs.
 - **Configuration**, from least to most specific:
-  1. `Config::new()` defaults, filled from environment variables: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`, `FLARE_ENDPOINT`, `FLARE_DEBUG`, and the standard `OTEL_EXPORTER_OTLP_PROTOCOL`. Invalid values are ignored, with a debug message.
+  1. `Config::new()` defaults, filled from environment variables: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`, `FLARE_ENDPOINT`, `FLARE_DEBUG`, and the standard `OTEL_EXPORTER_OTLP_PROTOCOL`. A variable that the environment doesn't set comes from the `.env` file (feature `dotenv`, on by default), found like `dotenvy` finds it: in the current folder or the nearest parent. Flare only reads the file, with `dotenvy::dotenv_iter()`. It never calls `set_var`, which is `unsafe` in Rust 2024 and would change the app's environment. Invalid values are ignored, with a debug message.
   2. `config!()`: the crate's name, version and application path.
   3. Attribute arguments: `#[flareapp::main(environment = "production", traces_sample_rate = 0.1, debug = true)]`.
-  4. `config = my_config`: a function `fn my_config() -> Config` that returns the starting config, instead of `config!()`. Use it for anything that needs code, like `before_send`, and to load a `.env` file first: the environment variables are read when the `Config` is created. Start it with `flareapp::config!()`. The attribute arguments still apply on top.
+  4. `config = my_config`: a function `fn my_config() -> Config` that returns the starting config, instead of `config!()`. Use it for anything that needs code, like `before_send`. Start it with `flareapp::config!()`. The attribute arguments still apply on top.
 
-  Code wins over environment variables, the same rule as Sentry: an environment variable only fills in what the code didn't set.
+  Code wins over environment variables, the same rule as Sentry: an environment variable only fills in what the code didn't set. Environment variables win over the `.env` file, so a deployment that sets them works the same with or without the file.
+- **Why Flare reads `.env` itself**: the macro starts Flare before `main` runs, so an app can't call `dotenvy::dotenv()` first in `main`. Without this, an app that does gets no error and Flare sends nothing. Sentry doesn't read `.env`, but `sentry::init` is a normal call in `main`, so loading the file on the line before it works.
 - **Compile-time checks**: unknown arguments and wrong value types are compile errors that point at the argument, with the list of valid ones.
 - **Crate path**: macro output refers to `::flareapp`. Apps that rename the dependency pass `crate = "path"`, like `serde`'s `#[serde(crate = "…")]`.
 - **No `tracing` option**: installing a `tracing` subscriber stays the app's choice.
@@ -432,7 +433,7 @@ flareapp ──► flareapp-core ──► flareapp-otlp
 **Shared settings.** The root `Cargo.toml` holds `[workspace.package]` (version, edition, MSRV, license), `[workspace.dependencies]` (every dependency version, once) and `[workspace.lints]`. Each crate takes them over with `workspace = true`. All crates share one version number.
 
 **Features of `flareapp`:**
-- default: `ureq`, `backtrace`, `panic`
+- default: `ureq`, `backtrace`, `panic`, `macros`, `dotenv`
 - optional: `tracing` (also turns sqlx queries into spans), `log`, `tower`, `axum` (`tower` plus the route name), `actix`, `reqwest`, `anyhow`, `host-details` (the host's IP address and the OS name and version)
 - later: `gzip`
 

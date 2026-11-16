@@ -12,11 +12,12 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["ureq", "backtrace", "panic", "macros"]
+default = ["ureq", "backtrace", "panic", "macros", "dotenv"]
 ureq = ["dep:ureq"]
 backtrace = ["dep:flareapp-backtrace"]
 panic = ["backtrace", "dep:flareapp-panic"]
 macros = ["dep:flareapp-macros"]
+dotenv = ["flareapp-core/dotenv"]
 tracing = ["dep:flareapp-tracing"]
 log = ["dep:flareapp-log"]
 tower = ["dep:flareapp-tower"]

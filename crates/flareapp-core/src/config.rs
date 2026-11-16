@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::debug::flare_debug;
+use crate::dotenv::DotenvFile;
 use crate::report::Report;
 use crate::transport::Transport;
 use crate::worker::RetryPolicy;
@@ -88,7 +89,7 @@ pub struct Config {
 
 impl Config {
     /// Creates a config with the default settings, filled in from these
-    /// environment variables when they are set:
+    /// environment variables, or from the `.env` file, when they are set:
     ///
     /// | Variable | Setting |
     /// |---|---|
@@ -99,10 +100,31 @@ impl Config {
     /// | `FLARE_DEBUG` | [`Config::debug`]: `true` or `1` |
     /// | `OTEL_EXPORTER_OTLP_PROTOCOL` | [`Config::otlp_protocol`]: `http/protobuf` or `http/json` |
     ///
-    /// Settings you make in code afterwards win over these variables. The variables
-    /// are read here, so load a `.env` file before calling this.
+    /// The `.env` file is the one in the current folder, or in the nearest parent
+    /// folder that has one. Flare only reads it and doesn't change the environment
+    /// of your app. This needs the `dotenv` feature of the `flareapp` crate, which is
+    /// on by default.
+    ///
+    /// An environment variable wins over the same variable in the `.env` file.
+    /// Settings you make in code afterwards win over both.
     pub fn new() -> Self {
-        Self::defaults().with_environment(|name| env::var(name).ok())
+        Self::from_sources(|name| env::var(name).ok(), &DotenvFile::find())
+    }
+
+    /// Creates a config from the defaults, the environment variables that `lookup`
+    /// reads, and the `.env` file. Tests pass their own `lookup`, so they don't
+    /// change the real environment.
+    fn from_sources<F: Fn(&str) -> Option<String>>(lookup: F, dotenv: &DotenvFile) -> Self {
+        let config =
+            Self::defaults().with_environment(|name| lookup(name).or_else(|| dotenv.get(name)));
+        if let Some(error) = dotenv.error() {
+            flare_debug!(
+                config.debug,
+                WARN,
+                "the .env file has an error, Flare ignored the rest of it: {error}"
+            );
+        }
+        config
     }
 
     fn defaults() -> Self {
@@ -341,8 +363,7 @@ impl Config {
         self
     }
 
-    /// Fills in settings from environment variables. `lookup` reads one variable;
-    /// tests pass their own, so they don't change the real environment.
+    /// Fills in settings from environment variables. `lookup` reads one variable.
     fn with_environment<F: Fn(&str) -> Option<String>>(mut self, lookup: F) -> Self {
         if let Some(key) = lookup("FLARE_KEY") {
             self = self.api_key(key);
@@ -466,6 +487,29 @@ mod tests {
     #[test]
     fn sends_protobuf_by_default() {
         assert_eq!(from([]).otlp_protocol, OtlpProtocol::HttpProtobuf);
+    }
+
+    #[test]
+    fn reads_settings_from_the_dotenv_file() {
+        let dotenv = DotenvFile::from_variables([("FLARE_KEY", "secret")]);
+        let config = Config::from_sources(|_| None, &dotenv);
+
+        assert_eq!(config.api_key_if_set(), Some("secret"));
+    }
+
+    #[test]
+    fn environment_variables_win_over_the_dotenv_file() {
+        let dotenv = DotenvFile::from_variables([
+            ("FLARE_KEY", "from-file"),
+            ("FLARE_ENVIRONMENT", "staging"),
+        ]);
+        let config = Config::from_sources(
+            |name| (name == "FLARE_KEY").then(|| "from-environment".to_owned()),
+            &dotenv,
+        );
+
+        assert_eq!(config.api_key_if_set(), Some("from-environment"));
+        assert_eq!(config.environment.as_deref(), Some("staging"));
     }
 
     #[test]
