@@ -102,8 +102,9 @@ jobs:
 
   cli-tests:
     name: CLI tests (${{ matrix.os }})
-    # The CLI tests build a small program and read its debug file, which
-    # differs per platform. Linux runs them in the `test` job.
+    # The CLI tests build a small program and read its debug file, and host
+    # details are read from a different source on each platform. Linux runs
+    # both in the `test` job.
     strategy:
       fail-fast: false
       matrix:
@@ -114,3 +115,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p flareapp-cli --locked
+      - run: cargo test -p flareapp-core --features host-details --locked
