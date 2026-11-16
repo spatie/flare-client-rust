@@ -7,7 +7,7 @@ use flareapp_otlp::{InstrumentationScope, Resource};
 
 use super::batcher::{Batchable, Batcher};
 use super::retry::{Outcome, classify};
-use crate::config::Config;
+use crate::config::{Config, OtlpProtocol};
 use crate::debug::flare_debug;
 use crate::transport::{Request, Signal, Transport};
 use crate::{SDK_NAME, SDK_VERSION, resource};
@@ -31,6 +31,7 @@ pub(super) struct Exporter {
     headers: Vec<(&'static str, String)>,
     resource: Resource,
     scope: InstrumentationScope,
+    protocol: OtlpProtocol,
     debug: bool,
 }
 
@@ -40,8 +41,6 @@ impl Exporter {
     pub(super) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: &str) -> Self {
         let headers = vec![
             ("x-api-token", api_key.to_owned()),
-            ("content-type", "application/json".to_owned()),
-            ("accept", "application/json".to_owned()),
             ("user-agent", format!("{SDK_NAME}-rust/{SDK_VERSION}")),
         ];
 
@@ -51,6 +50,7 @@ impl Exporter {
             headers,
             resource: resource::detect(config),
             scope: InstrumentationScope::new(SDK_NAME, SDK_VERSION),
+            protocol: config.otlp_protocol,
             debug: config.debug,
         }
     }
@@ -76,20 +76,22 @@ impl Exporter {
                     );
                     batcher.remove(count, now);
                 }
-                Encoded::Body { body, count } => match self.send(T::SIGNAL, body) {
-                    Outcome::Sent | Outcome::Rejected => batcher.remove(count, now),
-                    Outcome::Retry(retry_after) => {
-                        if !batcher.schedule_retry(now, retry_after) {
-                            flare_debug!(
-                                self.debug,
-                                ERROR,
-                                "gave up sending {count} {:?} record(s)",
-                                T::SIGNAL
-                            );
-                            batcher.remove(count, now);
+                Encoded::Body { body, count } => {
+                    match self.send(T::SIGNAL, T::content_type(self.protocol), body) {
+                        Outcome::Sent | Outcome::Rejected => batcher.remove(count, now),
+                        Outcome::Retry(retry_after) => {
+                            if !batcher.schedule_retry(now, retry_after) {
+                                flare_debug!(
+                                    self.debug,
+                                    ERROR,
+                                    "gave up sending {count} {:?} record(s)",
+                                    T::SIGNAL
+                                );
+                                batcher.remove(count, now);
+                            }
                         }
                     }
-                },
+                }
             }
         }
     }
@@ -102,7 +104,7 @@ impl Exporter {
         loop {
             let batch = records.get(..count).unwrap_or_default();
 
-            match T::encode(&self.resource, &self.scope, batch) {
+            match T::encode(&self.resource, &self.scope, batch, self.protocol) {
                 Ok(body) if body.len() <= MAX_BATCH_BYTES => return Encoded::Body { body, count },
                 Ok(_) if count > 1 => count /= 2,
                 Ok(_) => {
@@ -123,11 +125,16 @@ impl Exporter {
 
     /// Sends one request and decides what its response means. Prints the result
     /// when debug output is on.
-    fn send(&self, signal: Signal, body: Vec<u8>) -> Outcome {
+    fn send(&self, signal: Signal, content_type: &'static str, body: Vec<u8>) -> Outcome {
+        let mut headers = self.headers.clone();
+        // OTLP servers answer in the format of the request, so `accept` asks for it.
+        headers.push(("content-type", content_type.to_owned()));
+        headers.push(("accept", content_type.to_owned()));
+
         let request = Request {
             signal,
             url: format!("{}{}", self.endpoint, signal.path()),
-            headers: self.headers.clone(),
+            headers,
             body,
         };
 
@@ -178,6 +185,12 @@ mod tests {
         Exporter::new(&Config::new(), Arc::new(FakeTransport::default()), "key")
     }
 
+    /// An exporter that sends JSON, so tests can read the body.
+    fn json_exporter() -> Exporter {
+        let config = Config::new().otlp_protocol(OtlpProtocol::HttpJson);
+        Exporter::new(&config, Arc::new(FakeTransport::default()), "key")
+    }
+
     #[test]
     fn splits_batches_that_are_too_large() {
         let big = "x".repeat(MAX_BATCH_BYTES / 2);
@@ -203,7 +216,7 @@ mod tests {
             Trace(vec![span(&big), span("child")]),
         ];
 
-        let Encoded::Body { count, body } = exporter().encode(&traces) else {
+        let Encoded::Body { count, body } = json_exporter().encode(&traces) else {
             panic!("expected a body");
         };
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();

@@ -221,7 +221,7 @@ where
 ///
 /// Returns an error when the spans can't be turned into JSON. With these types
 /// that doesn't happen in practice.
-pub fn encode_traces<'a, I>(
+pub fn encode_traces_json<'a, I>(
     resource: &Resource,
     scope: &InstrumentationScope,
     spans: I,

@@ -38,7 +38,8 @@ pub struct Request {
     pub url: String,
     /// Header names and values. They include the API key.
     pub headers: Vec<(&'static str, String)>,
-    /// The JSON body.
+    /// The body, in the format that the `content-type` header names: JSON for
+    /// error reports, and OTLP protobuf or JSON for logs and traces.
     pub body: Vec<u8>,
 }
 

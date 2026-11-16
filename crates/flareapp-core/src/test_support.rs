@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use flareapp_otlp::{AnyValue, KeyValue, LogRecord, Severity, Span, SpanId, SpanKind, TraceId};
 
-use crate::config::Config;
+use crate::config::{Config, OtlpProtocol};
 use crate::transport::{Request, Response, Transport, TransportError};
 
 /// A fake transport for tests.
@@ -145,10 +145,15 @@ pub fn serial() -> MutexGuard<'static, ()> {
 /// Starts Flare with a [`FakeTransport`], runs `work`, flushes, stops Flare, and
 /// returns the transport with everything that was sent.
 ///
-/// The config has the API key `secret`; `configure` can change it. Tests take
-/// turns, because they share the global client.
+/// The config has the API key `secret`, and sends logs and traces as JSON, so
+/// tests can read them with [`FakeTransport::bodies`]. `configure` can change
+/// both. Tests take turns, because they share the global client.
 pub fn run<C: FnOnce(Config) -> Config, W: FnOnce()>(configure: C, work: W) -> FakeTransport {
-    run_with(configure(Config::new().api_key("secret")), work)
+    let config = Config::new()
+        .api_key("secret")
+        .otlp_protocol(OtlpProtocol::HttpJson);
+
+    run_with(configure(config), work)
 }
 
 /// Like [`run`], for a config you made yourself, like one from `flareapp::config!`.

@@ -39,8 +39,10 @@ gethostname = "1.1.0"
 http = "1.5.0"
 httpdate = "1.0.3"
 log = { version = "0.4.34", features = ["std"] }
+opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "logs"] }
 os_info = { version = "3.15.0", default-features = false }
 pin-project-lite = "0.2.17"
+prost = { version = "0.14.4", default-features = false, features = ["std"] }
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
 reqwest = { version = "0.13.5", default-features = false }
@@ -60,7 +62,6 @@ uuid = { version = "1.26.1", default-features = false }
 walkdir = "2.5.0"
 
 insta = { version = "1.49.0", features = ["json"] }
-opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "with-serde", "trace", "logs"] }
 
 # Release builds of the playground need module paths in function names, so the
 # client can remove its own frames. The README asks apps to set the same.

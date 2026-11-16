@@ -135,7 +135,7 @@ struct ScopeLogs<'a> {
 ///
 /// Returns an error when the records can't be turned into JSON. With these types
 /// that doesn't happen in practice.
-pub fn encode_logs(
+pub fn encode_logs_json(
     resource: &Resource,
     scope: &InstrumentationScope,
     records: &[LogRecord],

@@ -13,6 +13,43 @@ pub(crate) type BeforeSend = Arc<dyn Fn(&mut Report) -> bool + Send + Sync>;
 
 const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
 
+/// How logs and traces are encoded before they are sent. Set it with
+/// [`Config::otlp_protocol`].
+///
+/// Error reports don't use OTLP. They are always sent as JSON.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OtlpProtocol {
+    /// OTLP protobuf over HTTP, with the content type `application/x-protobuf`.
+    /// This is the default, as in the OpenTelemetry SDKs.
+    #[default]
+    HttpProtobuf,
+    /// OTLP/JSON over HTTP, with the content type `application/json`. You can read
+    /// these requests while you debug.
+    HttpJson,
+}
+
+impl OtlpProtocol {
+    /// Reads a protocol from its OpenTelemetry name: `http/protobuf` or
+    /// `http/json`. Returns `None` for other names, like `grpc`.
+    fn from_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "http/protobuf" => Some(Self::HttpProtobuf),
+            "http/json" => Some(Self::HttpJson),
+            _ => None,
+        }
+    }
+
+    /// Returns the value of the `content-type` header for a request body in this
+    /// protocol.
+    pub(crate) const fn content_type(self) -> &'static str {
+        match self {
+            Self::HttpProtobuf => "application/x-protobuf",
+            Self::HttpJson => "application/json",
+        }
+    }
+}
+
 /// Settings for the Flare client.
 ///
 /// Applications usually start with the `flareapp::config!` macro, which also sets
@@ -28,6 +65,7 @@ const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
 pub struct Config {
     pub(crate) api_key: Option<String>,
     pub(crate) endpoint: String,
+    pub(crate) otlp_protocol: OtlpProtocol,
     pub(crate) service_name: Option<String>,
     pub(crate) service_version: Option<String>,
     pub(crate) git_hash: Option<String>,
@@ -59,6 +97,7 @@ impl Config {
     /// | `FLARE_TRACES_SAMPLE_RATE` | [`Config::traces_sample_rate`], like `0.1` |
     /// | `FLARE_ENDPOINT` | [`Config::endpoint`] |
     /// | `FLARE_DEBUG` | [`Config::debug`]: `true` or `1` |
+    /// | `OTEL_EXPORTER_OTLP_PROTOCOL` | [`Config::otlp_protocol`]: `http/protobuf` or `http/json` |
     ///
     /// Settings you make in code afterwards win over these variables. The variables
     /// are read here, so load a `.env` file before calling this.
@@ -70,6 +109,7 @@ impl Config {
         Self {
             api_key: None,
             endpoint: DEFAULT_ENDPOINT.to_owned(),
+            otlp_protocol: OtlpProtocol::default(),
             service_name: None,
             service_version: None,
             git_hash: None,
@@ -108,6 +148,16 @@ impl Config {
         let mut endpoint = endpoint.into();
         endpoint.truncate(endpoint.trim_end_matches('/').len());
         self.endpoint = endpoint;
+        self
+    }
+
+    /// Sets how logs and traces are encoded. The default is
+    /// [`OtlpProtocol::HttpProtobuf`].
+    ///
+    /// Use [`OtlpProtocol::HttpJson`] when you want to read the requests, or for a
+    /// server that only accepts OTLP/JSON. Error reports are always sent as JSON.
+    pub fn otlp_protocol(mut self, protocol: OtlpProtocol) -> Self {
+        self.otlp_protocol = protocol;
         self
     }
 
@@ -306,6 +356,16 @@ impl Config {
         if let Some(debug) = lookup("FLARE_DEBUG") {
             self.debug = matches!(debug.trim(), "true" | "1");
         }
+        if let Some(name) = lookup("OTEL_EXPORTER_OTLP_PROTOCOL") {
+            match OtlpProtocol::from_name(&name) {
+                Some(protocol) => self.otlp_protocol = protocol,
+                None => flare_debug!(
+                    self.debug,
+                    WARN,
+                    "OTEL_EXPORTER_OTLP_PROTOCOL is not http/protobuf or http/json, ignored: {name}"
+                ),
+            }
+        }
         if let Some(rate) = lookup("FLARE_TRACES_SAMPLE_RATE") {
             match rate.trim().parse::<f64>() {
                 Ok(rate) => self = self.traces_sample_rate(rate),
@@ -336,6 +396,7 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("api_key", &self.api_key.as_ref().map(|_| "<hidden>"))
             .field("endpoint", &self.endpoint)
+            .field("otlp_protocol", &self.otlp_protocol)
             .field("service_name", &self.service_name)
             .field("service_version", &self.service_version)
             .field("git_hash", &self.git_hash)
@@ -378,6 +439,7 @@ mod tests {
             ("FLARE_TRACES_SAMPLE_RATE", "0.25"),
             ("FLARE_ENDPOINT", "http://localhost:4318/"),
             ("FLARE_DEBUG", "1"),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
         ]);
 
         assert_eq!(config.api_key_if_set(), Some("secret"));
@@ -385,6 +447,7 @@ mod tests {
         assert!((config.traces_sample_rate - 0.25).abs() < f64::EPSILON);
         assert_eq!(config.endpoint, "http://localhost:4318");
         assert!(config.debug);
+        assert_eq!(config.otlp_protocol, OtlpProtocol::HttpJson);
     }
 
     #[test]
@@ -392,10 +455,17 @@ mod tests {
         let config = from([
             ("FLARE_TRACES_SAMPLE_RATE", "often"),
             ("FLARE_DEBUG", "yes"),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
         ]);
 
         assert!(config.traces_sample_rate.abs() < f64::EPSILON);
         assert!(!config.debug);
+        assert_eq!(config.otlp_protocol, OtlpProtocol::HttpProtobuf);
+    }
+
+    #[test]
+    fn sends_protobuf_by_default() {
+        assert_eq!(from([]).otlp_protocol, OtlpProtocol::HttpProtobuf);
     }
 
     #[test]
