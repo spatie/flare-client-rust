@@ -36,7 +36,7 @@ expression: value
                 {
                   "key": "flare.span_type",
                   "value": {
-                    "stringValue": "rust_request"
+                    "stringValue": "request"
                   }
                 },
                 {
@@ -71,7 +71,7 @@ expression: value
                   "timeUnixNano": 1761645600001000000
                 }
               ],
-              "flags": 1,
+              "flags": 257,
               "kind": 2,
               "links": [],
               "name": "GET /users/{id}",
@@ -89,7 +89,7 @@ expression: value
                 {
                   "key": "flare.span_type",
                   "value": {
-                    "stringValue": "rust_query"
+                    "stringValue": "query"
                   }
                 },
                 {
@@ -128,7 +128,7 @@ expression: value
               "droppedLinksCount": 0,
               "endTimeUnixNano": 1761645600004000000,
               "events": [],
-              "flags": 1,
+              "flags": 257,
               "kind": 3,
               "links": [
                 {

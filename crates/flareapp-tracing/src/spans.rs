@@ -26,6 +26,17 @@ const MAX_ATTRIBUTES: usize = 128;
 /// The most events a span keeps.
 const MAX_EVENTS: usize = 128;
 
+/// Bit 0 of the OTLP span `flags`: the W3C flag that says the trace is sampled.
+const FLAG_SAMPLED: u32 = 0x01;
+
+/// Bit 8 of the OTLP span `flags`. It says that bit 9 is filled in.
+const FLAG_HAS_IS_REMOTE: u32 = 0x100;
+
+/// Bit 9 of the OTLP span `flags`. It says that the parent span is in another
+/// process, like the service that sent an incoming request. Flare reads it to tell
+/// the first span of a service apart from a child span.
+const FLAG_IS_REMOTE: u32 = 0x200;
+
 /// The finished spans of one trace in this process. They wait here until the
 /// local root closes, and then go out together.
 #[derive(Debug, Default)]
@@ -47,6 +58,8 @@ pub(crate) struct SpanData {
     pub(crate) trace_id: TraceId,
     pub(crate) span_id: SpanId,
     pub(crate) parent_span_id: Option<SpanId>,
+    /// The parent span is in another process. It came from a `traceparent` header.
+    pub(crate) parent_is_remote: bool,
     pub(crate) sampled: bool,
     /// The first span of the trace in this process. Closing it sends the trace.
     pub(crate) is_local_root: bool,
@@ -76,6 +89,7 @@ impl SpanData {
             trace_id,
             span_id,
             parent_span_id: None,
+            parent_is_remote: false,
             sampled: fastrand::f64() < sample_rate,
             is_local_root: true,
             trace,
@@ -95,6 +109,7 @@ impl SpanData {
             trace_id: parent.trace_id,
             span_id,
             parent_span_id: Some(parent.span_id),
+            parent_is_remote: false,
             sampled: parent.sampled,
             is_local_root: false,
             trace: Arc::clone(&parent.trace),
@@ -113,7 +128,7 @@ impl SpanData {
         }
     }
 
-    /// Adds a log line as a `rust_log` span event.
+    /// Adds a log line as a `log` span event.
     pub(crate) fn add_log_event(&mut self, line: &LogLine) {
         if !self.sampled {
             return;
@@ -125,7 +140,7 @@ impl SpanData {
         recording.add_event(
             "Log entry",
             vec![
-                KeyValue::new("flare.span_event_type", "rust_log"),
+                KeyValue::new("flare.span_event_type", "log"),
                 KeyValue::new("log.message", line.message.clone()),
                 KeyValue::new("log.level", line.level().as_str()),
                 KeyValue::new(
@@ -138,8 +153,8 @@ impl SpanData {
         );
     }
 
-    /// Adds a report as a `rust_exception` span event. A panic also marks the span
-    /// as failed.
+    /// Adds a report as an `exception` span event. A panic also marks the span as
+    /// failed.
     pub(crate) fn add_exception(&mut self, report: &Report) {
         if !self.sampled {
             return;
@@ -151,7 +166,7 @@ impl SpanData {
         recording.add_event(
             format!("Exception - {}", report.exception_class()),
             vec![
-                KeyValue::new("flare.span_event_type", "rust_exception"),
+                KeyValue::new("flare.span_event_type", "exception"),
                 KeyValue::new("exception.type", report.exception_class().to_owned()),
                 KeyValue::new("exception.message", report.message().to_owned()),
                 KeyValue::new("exception.handled", report.handled()),
@@ -180,6 +195,7 @@ impl SpanData {
 
         self.trace_id = parent.trace_id;
         self.parent_span_id = Some(parent.span_id);
+        self.parent_is_remote = true;
         self.sampled = parent.sampled;
         true
     }
@@ -208,7 +224,10 @@ impl SpanData {
         // A remote parent can change these after the span started.
         span.trace_id = self.trace_id;
         span.parent_span_id = self.parent_span_id;
-        span.flags = 1;
+        span.flags = FLAG_SAMPLED | FLAG_HAS_IS_REMOTE;
+        if self.parent_is_remote {
+            span.flags |= FLAG_IS_REMOTE;
+        }
         span.end_time_unix_nano = now_unix_nanos();
 
         self.trace
@@ -244,7 +263,12 @@ impl Recording {
         attributes.record(&mut fields);
         recording.add_fields(fields.values);
 
-        recording.set_attribute("tracing.target", metadata.target().to_owned());
+        // The same names as `tracing-opentelemetry`. Flare reads them to show where
+        // a span comes from, and to type child spans as functions.
+        recording.set_attribute("target", metadata.target().to_owned());
+        if let Some(module) = metadata.module_path() {
+            recording.set_attribute("code.module.name", module.to_owned());
+        }
         if let Some(file) = metadata.file() {
             recording.set_attribute("code.file.path", file.to_owned());
         }
@@ -342,29 +366,40 @@ impl Recording {
             })
     }
 
-    /// Picks the Flare span type from the span's kind and attributes. Root spans
-    /// that match nothing become `rust_command`, so Flare treats them as a
-    /// container.
+    /// Picks the Flare span type from the span's kind and attributes.
+    ///
+    /// The types are Flare's generic types, and the rules follow the order Flare
+    /// uses for spans without a type. An `internal` root span becomes an
+    /// `operation`, which Flare lists under Operations. Other spans that match
+    /// nothing get no type, and Flare picks one itself: for example a job for a
+    /// root span of kind `consumer`.
     fn mapped_span_type(&self, is_local_root: bool) -> Option<&'static str> {
-        if self.span.kind == SpanKind::Server && self.has_attribute("http.request.method") {
-            Some("rust_request")
-        } else if self.has_attribute("db.statement") || self.has_attribute("db.query.text") {
-            Some("rust_query")
-        } else if self.span.kind == SpanKind::Client && self.has_attribute("url.full") {
-            Some("rust_http_request")
-        } else if is_local_root {
-            Some("rust_command")
+        let kind = self.span.kind;
+        let has_method = self.has_attribute("http.request.method");
+
+        if self.has_attribute("db.system.name")
+            || self.has_attribute("db.query.text")
+            || self.has_attribute("db.statement")
+        {
+            Some("query")
+        } else if kind == SpanKind::Server && has_method {
+            Some("request")
+        } else if kind == SpanKind::Client && has_method {
+            Some("http_client")
+        } else if is_local_root && kind == SpanKind::Internal {
+            Some("operation")
         } else {
             None
         }
     }
 
-    /// Adds the entry point that Flare reads from the root span of a trace: the URL
-    /// for a request, the command line otherwise.
+    /// Adds the entry point to the root span of a trace: the URL for a request,
+    /// the command line otherwise. A span typed as `command` also gets the
+    /// `process.command` that Flare groups commands by.
     fn add_entry_point(&mut self) {
         let span_type = self.string_attribute("flare.span_type");
-        let is_request = span_type == Some("rust_request");
-        let is_command = span_type == Some("rust_command");
+        let is_request = span_type == Some("request");
+        let is_command = span_type == Some("command");
 
         self.set_attribute(
             "flare.entry_point.type",

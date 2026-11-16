@@ -18,8 +18,7 @@
 //!   root span closes, so keep one root span per unit of work: a request, a job,
 //!   a command.
 //! - **Span events**: events at INFO or above inside a sent span are added to it as
-//!   `rust_log` events. Errors reported inside a span become `rust_exception`
-//!   events.
+//!   `log` events. Errors reported inside a span become `exception` events.
 //!
 //! Sending logs uses your Flare log quota, so you turn it on with
 //! [`FlareLayer::send_logs`].
@@ -86,7 +85,7 @@ impl FlareLayer {
     }
 
     /// Adds events at `level` or more serious to the span they happen in, as
-    /// `rust_log` span events. The default is INFO. `None` turns them off.
+    /// `log` span events. The default is INFO. `None` turns them off.
     pub fn span_events(mut self, level: Option<Level>) -> Self {
         self.span_events = level;
         self

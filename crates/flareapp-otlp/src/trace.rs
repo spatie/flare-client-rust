@@ -122,7 +122,9 @@ pub struct Span {
     /// The span that this span is part of. `None` for the first span of a trace.
     /// Written as `null`, because Flare requires the field.
     pub parent_span_id: Option<SpanId>,
-    /// W3C trace flags. `1` means the trace is sampled.
+    /// W3C trace flags in bits 0 to 7, where `1` means the trace is sampled.
+    /// Bit 8 says that bit 9 is filled in, and bit 9 says that the parent span is
+    /// in another process.
     pub flags: u32,
     /// A short description, like `GET /users/{id}`.
     pub name: Cow<'static, str>,

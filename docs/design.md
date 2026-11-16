@@ -305,19 +305,20 @@ Tracing is off until `Config::traces_sample_rate(rate)` is set. The `flareapp-tr
 - **Whole traces**: Flare drops a span when its parent isn't in the same payload. So finished spans wait until the local root (the first span of the trace in this process) closes, and then the whole trace goes out as one unit. Batches hold whole traces; a too-large batch is split between traces, never inside one. A span that closes after its root is lost, so the docs advise one root span per unit of work.
 - **Limits**, matching PHP and JS: 1024 spans per trace, 128 attributes per span, 128 events per span. Anything dropped is counted in the `dropped*Count` fields.
 - **Special fields**, the same as `tracing-opentelemetry`: `otel.name`, `otel.kind`, `otel.status_code`, `otel.status_description`. An `error!` event inside a span sets its status to Error, unless the status was set explicitly.
-- **Span events**: events at INFO or above inside a sent span become `rust_log` events (`log.message`, `log.level`, `log.context`). A report made inside a span adds a `rust_exception` event (`exception.type`, `exception.message`, `exception.handled`, `exception.id`); a panic also sets the span's status to Error. Core calls the layer through `set_report_listener`; the layer finds the current span through the subscriber's `Registry`.
+- **Span events**: events at INFO or above inside a sent span become `log` events (`log.message`, `log.level`, `log.context`). A report made inside a span adds an `exception` event (`exception.type`, `exception.message`, `exception.handled`, `exception.id`); a panic also sets the span's status to Error. `log` and `exception` are Flare's generic event types, so the trace viewer shows them as log and exception rows. Core calls the layer through `set_report_listener`; the layer finds the current span through the subscriber's `Registry`.
 - **Propagation**: W3C `traceparent`. `SpanExt::set_parent_from_traceparent` continues an incoming request's trace; `current_traceparent()` gives the header for an outgoing request. Outgoing flags are `01` or `00` only: the Level 2 random-id flag (`02`) would make Flare's PHP client read the trace as not sampled.
-- **Span types** (`flare.span_type`), Rust-specific. The backend adds them, with the same container and aggregation rules as the PHP types:
+- **Span types** (`flare.span_type`): Flare's generic types. Flare's backend picks the same types for stock OpenTelemetry spans (flareapp.io PR #2969), and the layer uses the same rules, in the same order:
 
-  | Type | Set when | Container |
+  | Type | Set when | Flare list |
   |---|---|---|
-  | `rust_request` | kind `server` with `http.request.method` (the tower layer, phase 5) | yes |
-  | `rust_command` | any other root span | yes |
-  | `rust_job` | set explicitly by job integrations | yes |
-  | `rust_query` | `db.statement` or `db.query.text` | no |
-  | `rust_http_request` | kind `client` with `url.full` | no |
+  | `query` | `db.system.name`, `db.query.text` or `db.statement` | Queries |
+  | `request` | kind `server` with `http.request.method` (the tower layer) | Routes |
+  | `http_client` | kind `client` with `http.request.method` (the reqwest middleware) | External HTTP |
+  | `operation` | a root span of kind `internal` that matches nothing above | Operations |
 
-  A `flare.span_type` field always wins. The root span also gets `flare.entry_point.type` (`web` for `rust_request`, otherwise `cli`), `flare.entry_point.value`, and `process.command` for `rust_command`.
+  Other spans get no type, and Flare picks one: a child span with `code.module.name` becomes a `function`, and a root span of kind `consumer` becomes a `job`. Flare stores a type it doesn't know, like the old `rust_request`, as `unknown` and never lists it. A `flare.span_type` field always wins, for example `job` from a job integration. Flare doesn't show Commands for Rust projects yet, so root spans are operations unless they set `command` themselves. The root span also gets `flare.entry_point.type` (`web` for `request`, otherwise `cli`), `flare.entry_point.value`, and `process.command` for `command`.
+- **Source**: every span gets `target`, `code.module.name`, `code.file.path` and `code.line.number`, the names that `tracing-opentelemetry` uses. Flare shows them in the trace viewer.
+- **Flags**: bit 0 is the sampled flag, bit 8 is always set, and bit 9 is set when the parent came from a `traceparent` header. Flare reads bit 9 to tell the first span of a service apart from a child span.
 
 ## 9. Resource and attributes
 
@@ -432,7 +433,7 @@ The tower middleware recognizes axum from the Rust type of the service it wraps 
 
 The Flare team builds this client with Laravel Omega in mind: Taylor Otwell's Laravel for Rust, teased in October 2026 and not released yet. Its HTTP stack and job system aren't public, so nothing here assumes them. What keeps the door open:
 
-- A future `flareapp-omega` crate can build on core, the way `laravel-flare` builds on `flare-client-php`. Core's building blocks are public: `ScopeFutureExt` for per-request and per-job scopes, `EntryPoint` (`web`, `cli`, `queue`, with a handler type like `omega_controller`), `Scope::set_attribute`, `Config::framework`, `set_report_listener`, and the `rust_job` and `rust_command` span types.
+- A future `flareapp-omega` crate can build on core, the way `laravel-flare` builds on `flare-client-php`. Core's building blocks are public: `ScopeFutureExt` for per-request and per-job scopes, `EntryPoint` (`web`, `cli`, `queue`, with a handler type like `omega_controller`), `Scope::set_attribute`, `Config::framework`, `set_report_listener`, and the `job` and `command` span types.
 - If Omega is built on tower or hyper, the tower middleware works with it as it is.
 - The public API uses Flare's PHP names (`glow`, `report_error`, `report_message`, context), so it feels familiar to Laravel developers.
 
@@ -579,7 +580,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 1. **Core** (`flareapp-otlp`, `flareapp-core`, `flareapp`): OTLP structs and encoder, config, client, worker, transport with retries, resource. Workspace setup and the playground skeleton. **Done.**
 2. **Errors and panics** (`flareapp-core`, `flareapp-backtrace`, `flareapp-panic`): `report_error`, `report_message`, scope, glows, panic hook, stack traces, Flare error encoder. Playground: `/error`, `/panic`, `/message`. **Done.**
 3. **Logs via `tracing`** (`flareapp-tracing`, `flareapp-log`): log records and breadcrumbs. The `log` bridge. Playground: `/log`. **Done.** Decisions: log sending is off until `send_logs(level)` (like PHP and JS); `error!` lines become reports only with `report_errors(true)`; the target is sent as `tracing.target` or `log.target`. Until the tower layer (phase 5) gives each request its own scope, breadcrumbs of all requests share the app-wide scope.
-4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`. **Done.** Decisions: tracing is off until `traces_sample_rate`; Rust span types and `rust_log` / `rust_exception` span events; logs inside sent spans become span events.
+4. **Traces** (`flareapp-tracing`, `flareapp-core`): spans from `tracing`, sampling, limits, `traceparent`, error-to-span linking. Playground: `/slow`. **Done.** Decisions: tracing is off until `traces_sample_rate`; Flare's generic span types and `log` / `exception` span events; logs inside sent spans become span events.
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`, `flareapp-reqwest`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`, `/anyhow`. **Done.** Decisions: the handler type is `axum_route`; reqwest support is its own crate on `reqwest-middleware`; `anyhow` reports send the whole context chain as the message. Axum is detected automatically. Request bodies and the client IP are not captured yet.
 6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
 7. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding.
@@ -589,7 +590,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 **Blocking for Rust errors to show up correctly:**
 
 1. Add `rust` to the error `Language` enum. The client sends `flare.language.name: rust` on every signal, so a backend without it crashes the job.
-2. Add the Rust span types (`rust_request`, `rust_command`, `rust_job`, `rust_query`, `rust_http_request`, section 8), with `rust_request`, `rust_command` and `rust_job` as containers and the matching aggregations. Add the event types `rust_log`, `rust_glow` and `rust_exception`, handled like `php_log`, `php_glow` and `php_exception`: on span events (a `rust_exception` that isn't handled marks the span as failed), and on the error page timeline, which must also draw `rust_log` and `rust_glow`. The Flare team plans to build this.
+2. Draw the `rust_log` and `rust_glow` events on the error page timeline. Spans and span events need no Rust types any more: the client sends Flare's generic types (section 8), which flareapp.io PR #2969 added.
 
 **Needed for the "fully OTLP" goal** (section 4.4):
 

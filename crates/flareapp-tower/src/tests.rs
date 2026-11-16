@@ -182,14 +182,14 @@ fn requests_continue_the_incoming_trace() {
 }
 
 #[test]
-fn request_spans_are_rust_request_server_spans() {
+fn request_spans_are_request_server_spans() {
     let span = request_span(200);
 
     assert_eq!(span["name"], "GET /users/7");
     assert_eq!(span["kind"], 2);
     assert_eq!(
         attribute(&span, "flare.span_type"),
-        Some(&json!({ "stringValue": "rust_request" }))
+        Some(&json!({ "stringValue": "request" }))
     );
 }
 
