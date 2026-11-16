@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use flareapp_otlp::{InstrumentationScope, Resource};
+use flareapp_otlp::{InstrumentationScope, KeyValue, Resource};
 
 use super::batcher::{Batchable, Batcher};
 use super::retry::{Outcome, classify};
@@ -53,6 +53,32 @@ impl Exporter {
             protocol: config.otlp_protocol,
             debug: config.debug,
         }
+    }
+
+    /// Adds attributes to the resource, or replaces the ones with the same key.
+    /// Batches that are sent after this get them.
+    pub(super) fn set_resource_attributes(&mut self, attributes: Vec<KeyValue>) {
+        for attribute in attributes {
+            match self
+                .resource
+                .attributes
+                .iter_mut()
+                .find(|existing| existing.key == attribute.key)
+            {
+                Some(existing) => existing.value = attribute.value,
+                None => self.resource.attributes.push(attribute),
+            }
+        }
+    }
+
+    /// Adds the framework to the resource, as `flare.framework.name` and
+    /// `flare.framework.version`.
+    pub(super) fn set_framework(&mut self, name: String, version: Option<String>) {
+        let mut attributes = vec![KeyValue::new("flare.framework.name", name)];
+        if let Some(version) = version {
+            attributes.push(KeyValue::new("flare.framework.version", version));
+        }
+        self.set_resource_attributes(attributes);
     }
 
     /// Sends batches from `batcher`, one after the other, for as long as a batch is due.

@@ -205,6 +205,10 @@ impl Config {
     ///
     /// `flareapp::config!` sets it when you build the app with `FLARE_GIT_HASH`,
     /// or on a CI that gives the commit, like GitHub Actions.
+    ///
+    /// Without a hash, Flare runs `git` in the [`Config::application_path`] when it
+    /// starts, if that folder exists. It then also sends the branch and the newest
+    /// tag.
     pub fn git_hash<S: Into<String>>(mut self, hash: S) -> Self {
         let hash = hash.into();
         let hash = hash.trim();

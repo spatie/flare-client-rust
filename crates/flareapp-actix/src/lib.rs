@@ -20,7 +20,9 @@
 //! - **Gives the request its own scope**, so error reports get the request data, and
 //!   the user, context and breadcrumbs of one request don't mix with others.
 //! - **Sets the entry point**: `web`, with the URL, and with the route like
-//!   `GET /users/{id}`. Requests also get `flare.framework.name: actix`.
+//!   `GET /users/{id}`. Requests also get `flare.framework.name: actix`, and so
+//!   does the resource, so Flare shows the framework with every error, log and
+//!   trace.
 //! - **Reports server errors**: when a handler returns an error that becomes a 5xx
 //!   response, the error is reported. Turn this off with
 //!   [`Middleware::report_server_errors`].
@@ -96,6 +98,10 @@ where
     type Future = Ready<Result<MiddlewareService<S>, ()>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
+        if let Some(client) = flareapp_core::current() {
+            client.set_framework("actix", None);
+        }
+
         ready(Ok(MiddlewareService {
             service,
             report_server_errors: self.report_server_errors,

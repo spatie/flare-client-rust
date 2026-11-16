@@ -286,11 +286,17 @@ fn errors_mark_the_span_as_failed() {
 /// Sends a request through an axum app with a handler that reports an error, and
 /// returns the attributes of the error report.
 fn axum_report_attributes() -> Value {
+    axum_recorder().bodies("/v1/errors")[0]["attributes"].clone()
+}
+
+/// Sends a request through an axum app with a handler that reports an error, and
+/// returns what Flare sent.
+fn axum_recorder() -> FakeTransport {
     use axum::Router;
     use axum::routing::get;
     use tower::ServiceExt;
 
-    let recorder = run(|| {
+    run(|| {
         let app: Router = Router::new()
             .route(
                 "/users/{id}",
@@ -311,14 +317,35 @@ fn axum_report_attributes() -> Value {
             .body(axum::body::Body::empty())
             .unwrap();
         block_on(app.oneshot(request)).unwrap();
-    });
-
-    recorder.bodies("/v1/errors")[0]["attributes"].clone()
+    })
 }
 
 #[test]
 fn axum_apps_are_detected() {
     assert_eq!(axum_report_attributes()["flare.framework.name"], "axum");
+}
+
+#[test]
+fn axum_apps_set_the_framework_on_the_resource() {
+    let traces = axum_recorder().bodies("/v1/traces");
+    let resource = &traces[0]["resourceSpans"][0]["resource"];
+
+    assert_eq!(
+        attribute(resource, "flare.framework.name"),
+        Some(&json!({ "stringValue": "axum" }))
+    );
+}
+
+#[test]
+fn other_services_leave_the_resource_framework_empty() {
+    let traces = run(|| {
+        let mut service = layer().layer(ReportingHandler { status: 200 });
+        block_on(service.call(request())).unwrap();
+    })
+    .bodies("/v1/traces");
+    let resource = &traces[0]["resourceSpans"][0]["resource"];
+
+    assert_eq!(attribute(resource, "flare.framework.name"), None);
 }
 
 #[cfg(feature = "axum")]

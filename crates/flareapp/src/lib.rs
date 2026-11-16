@@ -241,6 +241,8 @@ where
 /// `CI_COMMIT_SHA` (GitLab), `CIRCLE_SHA1` (`CircleCI`) or `BITBUCKET_COMMIT`
 /// (Bitbucket). A Docker build doesn't see these variables, so pass the commit
 /// with `--build-arg` and an `ARG FLARE_GIT_HASH` line in the `Dockerfile`.
+/// Without a commit, Flare reads it with `git` when the app starts, when the
+/// folder of your `Cargo.toml` exists on that machine.
 ///
 /// ```
 /// let config = flareapp::config!().environment("production");

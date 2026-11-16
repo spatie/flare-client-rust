@@ -140,6 +140,17 @@ fn reports_get_the_request_data() {
 }
 
 #[test]
+fn the_resource_gets_the_framework() {
+    let traces = send(middleware(), "/users/7").bodies("/v1/traces");
+    let resource = &traces[0]["resourceSpans"][0]["resource"];
+
+    assert_eq!(
+        attribute(resource, "flare.framework.name"),
+        Some(&text("actix"))
+    );
+}
+
+#[test]
 fn request_spans_get_the_client_data() {
     let span = request_span("/users/7");
 

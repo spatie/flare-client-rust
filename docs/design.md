@@ -336,6 +336,7 @@ The resource is detected once at `init`.
 | `service.name` | config, or the app's package name via a macro |
 | `service.version` | config / `config!()` |
 | `git.hash` | config, or `config!()` at compile time from `FLARE_GIT_HASH` or the CI's commit variable. Flare shows its first 7 characters as the application version, in place of `service.version`. |
+| `git.branch`, `git.tag` | with `git.hash`, read by the worker thread at startup when no hash is set: it runs `git` in the application path, if that folder exists, with a 1 second limit for all commands. The tag is the newest tag in the repository, as in the PHP client. We leave out PHP's message, remote and dirty state on purpose. Not at compile time, because a proc macro that runs `git` makes Cargo rebuild the app after every commit. Production builds usually run without the source, so they rely on the compile-time hash. |
 | `deployment.environment.name` | config (also sent as `service.stage` until Flare reads the semconv name) |
 | `telemetry.sdk.name` / `.language` / `.version` | our crate name, `rust` (a defined value), our version |
 | `process.runtime.name` / `.version` | `rustc` and the compiler version, read by our build script |
@@ -440,9 +441,9 @@ flareapp ──► flareapp-core ──► flareapp-otlp
 
 ### Framework detection
 
-The tower middleware recognizes axum from the Rust type of the service it wraps (under `Router::layer`, an `axum::…` type) and adds `flare.framework.name: axum` to each request's scope and root span. No feature is needed. A running program can't know the axum version, and logs don't get the framework, because their resource is fixed at `init`. Framework integrations can set both with `Config::framework(name, version)`.
+The tower middleware recognizes axum from the Rust type of the service it wraps (under `Router::layer`, an `axum::…` type) and adds `flare.framework.name: axum` to each request's scope and root span. No feature is needed. Flare's trace view reads the framework from the resource, so the middleware also calls `Client::set_framework` when the layer is created. The worker thread adds it to the resource of every batch that it sends after that. Only the first call counts, and `Config::framework(name, version)` wins. A running program can't know the axum version, so the version stays empty.
 
-The actix middleware always runs inside actix, so it sets `flare.framework.name: actix` without detection. It reads the route with `match_pattern()`, which works before routing, and uses the handler type `actix_route`.
+The actix middleware always runs inside actix, so it sets `flare.framework.name: actix` without detection, on requests and on the resource. It reads the route with `match_pattern()`, which works before routing, and uses the handler type `actix_route`.
 
 ### Laravel Omega
 
