@@ -166,7 +166,7 @@ fn events(report: &Report) -> Vec<EventPayload> {
     events
 }
 
-/// Turns a log breadcrumb into a timeline event of type `rust_log`.
+/// Turns a log breadcrumb into a timeline event of type `log`.
 fn breadcrumb_event(breadcrumb: &Breadcrumb) -> EventPayload {
     let mut attributes = Map::new();
     attributes.insert(
@@ -183,14 +183,14 @@ fn breadcrumb_event(breadcrumb: &Breadcrumb) -> EventPayload {
     );
 
     EventPayload {
-        kind: "rust_log",
+        kind: "log",
         start_time_unix_nano: breadcrumb.time_unix_nano,
         end_time_unix_nano: None,
         attributes,
     }
 }
 
-/// Turns a glow into a timeline event of type `rust_glow`.
+/// Turns a glow into a timeline event of type `glow`.
 fn glow_event(glow: &Glow) -> EventPayload {
     let mut attributes = Map::new();
     attributes.insert("glow.name".to_owned(), Value::from(glow.name.clone()));
@@ -198,7 +198,7 @@ fn glow_event(glow: &Glow) -> EventPayload {
     attributes.insert("glow.context".to_owned(), glow.context.clone());
 
     EventPayload {
-        kind: "rust_glow",
+        kind: "glow",
         start_time_unix_nano: glow.time_unix_nano,
         end_time_unix_nano: None,
         attributes,
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn glows_become_rust_glow_events() {
+    fn glows_become_glow_events() {
         let scope = Scope {
             glows: VecDeque::from([Glow {
                 name: "cart updated".to_owned(),
@@ -499,7 +499,7 @@ mod tests {
 
         let event = &encode(&report)["events"][0];
 
-        assert_eq!(event["type"], "rust_glow");
+        assert_eq!(event["type"], "glow");
         assert!(event["startTimeUnixNano"].is_u64());
         assert!(event["endTimeUnixNano"].is_null());
         assert_eq!(event["attributes"]["glow.name"], "cart updated");
@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn breadcrumbs_become_rust_log_events_after_older_glows() {
+    fn breadcrumbs_become_log_events_after_older_glows() {
         let scope = Scope {
             glows: VecDeque::from([Glow {
                 name: "checkout started".to_owned(),
@@ -529,8 +529,8 @@ mod tests {
 
         let events = &encode(&report)["events"];
 
-        assert_eq!(events[0]["type"], "rust_glow");
-        assert_eq!(events[1]["type"], "rust_log");
+        assert_eq!(events[0]["type"], "glow");
+        assert_eq!(events[1]["type"], "log");
         assert_eq!(events[1]["attributes"]["log.message"], "payment declined");
         assert_eq!(events[1]["attributes"]["log.level"], "warning");
         assert_eq!(
