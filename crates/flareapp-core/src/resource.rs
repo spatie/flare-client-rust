@@ -2,6 +2,11 @@
 //! machine that send the data, like `service.name` and `host.name`.
 //!
 //! They are collected once, when Flare starts, and sent with every request.
+//! The `host-details` feature adds the host's IP address and the OS name and
+//! version.
+
+#[cfg(feature = "host-details")]
+mod host_details;
 
 use std::env;
 use std::path::PathBuf;
@@ -45,6 +50,9 @@ pub(crate) fn detect(config: &Config) -> Resource {
         KeyValue::new("host.arch", host_arch(env::consts::ARCH)),
         KeyValue::new("os.type", os_type(env::consts::OS)),
     ];
+
+    #[cfg(feature = "host-details")]
+    attributes.extend(host_details::attributes());
 
     if let Some(version) = &config.service_version {
         attributes.push(KeyValue::new("service.version", version.clone()));
@@ -181,6 +189,53 @@ mod tests {
         };
         assert!(name.starts_with("unknown_service"));
         assert_eq!(value(&resource, "service.version"), None);
+    }
+
+    const HOST_DETAILS: [&str; 4] = ["host.ip", "os.name", "os.version", "os.description"];
+
+    #[test]
+    fn always_sends_the_host_name_architecture_and_os_type() {
+        let resource = detect(&Config::new());
+
+        for key in ["host.name", "host.arch", "os.type"] {
+            assert!(value(&resource, key).is_some(), "{key} is missing");
+        }
+    }
+
+    #[cfg(not(feature = "host-details"))]
+    #[test]
+    fn leaves_out_host_details_without_the_feature() {
+        let resource = detect(&Config::new());
+
+        for key in HOST_DETAILS {
+            assert_eq!(value(&resource, key), None, "{key} is sent");
+        }
+    }
+
+    #[cfg(feature = "host-details")]
+    #[test]
+    fn sends_the_host_ip_as_one_string() {
+        let resource = detect(&Config::new());
+
+        let Some(AnyValue::String(ip)) = value(&resource, "host.ip") else {
+            panic!("host.ip is missing or not a string");
+        };
+        let ip: std::net::IpAddr = ip.parse().expect("host.ip is not an IP address");
+        assert!(!ip.is_loopback(), "host.ip is a loopback address");
+    }
+
+    #[cfg(feature = "host-details")]
+    #[test]
+    fn sends_no_empty_host_details() {
+        let resource = detect(&Config::new());
+
+        for key in HOST_DETAILS {
+            match value(&resource, key) {
+                None => {}
+                Some(AnyValue::String(text)) => assert!(!text.trim().is_empty(), "{key} is empty"),
+                Some(other) => panic!("{key} is not a string: {other:?}"),
+            }
+        }
     }
 
     #[test]

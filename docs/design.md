@@ -148,6 +148,7 @@ Checked against the Flare docs and the backend code (`~/srv/flareapp.io`) on 202
 | Log `severityNumber` | Always 1–24 | Flare rejects `0` (OTLP's "unspecified"). |
 | Log `flags`, `eventName` | Sent | Flare ignores them. |
 | Stage | `deployment.environment.name`, plus `service.stage` | Flare reads `service.stage`. |
+| Host IP | `host.ip` as one string, not the semconv `string[]` | Error reports carry the resource attributes, and Flare's error data types `host.ip` as a string. The PHP client also sends one string. |
 | Code location | `code.file.path`, `code.line.number` | Current semconv names. |
 | Errors | Flare error JSON on `/v1/errors` | The only error format Flare accepts. OTLP exception records come later (section 4.3). |
 
@@ -157,6 +158,7 @@ Checked against the Flare docs and the backend code (`~/srv/flareapp.io`) on 202
 - Accept **omitted default fields** (empty `attributes`, zero counts, missing `parentSpanId`).
 - Accept structured log bodies (`kvlistValue`, `arrayValue`) and `severityNumber: 0`.
 - Store log `eventName` and `flags`, and span `kind` and `links`.
+- Accept `host.ip` as `string[]`, the semconv type. Flare tells resources apart by `host.name` plus `host.ip`, so a list must still work for that.
 - Accept `Content-Encoding: gzip`. OTLP requires servers to support it. Laravel has no support today, and the worker is unknown.
 - Optional: accept protobuf (`application/x-protobuf`), the OTLP default.
 
@@ -334,7 +336,8 @@ The resource is detected once at `init`.
 | `telemetry.sdk.name` / `.language` / `.version` | our crate name, `rust` (a defined value), our version |
 | `process.runtime.name` / `.version` | `rustc` and the compiler version, read by our build script |
 | `process.pid`, `process.executable.name`, `process.executable.path`, `process.command_args` | `std::process`, `std::env` |
-| `host.name`, `host.arch`, `os.type`, `os.version` | system calls |
+| `host.name`, `host.arch`, `os.type` | `gethostname`, and the target the app was built for |
+| `host.ip`, `os.name`, `os.version`, `os.description` | only with feature `host-details`. `host.ip` is the address of the network interface with the default route: IPv4 first, then IPv6, never loopback or link-local. The OS fields come from `/etc/os-release` on Linux, `SystemVersion.plist` on macOS and the `os_info` crate on Windows. |
 | `flare.language.name` / `.version` | `rust` and the compiler version, the same as `process.runtime.version`. A backend that does not have `rust` in its language enum crashes report processing after a 201. |
 | `flare.entry_point.*` | `type` is `web` (tower and actix middleware), `cli` (default) or `queue`; plus `value` and `handler.*` with a `rust_` prefix for `handler.type`, as the docs ask |
 
@@ -427,7 +430,7 @@ flareapp ──► flareapp-core ──► flareapp-otlp
 
 **Features of `flareapp`:**
 - default: `ureq`, `backtrace`, `panic`
-- optional: `tracing` (also turns sqlx queries into spans), `log`, `tower`, `axum` (`tower` plus the route name), `actix`, `reqwest`, `anyhow`
+- optional: `tracing` (also turns sqlx queries into spans), `log`, `tower`, `axum` (`tower` plus the route name), `actix`, `reqwest`, `anyhow`, `host-details` (the host's IP address and the OS name and version)
 - later: `gzip`
 
 ### Framework detection

@@ -59,6 +59,17 @@ Without the macro, start Flare yourself and keep the guard in a named variable. 
 let _flare = flareapp::init(flareapp::config!());
 ```
 
+### Host details
+
+Flare always sends the host name, the CPU architecture and the OS type, like `linux`. The `host-details` feature also sends:
+
+- **The host's IP address**: the address of the network interface that the default route uses, like `10.0.3.17`.
+- **The OS name and version**, like `Ubuntu` and `24.04`.
+
+```sh
+cargo add flareapp --features host-details
+```
+
 ### Release builds
 
 Flare resolves stack traces in your application, so release builds need debug info. Without it, frames have function names but no files or lines.

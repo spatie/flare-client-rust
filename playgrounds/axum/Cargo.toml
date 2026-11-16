@@ -8,7 +8,7 @@ publish = false
 anyhow.workspace = true
 axum = "0.8.9"
 dotenvy = "0.15.7"
-flareapp = { path = "../../crates/flareapp", features = ["tracing", "axum", "reqwest", "anyhow"] }
+flareapp = { path = "../../crates/flareapp", features = ["tracing", "axum", "reqwest", "anyhow", "host-details"] }
 reqwest.workspace = true
 reqwest-middleware.workspace = true
 serde_json.workspace = true
