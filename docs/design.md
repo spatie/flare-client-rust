@@ -98,7 +98,7 @@ OTLP/JSON rules we must follow (strict mode):
 
 - **No `previous`.** Rust error causes (`source()`) have no stack frames of their own, and the backend drops `previous` entries without frames. We don't send causes.
 - `applicationPath` is the app's `CARGO_MANIFEST_DIR`, set by `config!()`. Flare uses it to shorten file paths.
-- `events` holds the timeline: glows (`rust_glow`) and recent logs (`rust_log`). Flare drops events with unknown types when the page is shown, so these show up once the backend knows the Rust types (section 16).
+- `events` holds the timeline: glows (`glow`) and recent logs (`log`). These are Flare's generic event types, the same that spans use (section 8).
 - `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
 - **Errors have no trace link.** The backend drops `traceId` and `spanId` on errors. To link an error to a trace, we add a `php_exception` event to the active span, the same as PHP. An unhandled one also marks the span as failed.
 
@@ -614,7 +614,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 **Blocking for Rust errors to show up correctly:**
 
 1. Add `rust` to the error `Language` enum. The client sends `flare.language.name: rust` on every signal, so a backend without it crashes the job.
-2. Draw the `rust_log` and `rust_glow` events on the error page timeline. Spans and span events need no Rust types any more: the client sends Flare's generic types (section 8), which flareapp.io PR #2969 added.
+2. Draw the generic `log` and `glow` events on the error page timeline. Spans and span events need no Rust types either: the client sends Flare's generic types (section 8), which flareapp.io PR #2969 added.
 
 **Needed for the "fully OTLP" goal** (section 4.4):
 

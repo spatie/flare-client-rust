@@ -174,8 +174,8 @@ fn error_reports_show_events_from_the_breadcrumb_level_as_breadcrumbs() {
 }
 
 #[test]
-fn breadcrumbs_are_rust_log_events() {
-    assert_eq!(breadcrumb_events()[0]["type"], "rust_log");
+fn breadcrumbs_are_log_events() {
+    assert_eq!(breadcrumb_events()[0]["type"], "log");
 }
 
 #[test]
