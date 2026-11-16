@@ -41,6 +41,7 @@ Flare reads these environment variables, so your deployment can configure it. Fl
 | `FLARE_TRACES_SAMPLE_RATE` | the share of traces to send, like `0.1`; tracing is off without it |
 | `FLARE_ENDPOINT` | where to send data, if not to Flare |
 | `FLARE_DEBUG` | `true` or `1` prints what Flare does to stderr |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` sends logs and traces as OTLP/JSON instead of protobuf |
 
 Settings in code win over these variables:
 

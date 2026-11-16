@@ -3,10 +3,13 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use flareapp_otlp::{InstrumentationScope, LogRecord, Resource, Span, encode_logs, encode_traces};
+use flareapp_otlp::{
+    InstrumentationScope, LogRecord, Resource, Span, encode_logs_json, encode_logs_protobuf,
+    encode_traces_json, encode_traces_protobuf,
+};
 
 use super::retry::RetryPolicy;
-use crate::config::Config;
+use crate::config::{Config, OtlpProtocol};
 use crate::report::{Report, encode_report};
 use crate::time::later;
 use crate::transport::Signal;
@@ -27,12 +30,19 @@ pub(super) trait Batchable: Sized {
     /// [`Config::batch_interval`].
     const INTERVAL: Option<Duration> = None;
 
-    /// Turns records into the JSON body of one request.
+    /// Turns records into the body of one request. Logs and traces use
+    /// `protocol`.
     fn encode(
         resource: &Resource,
         scope: &InstrumentationScope,
         records: &[Self],
+        protocol: OtlpProtocol,
     ) -> serde_json::Result<Vec<u8>>;
+
+    /// Returns the `content-type` header for a body made by [`Batchable::encode`].
+    fn content_type(protocol: OtlpProtocol) -> &'static str {
+        protocol.content_type()
+    }
 }
 
 impl Batchable for LogRecord {
@@ -43,8 +53,12 @@ impl Batchable for LogRecord {
         resource: &Resource,
         scope: &InstrumentationScope,
         records: &[Self],
+        protocol: OtlpProtocol,
     ) -> serde_json::Result<Vec<u8>> {
-        encode_logs(resource, scope, records)
+        match protocol {
+            OtlpProtocol::HttpProtobuf => Ok(encode_logs_protobuf(resource, scope, records)),
+            OtlpProtocol::HttpJson => encode_logs_json(resource, scope, records),
+        }
     }
 }
 
@@ -59,10 +73,15 @@ impl Batchable for Report {
         resource: &Resource,
         _scope: &InstrumentationScope,
         records: &[Self],
+        _protocol: OtlpProtocol,
     ) -> serde_json::Result<Vec<u8>> {
         records
             .first()
             .map_or_else(|| Ok(Vec::new()), |report| encode_report(report, resource))
+    }
+
+    fn content_type(_protocol: OtlpProtocol) -> &'static str {
+        "application/json"
     }
 }
 
@@ -80,8 +99,14 @@ impl Batchable for Trace {
         resource: &Resource,
         scope: &InstrumentationScope,
         records: &[Self],
+        protocol: OtlpProtocol,
     ) -> serde_json::Result<Vec<u8>> {
-        encode_traces(resource, scope, records.iter().flat_map(|trace| &trace.0))
+        let spans = records.iter().flat_map(|trace| &trace.0);
+
+        match protocol {
+            OtlpProtocol::HttpProtobuf => Ok(encode_traces_protobuf(resource, scope, spans)),
+            OtlpProtocol::HttpJson => encode_traces_json(resource, scope, spans),
+        }
     }
 }
 

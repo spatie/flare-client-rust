@@ -18,8 +18,8 @@ Non-goals for v1: metrics, profiling, `no_std`, WebAssembly.
 |---|---|---|
 | Data model | Internal model **is** the OTLP data model (Resource, Span, LogRecord, AnyValue). | No translation layer. What we capture is what we send. |
 | Errors | Internally, an error is an **exception record** shaped like an OTLP log record with `exception.*` attributes (semconv 1.44). Today it is encoded as **Flare's error JSON on `/v1/errors`**. | The format matches what the PHP and JS clients send. When Flare accepts OTLP exceptions, we only add an encoder; capture code doesn't change. |
-| Wire format | Logs and traces: **one OTLP/JSON encoder.** It writes 64-bit integers as numbers and roots as `"parentSpanId": null`. Errors: the **Flare error encoder**. | Numbers and `null` are valid OTLP (receivers must accept them), and Flare's ingress accepts them today. See section 4.4. |
-| OTLP types | Our **own serde structs** that mirror the OTLP proto 1:1. `opentelemetry-proto` is used only as a dev-dependency, to validate our output. | `opentelemetry-proto` pulls in the whole OpenTelemetry SDK, serializes every default value and has 2–4 breaking releases a year. |
+| Wire format | Logs and traces: **OTLP protobuf by default.** OTLP/JSON with `Config::otlp_protocol(OtlpProtocol::HttpJson)` or `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`. The JSON encoder writes 64-bit integers as numbers and roots as `"parentSpanId": null`. Errors: the **Flare error encoder**. | `http/protobuf` is the default of the OTLP exporter spec. JSON stays for debugging and for servers that only read JSON. Numbers and `null` are valid OTLP (receivers must accept them). See section 4.4. |
+| OTLP types | Our **own structs** that mirror the OTLP proto 1:1, with serde for JSON. For protobuf, they are copied into the generated types of **`opentelemetry-proto`**, and `prost` writes the bytes. | Capture code and tests work with one small model, and we don't write protobuf ourselves. The cost: `opentelemetry-proto` always pulls in `opentelemetry` and `opentelemetry_sdk`, and it has 2–4 breaking releases a year. |
 | Instrumentation | A **`tracing` layer** is the main way we collect logs and spans. | `tracing` is the de facto standard for logging and tracing in Rust. |
 | Concurrency | **One background worker thread** fed by a bounded channel. No async runtime required. | Works in sync and async apps. The app never waits on the network. |
 | HTTP | `ureq` 3 (blocking, rustls) on the worker thread, behind a `Transport` trait. Certificates are checked against the trust store of the operating system. | Small, no tokio. The trait lets tests swap in a fake transport. The OS trust store also trusts local development certificates and company proxies. |
@@ -55,7 +55,7 @@ tracing layer (logs, spans) ────────────┤
                                         ▼
             worker thread: resolve backtraces, batch, encode
                                         │
-           OTLP/JSON encoder (logs, spans) · Flare error encoder
+   OTLP protobuf or JSON encoder (logs, spans) · Flare error encoder
                                         ▼
        transport (ureq) ──► ingress /v1/logs, /v1/traces, /v1/errors
 ```
@@ -65,6 +65,8 @@ Logs and spans become OTLP `LogRecord`s and `Span`s and are sent as they are. Er
 ### 4.2 Our OTLP structs
 
 The `otlp` module mirrors proto **v1.11.1**: `Resource`, `InstrumentationScope`, `KeyValue`, `AnyValue`, `Span`, `Span.Event`, `Span.Link`, `Status`, `LogRecord`, and the `Export*ServiceRequest` envelopes. This is about 300 lines of plain structs.
+
+For protobuf, `flareapp-otlp` copies these structs into the types of `opentelemetry-proto`. There, ids are raw bytes, a root span has an empty `parent_span_id`, and unset strings are empty. The tests decode the protobuf and read our JSON with the same official types, and both must give the same message.
 
 OTLP/JSON rules we must follow (strict mode):
 
@@ -160,7 +162,7 @@ Checked against the Flare docs and the backend code (`~/srv/flareapp.io`) on 202
 - Store log `eventName` and `flags`, and span `kind` and `links`.
 - Accept `host.ip` as `string[]`, the semconv type. Flare tells resources apart by `host.name` plus `host.ip`, so a list must still work for that.
 - Accept `Content-Encoding: gzip`. OTLP requires servers to support it. Laravel has no support today, and the worker is unknown.
-- Optional: accept protobuf (`application/x-protobuf`), the OTLP default.
+- Accept protobuf (`application/x-protobuf`), the OTLP default. The client sends it by default. flareapp.io PR #2969 adds it to the local ingress, and flare-ingress-cf-worker PR #10 to the production worker, so that worker must be live before a release.
 
 ## 5. Public API
 
@@ -225,7 +227,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 - **Errors returned from `main`** are reported before the program exits. Rust only promises `Debug` for that error type, so the report uses the `Error` details when the type has them (`std` errors, `Box<dyn Error>`, `anyhow::Error`) and the `Debug` text otherwise. One trait, `ReportMainError`, is implemented for `&&MainError` (boxed and `anyhow` errors), `&MainError` (types that implement `Error`) and `MainError` (everything else); Rust's method lookup picks the most specific one ("autoref specialization"). The call lives in the `__report_main_error!` macro of `flareapp`, so the app's code gets no lint warnings from it. The error is still returned, so Rust prints it and exits with code 1. The guard is dropped first, so the report is sent before the process ends.
 - **Panics** in `main` are already covered by the panic hook that `init` installs.
 - **Configuration**, from least to most specific:
-  1. `Config::new()` defaults, filled from environment variables: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`, `FLARE_ENDPOINT`, `FLARE_DEBUG`. Invalid values are ignored, with a debug message.
+  1. `Config::new()` defaults, filled from environment variables: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`, `FLARE_ENDPOINT`, `FLARE_DEBUG`, and the standard `OTEL_EXPORTER_OTLP_PROTOCOL`. Invalid values are ignored, with a debug message.
   2. `config!()`: the crate's name, version and application path.
   3. Attribute arguments: `#[flareapp::main(environment = "production", traces_sample_rate = 0.1, debug = true)]`.
   4. `config = my_config`: a function `fn my_config() -> Config` that returns the starting config, instead of `config!()`. Use it for anything that needs code, like `before_send`, and to load a `.env` file first: the environment variables are read when the `Config` is created. Start it with `flareapp::config!()`. The attribute arguments still apply on top.
@@ -391,7 +393,7 @@ The repo is a Cargo workspace: a set of crates that are built together, like a m
 ```
 Cargo.toml              workspace root: shared settings, lints, dependency versions
 crates/
-  flareapp-otlp/        OTLP types and JSON encoding. Depends on serde only.
+  flareapp-otlp/        OTLP types, and their protobuf and JSON encoding.
   flareapp-core/        Config, Client, global init/flush/Guard, the worker thread
                         (batcher, exporter, retry), Transport trait, resource
                         detection. No HTTP client.
@@ -586,7 +588,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "�
 
 - **Fake transport** that records payloads, the same idea as PHP's `FakeSender`.
 - **Snapshot tests** (`insta`) of the encoded JSON: OTLP logs and traces, and Flare error reports.
-- **Spec check**: deserialize our JSON with `opentelemetry-proto` (dev-dependency only), so we know the output is valid OTLP.
+- **Spec check**: deserialize our JSON and decode our protobuf with `opentelemetry-proto`, so we know the output is valid OTLP. Both must give the same message.
 - **Integration test** against a local HTTP server, for retries, `Retry-After` and flush.
 - **Docs**:
   - `///` on every public item, with examples that compile as tests.
@@ -603,7 +605,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "�
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`, `flareapp-reqwest`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`, `/anyhow`. **Done.** Decisions: the handler type is `axum_route`; reqwest support is its own crate on `reqwest-middleware`; `anyhow` reports send the whole context chain as the message. Axum is detected automatically. Request bodies and the client IP are not captured yet.
 6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
 7. **actix and sqlx** (`flareapp-actix`, `flareapp-web`, `flareapp-tracing`): actix-web middleware, sqlx queries as spans. Playground: `playgrounds/actix`. **Done.** Decisions: the actix middleware reports handler errors that become a 5xx response, on by default (`report_server_errors(false)` turns it off), like Sentry's actix integration; their exception class comes from the `Debug` output, because `actix_web::Error` hides the type. The tower and actix middleware share `flareapp-web`, so the redaction list and attribute names live in one place. sqlx support reads sqlx's own query events, so it needs no sqlx dependency and works with sqlx 0.7 to 0.9; it is always on. `flareapp-actix` asks for actix-web 4.17 or newer: 4.17 is the last version that builds with Rust 1.88.
-8. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK, protobuf encoding.
+8. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK.
 
 ## 16. Open questions for the Flare backend
 

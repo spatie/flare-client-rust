@@ -366,16 +366,19 @@ impl fmt::Debug for Guard {
 mod tests {
 
     use super::*;
+    use crate::config::OtlpProtocol;
     use crate::test_support::{FakeTransport, json, log, span};
     use crate::transport::{Response, Signal};
     use crate::worker::RetryPolicy;
 
     const WAIT: Duration = Duration::from_secs(2);
 
+    /// A config that sends logs and traces as JSON, so tests can read the bodies.
     fn config(transport: &FakeTransport) -> Config {
         Config::new()
             .api_key("secret")
             .endpoint("https://ingress.test/")
+            .otlp_protocol(OtlpProtocol::HttpJson)
             .batch_interval(Duration::from_secs(60))
             .transport(transport.clone())
             .retry(RetryPolicy {
@@ -436,6 +439,53 @@ mod tests {
         let headers = &transport.requests()[0].headers;
         assert!(headers.contains(&("x-api-token", "secret".to_owned())));
         assert!(headers.contains(&("content-type", "application/json".to_owned())));
+    }
+
+    fn content_type(request: &crate::transport::Request) -> Option<&str> {
+        request
+            .headers
+            .iter()
+            .find(|(name, _)| *name == "content-type")
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn sends_logs_and_traces_as_protobuf_by_default() {
+        let transport = FakeTransport::default();
+        let client =
+            Client::start(config(&transport).otlp_protocol(OtlpProtocol::default())).unwrap();
+
+        client.send_log(log("one"));
+        client.send_trace(vec![span()]);
+
+        assert!(client.flush(WAIT));
+        let requests = transport.requests();
+        let content_types: Vec<_> = requests.iter().map(content_type).collect();
+        assert_eq!(
+            content_types,
+            [
+                Some("application/x-protobuf"),
+                Some("application/x-protobuf")
+            ]
+        );
+    }
+
+    #[test]
+    fn sends_error_reports_as_json_with_protobuf() {
+        let transport = FakeTransport::default();
+        let client =
+            Client::start(config(&transport).otlp_protocol(OtlpProtocol::HttpProtobuf)).unwrap();
+
+        client.send_report(Report::new(
+            "my_app::PaymentFailed",
+            "payment failed",
+            std::panic::Location::caller(),
+        ));
+
+        assert!(client.flush(WAIT));
+        let requests = transport.requests();
+        assert_eq!(content_type(&requests[0]), Some("application/json"));
+        assert_eq!(json(&requests[0])["message"], "payment failed");
     }
 
     #[test]

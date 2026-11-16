@@ -31,7 +31,7 @@ pub mod test_support;
 pub use client::{
     Client, Guard, active_client, current, flush, init, is_worker_thread, set_report_listener,
 };
-pub use config::Config;
+pub use config::{Config, OtlpProtocol};
 pub use entry_point::EntryPoint;
 pub use level::Level;
 pub use log_line::{LogLine, Targets, TraceContext};

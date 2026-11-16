@@ -97,11 +97,19 @@ fn log_records() -> Vec<LogRecord> {
 }
 
 fn encoded_traces() -> Vec<u8> {
-    encode_traces(&resource(), &scope(), &[span(), child_span()]).unwrap()
+    encode_traces_json(&resource(), &scope(), &[span(), child_span()]).unwrap()
 }
 
 fn encoded_logs() -> Vec<u8> {
-    encode_logs(&resource(), &scope(), &log_records()).unwrap()
+    encode_logs_json(&resource(), &scope(), &log_records()).unwrap()
+}
+
+fn encoded_traces_protobuf() -> Vec<u8> {
+    encode_traces_protobuf(&resource(), &scope(), &[span(), child_span()])
+}
+
+fn encoded_logs_protobuf() -> Vec<u8> {
+    encode_logs_protobuf(&resource(), &scope(), &log_records())
 }
 
 #[test]
@@ -198,11 +206,13 @@ fn root_spans_have_a_null_parent() {
     assert!(root["parentSpanId"].is_null());
 }
 
-/// Checks that the official OTLP types for Rust can read the JSON we send.
+/// Checks that the official OTLP types for Rust can read the JSON and the protobuf
+/// we send, and that both hold the same data.
 mod spec {
     use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
     use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
     use opentelemetry_proto::tonic::common::v1::any_value::Value;
+    use prost::Message;
 
     use super::*;
 
@@ -259,6 +269,58 @@ mod spec {
         assert_eq!(
             records[0].body.as_ref().and_then(|body| body.value.clone()),
             Some(Value::StringValue("User logged in".to_owned()))
+        );
+    }
+
+    fn json_traces(json: &[u8]) -> ExportTraceServiceRequest {
+        serde_json::from_value(without_null_parents(json)).unwrap()
+    }
+
+    #[test]
+    fn protobuf_traces_hold_the_same_data_as_the_json() {
+        let protobuf = ExportTraceServiceRequest::decode(encoded_traces_protobuf().as_slice());
+
+        assert_eq!(protobuf.unwrap(), json_traces(&encoded_traces()));
+    }
+
+    #[test]
+    fn protobuf_logs_hold_the_same_data_as_the_json() {
+        let protobuf = ExportLogsServiceRequest::decode(encoded_logs_protobuf().as_slice());
+        let json: ExportLogsServiceRequest = serde_json::from_slice(&encoded_logs()).unwrap();
+
+        assert_eq!(protobuf.unwrap(), json);
+    }
+
+    #[test]
+    fn protobuf_root_spans_have_an_empty_parent() {
+        let request =
+            ExportTraceServiceRequest::decode(encoded_traces_protobuf().as_slice()).unwrap();
+
+        let spans = &request.resource_spans[0].scope_spans[0].spans;
+        assert_eq!(spans[0].parent_span_id, Vec::<u8>::new());
+        assert_eq!(spans[0].trace_id, TRACE_ID_BYTES);
+        assert_eq!(spans[0].flags, 0x101);
+    }
+
+    #[test]
+    fn protobuf_keeps_nested_values() {
+        let order = KeyValueList {
+            values: vec![
+                KeyValue::new("id", 7_i64),
+                KeyValue::new("items", vec!["book", "pen"]),
+            ],
+        };
+        let nested = Span {
+            attributes: vec![KeyValue::new("order", AnyValue::Kvlist(order))],
+            ..span()
+        };
+
+        let protobuf = encode_traces_protobuf(&resource(), &scope(), [&nested]);
+        let json = encode_traces_json(&resource(), &scope(), [&nested]).unwrap();
+
+        assert_eq!(
+            ExportTraceServiceRequest::decode(protobuf.as_slice()).unwrap(),
+            json_traces(&json)
         );
     }
 }

@@ -136,8 +136,9 @@ use std::error::Error;
 use std::panic::Location;
 
 pub use flareapp_core::{
-    Config, EntryPoint, Guard, Level, Report, ReportId, Request, Response, Scope, ScopeFutureExt,
-    Signal, Transport, TransportError, User, WithScope, configure_scope, flush, glow, with_scope,
+    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, Request, Response, Scope,
+    ScopeFutureExt, Signal, Transport, TransportError, User, WithScope, configure_scope, flush,
+    glow, with_scope,
 };
 
 /// Starts Flare and returns a guard that keeps it running.

@@ -28,6 +28,11 @@ impl TraceId {
     pub fn from_hex(hex: &str) -> Option<Self> {
         parse_hex(hex).map(Self).filter(|id| id.0 != [0; 16])
     }
+
+    /// Returns the 16 bytes of the id, as protobuf sends them.
+    pub(crate) fn to_vec(self) -> Vec<u8> {
+        self.0.to_vec()
+    }
 }
 
 impl SpanId {
@@ -47,6 +52,11 @@ impl SpanId {
     /// Returns `None` for anything else, and for the all-zero id.
     pub fn from_hex(hex: &str) -> Option<Self> {
         parse_hex(hex).map(Self).filter(|id| id.0 != [0; 8])
+    }
+
+    /// Returns the 8 bytes of the id, as protobuf sends them.
+    pub(crate) fn to_vec(self) -> Vec<u8> {
+        self.0.to_vec()
     }
 }
 
