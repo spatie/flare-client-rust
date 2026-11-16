@@ -11,6 +11,7 @@
 mod client;
 mod config;
 mod debug;
+mod dotenv;
 mod entry_point;
 mod level;
 mod log_line;

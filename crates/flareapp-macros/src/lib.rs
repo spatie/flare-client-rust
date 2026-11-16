@@ -22,14 +22,15 @@ const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
 /// }
 /// ```
 ///
-/// - Configuration comes from the `FLARE_*` environment variables, the name and
-///   version of your crate, and these arguments:
+/// - Configuration comes from the environment variables or the `.env` file (see
+///   `flareapp::Config::new`), the name and version of your crate, and these
+///   arguments:
 ///   - `environment = "production"`
 ///   - `traces_sample_rate = 0.1`
 ///   - `debug = true`
 ///   - `config = my_config`: a function `fn my_config() -> flareapp::Config` that
-///     returns the starting config. Use it for settings that need code, and to load a
-///     `.env` file first. Start it with `flareapp::config!()`.
+///     returns the starting config. Use it for settings that need code. Start it
+///     with `flareapp::config!()`.
 ///   - `crate = "path"`: the path to the `flareapp` crate, when you renamed it.
 /// - When `main` returns `Result` and the result is an `Err`, the error is reported
 ///   before the program exits. The error is still returned, so Rust prints it.

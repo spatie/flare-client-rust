@@ -3,7 +3,7 @@
 //! # Getting started
 //!
 //! ```no_run
-//! // Reads the API key from the `FLARE_KEY` environment variable.
+//! // Reads the API key from the `FLARE_KEY` environment variable or `.env` file.
 //! let _flare = flareapp::init(flareapp::config!().environment("production"));
 //!
 //! // Your application runs here. When `_flare` is dropped, queued data is sent
@@ -57,6 +57,8 @@
 //!   has the line where it was made.
 //! - `panic` (default): reports panics.
 //! - `macros` (default): the `#[flareapp::main]` attribute.
+//! - `dotenv` (default): reads the settings of [`Config::new`] from the `.env`
+//!   file, when the environment doesn't set them.
 //! - `tracing`: sends `tracing` spans as traces, and events as logs and
 //!   breadcrumbs. sqlx queries become query spans. See the `flareapp::tracing`
 //!   module.

@@ -1043,6 +1043,7 @@ dependencies = [
 name = "flareapp-core"
 version = "0.1.0"
 dependencies = [
+ "dotenvy",
  "fastrand",
  "flareapp-otlp",
  "gethostname",

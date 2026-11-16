@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Configuration
 
-Flare reads these environment variables, so your deployment can configure it. Flare doesn't load a `.env` file itself. To use one, load it in a `config` function before you call `flareapp::config!()`, for example with the `dotenvy` crate.
+Flare reads these environment variables, so your deployment can configure it. It also reads them from the `.env` file in the current folder or a parent folder, so you don't need the `dotenvy` crate. An environment variable wins over the `.env` file. Flare doesn't add the `.env` values to the environment of your app. To skip the `.env` file, turn off the `dotenv` feature.
 
 | Variable | Meaning |
 |---|---|
