@@ -1,7 +1,3 @@
-# WIP: Do not use yet
-
-See [`docs/design.md`](docs/design.md) for the design and the plan.
-
 # Flare client for Rust
 
 Report errors, logs and traces from Rust applications to [Flare](https://flareapp.io).
@@ -189,6 +185,8 @@ Or allow the queries in the filter, like `RUST_LOG=info,sqlx::query=debug`. Then
 `anyhow::Error` doesn't implement `std::error::Error`, so use `flareapp::anyhow::report(&error)` (feature `anyhow`). It sends the whole context chain as the message, and the stack trace `anyhow` captured, when `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` is set.
 
 ## Development
+
+See [`docs/design.md`](docs/design.md) for the design and the plan.
 
 ```sh
 cargo test                       # run the tests
