@@ -5,12 +5,14 @@
 //! `00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01`. Flag `01` means the
 //! trace is sampled.
 
+use std::borrow::Cow;
+
 use tracing::Span;
 use tracing_subscriber::Registry;
 use tracing_subscriber::registry::LookupSpan;
 
 use flareapp_core::Report;
-use flareapp_otlp::{SpanId, TraceId, parse_hex};
+use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
 use crate::spans::SpanData;
 
@@ -54,13 +56,15 @@ pub(crate) fn format_traceparent(trace_id: TraceId, span_id: SpanId, sampled: bo
     format!("00-{trace_id}-{span_id}-{flags}")
 }
 
-/// Reads and writes the `traceparent` of a `tracing` span.
+/// Adds what `tracing` spans can't do on their own: reading and writing the
+/// `traceparent`, and attributes whose names are only known while the app runs.
 ///
 /// ```no_run
 /// use flareapp_tracing::SpanExt;
 ///
 /// let span = tracing::info_span!("request");
 /// span.set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+/// span.set_attribute("http.request.header.accept", "text/html");
 /// ```
 pub trait SpanExt {
     /// Continues the trace of an incoming request: the span becomes a child of the
@@ -74,6 +78,17 @@ pub trait SpanExt {
     /// Returns the `traceparent` header to send with an outgoing request, so the
     /// receiving service continues this trace. `None` when tracing is off.
     fn traceparent(&self) -> Option<String>;
+
+    /// Sets an attribute on the span that Flare sends, or replaces it when the span
+    /// already has one with that key.
+    ///
+    /// A `tracing` span only takes fields with names that are fixed when the code
+    /// compiles. Use this for other names, like one attribute per request header.
+    /// Does nothing when the span isn't sent.
+    fn set_attribute<K, V>(&self, key: K, value: V)
+    where
+        K: Into<Cow<'static, str>>,
+        V: Into<AnyValue>;
 }
 
 impl SpanExt for Span {
@@ -89,6 +104,15 @@ impl SpanExt for Span {
         with_closest_span_data(self, |data| {
             format_traceparent(data.trace_id, data.span_id, data.sampled)
         })
+    }
+
+    fn set_attribute<K, V>(&self, key: K, value: V)
+    where
+        K: Into<Cow<'static, str>>,
+        V: Into<AnyValue>,
+    {
+        let attribute = KeyValue::new(key, value);
+        with_span_data(self, |data| data.set_attribute(attribute));
     }
 }
 

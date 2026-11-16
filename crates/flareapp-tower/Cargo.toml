@@ -14,7 +14,8 @@ categories.workspace = true
 axum = ["dep:axum"]
 
 [dependencies]
-axum = { workspace = true, optional = true }
+# `tokio` gives `ConnectInfo`, which has the IP address of the client.
+axum = { workspace = true, optional = true, features = ["tokio"] }
 flareapp-core.workspace = true
 flareapp-web.workspace = true
 http.workspace = true
@@ -27,7 +28,7 @@ tracing.workspace = true
 flareapp-core = { workspace = true, features = ["testing"] }
 flareapp-tracing.workspace = true
 serde_json.workspace = true
-axum = { version = "0.8.9", default-features = false, features = ["matched-path"] }
+axum = { version = "0.8.9", default-features = false, features = ["matched-path", "tokio"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }
 

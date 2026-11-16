@@ -1155,6 +1155,7 @@ name = "flareapp-web"
 version = "0.1.0"
 dependencies = [
  "flareapp-core",
+ "flareapp-otlp",
  "flareapp-tracing",
  "serde_json",
  "tracing",

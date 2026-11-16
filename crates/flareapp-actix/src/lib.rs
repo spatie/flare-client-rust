@@ -30,6 +30,10 @@
 //!
 //! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
 //! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
+//!
+//! The IP address of the client is sent as `client.address`. It is the address
+//! of the connection, so behind a proxy it is the address of the proxy. Turn it
+//! off with `Config::censor_client_ips`.
 
 use std::error::Error as StdError;
 use std::future::{Future, Ready, ready};
@@ -167,6 +171,9 @@ fn request_details(request: &ServiceRequest) -> RequestDetails {
         host: Some(host),
         route: request.match_pattern(),
         user_agent: header(headers, "user-agent"),
+        client_address: request
+            .peer_addr()
+            .and_then(|address| flareapp_web::client_address(address.ip())),
         traceparent: header(headers, "traceparent"),
         headers: flareapp_web::redact_headers(
             headers

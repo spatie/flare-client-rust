@@ -23,8 +23,17 @@ fn block_on<F: Future>(future: F) -> F::Output {
 /// Starts Flare with a recording transport and a tracing subscriber with the Flare
 /// layer, and runs `work`.
 fn run<W: FnOnce()>(work: W) -> FakeTransport {
+    run_configured(|config| config, work)
+}
+
+/// Like [`run`], with more settings from `configure`.
+fn run_configured<C, W>(configure: C, work: W) -> FakeTransport
+where
+    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
+    W: FnOnce(),
+{
     test_support::run(
-        |config| config.traces_sample_rate(1.0),
+        |config| configure(config.traces_sample_rate(1.0)),
         || {
             let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
             tracing::subscriber::with_default(subscriber, work);
@@ -221,6 +230,30 @@ fn request_spans_get_the_url_as_web_entry_point() {
 }
 
 #[test]
+fn request_spans_get_the_user_agent() {
+    let span = request_span(200);
+
+    assert_eq!(
+        attribute(&span, "user_agent.original"),
+        Some(&json!({ "stringValue": "curl/8.0" }))
+    );
+}
+
+#[test]
+fn request_spans_get_the_request_headers() {
+    let span = request_span(200);
+
+    assert_eq!(
+        attribute(&span, "http.request.header.user-agent"),
+        Some(&json!({ "arrayValue": { "values": [{ "stringValue": "curl/8.0" }] } }))
+    );
+    assert_eq!(
+        attribute(&span, "http.request.header.authorization"),
+        Some(&json!({ "arrayValue": { "values": [{ "stringValue": "<CENSORED>" }] } }))
+    );
+}
+
+#[test]
 fn server_errors_mark_the_span_as_failed() {
     let span = request_span(500);
 
@@ -304,4 +337,48 @@ fn axum_routes_become_the_entry_point_handler() {
         "GET /users/{id}"
     );
     assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
+}
+
+/// Sends `request()` from the client `192.0.2.1`, as axum's `ConnectInfo` gives
+/// it, and returns what Flare sent.
+#[cfg(feature = "axum")]
+fn send_from_client(censor_client_ips: bool) -> FakeTransport {
+    run_configured(
+        |config| config.censor_client_ips(censor_client_ips),
+        || {
+            let mut request = request();
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([192, 0, 2, 1], 51234)),
+            ));
+            let mut service = layer().layer(ReportingHandler { status: 200 });
+            block_on(service.call(request)).unwrap();
+        },
+    )
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn axum_connect_info_becomes_the_client_address() {
+    let recorder = send_from_client(false);
+
+    let report = &recorder.bodies("/v1/errors")[0]["attributes"];
+    assert_eq!(report["client.address"], "192.0.2.1");
+    let traces = recorder.bodies("/v1/traces");
+    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(
+        attribute(span, "client.address"),
+        Some(&json!({ "stringValue": "192.0.2.1" }))
+    );
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn client_addresses_can_be_censored() {
+    let recorder = send_from_client(true);
+
+    let report = &recorder.bodies("/v1/errors")[0]["attributes"];
+    assert!(report.get("client.address").is_none());
+    let traces = recorder.bodies("/v1/traces");
+    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(attribute(span, "client.address"), None);
 }

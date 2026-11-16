@@ -130,6 +130,7 @@ The middleware (feature `tower`, or `axum` to also get route names like `GET /us
 - **Its own scope**: the user, context and breadcrumbs of one request stay with that request, and error reports get the request data. Sensitive headers are redacted.
 - **A `web` entry point**, and `flare.framework.name: axum` when it runs inside axum.
 - **A root span** when tracing is on, which continues an incoming `traceparent`.
+- **Client data** on the scope and the root span: the user agent, the request headers, and the IP address of the client as `client.address`. axum only knows the IP address when you serve with `app.into_make_service_with_connect_info::<SocketAddr>()`. Turn the IP address off with `Config::censor_client_ips(true)`.
 
 Outgoing reqwest calls continue the trace with `reqwest-middleware` (feature `reqwest`):
 
@@ -149,7 +150,7 @@ HttpServer::new(|| {
 })
 ```
 
-The middleware (feature `actix`) gives each request the same as the tower middleware: its own scope, a `web` entry point with the route like `GET /users/{id}`, `flare.framework.name: actix`, and a root span when tracing is on.
+The middleware (feature `actix`) gives each request the same as the tower middleware: its own scope, a `web` entry point with the route like `GET /users/{id}`, `flare.framework.name: actix`, client data, and a root span when tracing is on. The IP address is the address of the connection, so behind a proxy it is the address of the proxy.
 
 It also **reports server errors**: when a handler returns an error that becomes a 5xx response, Flare gets a report with the request data. Turn it off with `flareapp::actix::middleware().report_server_errors(false)`.
 

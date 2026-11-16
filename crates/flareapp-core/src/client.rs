@@ -51,6 +51,7 @@ pub struct Client {
     application_path: Option<String>,
     workspace_root: Option<String>,
     traces_sample_rate: f64,
+    censor_client_ips: bool,
     worker: Mutex<Option<WorkerThread>>,
 }
 
@@ -99,6 +100,7 @@ impl Client {
                 application_path: config.application_path,
                 workspace_root: config.workspace_root,
                 traces_sample_rate: config.traces_sample_rate,
+                censor_client_ips: config.censor_client_ips,
                 worker: Mutex::new(Some(WorkerThread { handle, stopped })),
             }),
             Err(error) => {
@@ -130,6 +132,12 @@ impl Client {
     /// Returns the share of traces to send, from 0.0 (none) to 1.0 (all).
     pub fn traces_sample_rate(&self) -> f64 {
         self.traces_sample_rate
+    }
+
+    /// Returns `true` when the IP address of a client must not be sent. See
+    /// [`Config::censor_client_ips`].
+    pub fn censors_client_ips(&self) -> bool {
+        self.censor_client_ips
     }
 
     /// Queues an error report for sending. Returns right away.
@@ -350,6 +358,7 @@ impl fmt::Debug for Client {
             .field("application_path", &self.application_path)
             .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
+            .field("censor_client_ips", &self.censor_client_ips)
             .finish_non_exhaustive()
     }
 }

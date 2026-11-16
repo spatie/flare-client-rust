@@ -283,6 +283,25 @@ fn sends_no_traces_when_tracing_is_off() {
     assert_eq!(spans(&recorder), Vec::<Value>::new());
 }
 
+#[test]
+fn spans_get_attributes_with_names_from_runtime() {
+    let recorder = run_traced(1.0, layer(), || {
+        let span = tracing::info_span!("checkout", order_id = 7);
+        let header = "accept";
+        span.set_attribute(format!("http.request.header.{header}"), "text/html");
+        span.set_attribute("order_id", 8_i64);
+        drop(span.entered());
+    });
+
+    let spans = spans(&recorder);
+    let span = span_named(&spans, "checkout");
+    assert_eq!(
+        attribute(span, "http.request.header.accept"),
+        Some(&text("text/html"))
+    );
+    assert_eq!(attribute(span, "order_id"), Some(&json!({ "intValue": 8 })));
+}
+
 /// Runs a `checkout` root span with a `query` and a `payment` child.
 fn checkout_trace() -> Vec<Value> {
     let recorder = run_traced(1.0, layer(), || {

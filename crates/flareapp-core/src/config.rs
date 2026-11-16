@@ -84,6 +84,7 @@ pub struct Config {
     pub(crate) application_path: Option<String>,
     pub(crate) workspace_root: Option<String>,
     pub(crate) traces_sample_rate: f64,
+    pub(crate) censor_client_ips: bool,
     pub(crate) framework: Option<(String, Option<String>)>,
 }
 
@@ -149,6 +150,7 @@ impl Config {
             application_path: None,
             workspace_root: None,
             traces_sample_rate: 0.0,
+            censor_client_ips: false,
             framework: None,
         }
     }
@@ -342,6 +344,14 @@ impl Config {
         self
     }
 
+    /// Stops sending the IP address of the client that made a request, as
+    /// `client.address`. By default, the web integrations send it, like Flare's PHP
+    /// client.
+    pub fn censor_client_ips(mut self, censor: bool) -> Self {
+        self.censor_client_ips = censor;
+        self
+    }
+
     /// Sets the transport that `make` creates, but only when no transport is set.
     ///
     /// `make` gets the request timeout from [`Config::timeout`]. The `flareapp`
@@ -434,6 +444,7 @@ impl fmt::Debug for Config {
             .field("application_path", &self.application_path)
             .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
+            .field("censor_client_ips", &self.censor_client_ips)
             .field("framework", &self.framework)
             .finish_non_exhaustive()
     }
