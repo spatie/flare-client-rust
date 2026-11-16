@@ -14,6 +14,7 @@ mod batcher;
 mod exporter;
 mod retry;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
@@ -26,6 +27,7 @@ pub(crate) use self::retry::RetryPolicy;
 use crate::config::Config;
 use crate::debug::flare_debug;
 use crate::report::Report;
+use crate::resource;
 use crate::transport::Transport;
 
 /// How long the worker thread waits for a message when it has nothing else to do.
@@ -51,6 +53,8 @@ pub(crate) enum Message {
     Trace(Vec<Span>),
     /// An error report to send. The worker resolves its stack trace first.
     Report(Box<Report>),
+    /// Adds the framework to the resource: its name, and its version when known.
+    Framework(String, Option<String>),
     /// Asks the worker to send everything now. The worker sends `()` on `done` when
     /// nothing is left to send, or gives up when `deadline` has passed.
     Flush(FlushWaiter),
@@ -72,6 +76,8 @@ pub(crate) struct Worker {
     traces: Batcher<Trace>,
     reports: Batcher<Report>,
     flush_waiters: Vec<FlushWaiter>,
+    /// The folder to read the git commit from, once the worker thread runs.
+    git_folder: Option<PathBuf>,
     debug: bool,
 }
 
@@ -83,6 +89,7 @@ impl Worker {
             traces: Batcher::new(config),
             reports: Batcher::new(config),
             flush_waiters: Vec::new(),
+            git_folder: resource::git::source_folder(config),
             debug: config.debug,
         }
     }
@@ -91,6 +98,11 @@ impl Worker {
     ///
     /// Runs until it gets [`Message::Shutdown`], or until the client is dropped.
     pub(crate) fn run(mut self, messages: &Receiver<Message>) {
+        if let Some(folder) = self.git_folder.take() {
+            self.exporter
+                .set_resource_attributes(resource::git::attributes(&folder));
+        }
+
         loop {
             let wait = self.next_wake().map_or(IDLE_WAIT, |wake_at| {
                 wake_at.saturating_duration_since(Instant::now())
@@ -110,6 +122,9 @@ impl Worker {
                 Some(Message::Report(mut report)) => {
                     report.resolve_frames();
                     enqueue(&mut self.reports, *report, now, self.debug);
+                }
+                Some(Message::Framework(name, version)) => {
+                    self.exporter.set_framework(name, version);
                 }
                 Some(Message::Flush(waiter)) => self.flush_waiters.push(waiter),
                 Some(Message::Shutdown) => return,

@@ -3,8 +3,10 @@
 //!
 //! They are collected once, when Flare starts, and sent with every request.
 //! The `host-details` feature adds the host's IP address and the OS name and
-//! version.
+//! version. The worker thread adds the git commit ([`git`]) and the framework
+//! later, so the app doesn't wait for them.
 
+pub(crate) mod git;
 #[cfg(feature = "host-details")]
 mod host_details;
 

@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
@@ -52,6 +53,8 @@ pub struct Client {
     workspace_root: Option<String>,
     traces_sample_rate: f64,
     censor_client_ips: bool,
+    /// The resource has a framework, from the config or from [`Client::set_framework`].
+    has_framework: AtomicBool,
     worker: Mutex<Option<WorkerThread>>,
 }
 
@@ -101,6 +104,7 @@ impl Client {
                 workspace_root: config.workspace_root,
                 traces_sample_rate: config.traces_sample_rate,
                 censor_client_ips: config.censor_client_ips,
+                has_framework: AtomicBool::new(config.framework.is_some()),
                 worker: Mutex::new(Some(WorkerThread { handle, stopped })),
             }),
             Err(error) => {
@@ -132,6 +136,18 @@ impl Client {
     /// Returns the share of traces to send, from 0.0 (none) to 1.0 (all).
     pub fn traces_sample_rate(&self) -> f64 {
         self.traces_sample_rate
+    }
+
+    /// Adds the framework the app runs on to the resource, as
+    /// `flare.framework.name` and `flare.framework.version`. Flare shows it with
+    /// every error, log and trace that is sent after this call.
+    ///
+    /// Web integrations call this when they detect their framework. Only the first
+    /// call counts, and a framework from [`Config::framework`] wins.
+    pub fn set_framework<N: Into<String>>(&self, name: N, version: Option<String>) {
+        if !self.has_framework.swap(true, Ordering::Relaxed) {
+            self.send(Message::Framework(name.into(), version));
+        }
     }
 
     /// Returns `true` when the IP address of a client must not be sent. See
@@ -359,6 +375,7 @@ impl fmt::Debug for Client {
             .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
             .field("censor_client_ips", &self.censor_client_ips)
+            .field("has_framework", &self.has_framework)
             .finish_non_exhaustive()
     }
 }
@@ -422,6 +439,70 @@ mod tests {
         assert!(client.flush(WAIT));
         let counts: Vec<usize> = transport.requests().iter().map(record_count).collect();
         assert_eq!(counts, [3]);
+    }
+
+    /// Returns the resource attribute `key` of the first request, as JSON.
+    fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
+        let body = json(&transport.requests()[0]);
+        body["resourceLogs"][0]["resource"]["attributes"]
+            .as_array()?
+            .iter()
+            .find(|attribute| attribute["key"] == key)
+            .map(|attribute| attribute["value"].clone())
+    }
+
+    #[test]
+    fn the_first_framework_goes_on_the_resource() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.set_framework("axum", None);
+        client.set_framework("actix", Some("4.17.0".to_owned()));
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
+        assert_eq!(
+            resource_attribute(&transport, "flare.framework.name"),
+            Some(serde_json::json!({ "stringValue": "axum" }))
+        );
+        assert_eq!(
+            resource_attribute(&transport, "flare.framework.version"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_framework_of_the_config_wins() {
+        let transport = FakeTransport::default();
+        let client =
+            Client::start(config(&transport).framework("omega", Some("1.0.0".to_owned()))).unwrap();
+
+        client.set_framework("axum", None);
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
+        assert_eq!(
+            resource_attribute(&transport, "flare.framework.name"),
+            Some(serde_json::json!({ "stringValue": "omega" }))
+        );
+    }
+
+    #[test]
+    fn reads_the_git_commit_from_the_application_path() {
+        let transport = FakeTransport::default();
+        let repository = crate::resource::git::test_repository();
+        let client =
+            Client::start(config(&transport).application_path(repository.to_string_lossy()))
+                .unwrap();
+
+        client.send_log(log("one"));
+
+        assert!(client.flush(WAIT));
+        let _ = std::fs::remove_dir_all(&repository);
+        assert_eq!(
+            resource_attribute(&transport, "git.tag"),
+            Some(serde_json::json!({ "stringValue": "v1.0.0" }))
+        );
     }
 
     #[test]

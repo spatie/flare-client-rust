@@ -60,6 +60,19 @@ Without the macro, start Flare yourself and keep the guard in a named variable. 
 let _flare = flareapp::init(flareapp::config!());
 ```
 
+### Git commit
+
+Flare shows the git commit of your app. It comes from:
+
+- **Your CI**: `flareapp::config!()` reads the commit while your app compiles, from `FLARE_GIT_HASH`, or from `GITHUB_SHA`, `CI_COMMIT_SHA`, `CIRCLE_SHA1` or `BITBUCKET_COMMIT`. This needs no setup.
+- **Your machine**: without such a variable, Flare runs `git` in the folder of your `Cargo.toml` when it starts. It reads the commit, the branch and the newest tag. This only works where the source is, so not on most production servers.
+
+A Docker build doesn't see the CI variables. Pass the commit in, and add `ARG FLARE_GIT_HASH` before `cargo build` in your `Dockerfile`:
+
+```sh
+docker build --build-arg FLARE_GIT_HASH=$(git rev-parse HEAD) .
+```
+
 ### Host details
 
 Flare always sends the host name, the CPU architecture and the OS type, like `linux`. The `host-details` feature also sends:

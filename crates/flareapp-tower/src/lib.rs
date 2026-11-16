@@ -15,7 +15,9 @@
 //! - **Sets the entry point**: `web`, with the URL, and with the route like
 //!   `GET /users/{id}` when the `axum` feature can read it.
 //! - **Detects the framework**: when the wrapped service is an axum type, requests
-//!   get `flare.framework.name: axum`. No feature is needed for that.
+//!   get `flare.framework.name: axum`. No feature is needed for that. The
+//!   resource gets it too, when Flare runs before the layer is created, so Flare
+//!   shows the framework with every error, log and trace.
 //! - **Starts a `request` root span** when tracing is on. It continues the
 //!   trace of an incoming `traceparent` header, records the response status, and
 //!   marks the span as failed on a 5xx response or an error.
@@ -55,10 +57,12 @@ impl<S> Layer<S> for RequestLayer {
     type Service = RequestService<S>;
 
     fn layer(&self, inner: S) -> RequestService<S> {
-        RequestService {
-            inner,
-            framework: detect_framework::<S>(),
+        let framework = detect_framework::<S>();
+        if let (Some(name), Some(client)) = (framework, flareapp_core::current()) {
+            client.set_framework(name, None);
         }
+
+        RequestService { inner, framework }
     }
 }
 
