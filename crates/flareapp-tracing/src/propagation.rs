@@ -86,7 +86,7 @@ impl SpanExt for Span {
     }
 
     fn traceparent(&self) -> Option<String> {
-        with_span_data(self, |data| {
+        with_closest_span_data(self, |data| {
             format_traceparent(data.trace_id, data.span_id, data.sampled)
         })
     }
@@ -101,7 +101,7 @@ pub fn current_traceparent() -> Option<String> {
 /// Adds a report to the current span. Registered with
 /// `flareapp_core::set_report_listener`.
 pub(crate) fn record_report(report: &Report) {
-    with_span_data(&Span::current(), |data| data.add_exception(report));
+    with_closest_span_data(&Span::current(), |data| data.add_exception(report));
 }
 
 /// Runs `f` with the Flare data of a span.
@@ -113,6 +113,23 @@ fn with_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option
     span.with_subscriber(|(id, dispatch)| {
         let registry = dispatch.downcast_ref::<Registry>()?;
         let span = registry.span(id)?;
+        let mut extensions = span.extensions_mut();
+        extensions.get_mut::<SpanData>().map(f)
+    })
+    .flatten()
+}
+
+/// Like [`with_span_data`], but a span without Flare data hands over to its
+/// closest parent span with data. A span below the level of
+/// [`FlareLayer::spans`](crate::FlareLayer::spans) has no data, so a report or an
+/// outgoing request inside it belongs to that parent.
+fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option<R> {
+    span.with_subscriber(|(id, dispatch)| {
+        let registry = dispatch.downcast_ref::<Registry>()?;
+        let span = registry
+            .span(id)?
+            .scope()
+            .find(|span| span.extensions().get::<SpanData>().is_some())?;
         let mut extensions = span.extensions_mut();
         extensions.get_mut::<SpanData>().map(f)
     })

@@ -752,6 +752,119 @@ fn keeps_at_most_1024_spans_per_trace() {
     assert_eq!(spans(&recorder).len(), 1024);
 }
 
+/// Runs a `checkout` root span with a DEBUG `cache` span and an INFO `payment`
+/// span inside it, like a dependency's span between two spans of the app.
+fn trace_with_a_debug_span(layer: FlareLayer) -> Vec<Value> {
+    let recorder = run_traced(1.0, layer, || {
+        let _root = tracing::info_span!("checkout").entered();
+        let _cache = tracing::debug_span!("cache").entered();
+        let _payment = tracing::info_span!("payment").entered();
+    });
+
+    spans(&recorder)
+}
+
+#[test]
+fn debug_spans_are_not_sent_by_default() {
+    let names: Vec<Value> = trace_with_a_debug_span(layer())
+        .iter()
+        .map(|span| span["name"].clone())
+        .collect();
+
+    assert_eq!(names, ["payment", "checkout"]);
+}
+
+#[test]
+fn spans_inside_a_skipped_span_get_its_parent() {
+    let spans = trace_with_a_debug_span(layer());
+    let root = span_named(&spans, "checkout");
+    let payment = span_named(&spans, "payment");
+
+    assert_eq!(payment["parentSpanId"], root["spanId"]);
+}
+
+#[test]
+fn sends_spans_from_the_chosen_level() {
+    let spans = trace_with_a_debug_span(layer().spans(Level::DEBUG));
+
+    assert_eq!(spans.len(), 3);
+}
+
+#[test]
+fn spans_inside_a_skipped_root_start_a_trace() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _request = tracing::debug_span!("request").entered();
+        let _handler = tracing::info_span!("show_user").entered();
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(spans.len(), 1);
+    assert!(span_named(&spans, "show_user")["parentSpanId"].is_null());
+}
+
+#[test]
+fn events_inside_a_skipped_span_go_to_its_parent() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let _cache = tracing::debug_span!("cache").entered();
+        tracing::info!("order placed");
+    });
+
+    let spans = spans(&recorder);
+    let event = &span_named(&spans, "checkout")["events"][0];
+    assert_eq!(attribute(event, "log.message"), Some(&text("order placed")));
+}
+
+#[test]
+fn reports_inside_a_skipped_span_go_to_its_parent() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let _cache = tracing::debug_span!("cache").entered();
+        flareapp_core::current()
+            .unwrap()
+            .send_report(flareapp_core::Report::new(
+                "my_app::PaymentFailed",
+                "payment failed",
+                std::panic::Location::caller(),
+            ));
+    });
+
+    let spans = spans(&recorder);
+    let event = &span_named(&spans, "checkout")["events"][0];
+    assert_eq!(
+        attribute(event, "flare.span_event_type"),
+        Some(&text("exception"))
+    );
+}
+
+#[test]
+fn outgoing_traceparents_inside_a_skipped_span_point_to_its_parent() {
+    let mut outgoing = None;
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let _cache = tracing::debug_span!("cache").entered();
+        outgoing = current_traceparent();
+    });
+
+    let spans = spans(&recorder);
+    let root = span_named(&spans, "checkout");
+    let span_id = root["spanId"].as_str().unwrap();
+    assert!(outgoing.unwrap().contains(span_id));
+}
+
+#[test]
+fn a_skipped_span_cannot_take_a_remote_parent() {
+    let mut accepted = true;
+
+    run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        accepted = tracing::debug_span!("cache")
+            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+    });
+
+    assert!(!accepted);
+}
+
 /// Sends an event like the one sqlx sends after a query, inside a `checkout` span.
 /// `statement` is empty when the SQL fits in the summary, as in sqlx. A slow query
 /// is a WARN event with a message.
