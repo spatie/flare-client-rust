@@ -319,8 +319,22 @@ fn spans_are_marked_as_sampled_and_timed() {
     let spans = checkout_trace();
     let root = span_named(&spans, "checkout");
 
-    assert_eq!(root["flags"], 1);
+    // Sampled, with a parent that is known not to be remote.
+    assert_eq!(root["flags"], 0x101);
     assert!(root["endTimeUnixNano"].as_u64() >= root["startTimeUnixNano"].as_u64());
+}
+
+#[test]
+fn spans_have_their_source() {
+    let spans = checkout_trace();
+    let root = span_named(&spans, "checkout");
+
+    assert_eq!(attribute(root, "target"), Some(&text(module_path!())));
+    assert_eq!(
+        attribute(root, "code.module.name"),
+        Some(&text(module_path!()))
+    );
+    assert!(attribute(root, "code.file.path").is_some());
 }
 
 #[test]
@@ -334,17 +348,17 @@ fn span_fields_become_attributes() {
 }
 
 #[test]
-fn root_spans_are_commands() {
+fn root_spans_are_operations() {
     let spans = checkout_trace();
 
     assert_eq!(
         attribute(span_named(&spans, "checkout"), "flare.span_type"),
-        Some(&text("rust_command"))
+        Some(&text("operation"))
     );
 }
 
 #[test]
-fn root_commands_use_the_cli_entry_point() {
+fn operations_use_the_cli_entry_point() {
     let spans = checkout_trace();
 
     assert_eq!(
@@ -354,10 +368,31 @@ fn root_commands_use_the_cli_entry_point() {
 }
 
 #[test]
-fn root_commands_have_the_process_command() {
+fn operations_have_no_process_command() {
     let spans = checkout_trace();
 
-    assert!(attribute(span_named(&spans, "checkout"), "process.command").is_some());
+    assert_eq!(
+        attribute(span_named(&spans, "checkout"), "process.command"),
+        None
+    );
+}
+
+#[test]
+fn commands_have_the_process_command() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _import = tracing::info_span!("import", flare.span_type = "command").entered();
+    });
+
+    assert!(attribute(&spans(&recorder)[0], "process.command").is_some());
+}
+
+#[test]
+fn root_spans_of_another_kind_get_no_type() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _job = tracing::info_span!("send mail", otel.kind = "consumer").entered();
+    });
+
+    assert_eq!(attribute(&spans(&recorder)[0], "flare.span_type"), None);
 }
 
 #[test]
@@ -366,7 +401,7 @@ fn query_spans_get_the_query_type() {
 
     assert_eq!(
         attribute(span_named(&spans, "query"), "flare.span_type"),
-        Some(&text("rust_query"))
+        Some(&text("query"))
     );
 }
 
@@ -412,7 +447,22 @@ fn otel_status_code_sets_the_span_status() {
 fn server_spans_with_a_method_are_requests() {
     assert_eq!(
         attribute(&otel_request_span(), "flare.span_type"),
-        Some(&text("rust_request"))
+        Some(&text("request"))
+    );
+}
+
+#[test]
+fn client_spans_with_a_method_are_http_clients() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let _call = tracing::info_span!("call", otel.kind = "client", http.request.method = "GET")
+            .entered();
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(
+        attribute(span_named(&spans, "call"), "flare.span_type"),
+        Some(&text("http_client"))
     );
 }
 
@@ -464,14 +514,11 @@ fn other_traces_use_the_command_line_as_entry_point() {
 #[test]
 fn an_explicit_span_type_wins() {
     let recorder = run_traced(1.0, layer(), || {
-        let _job = tracing::info_span!("send mail", flare.span_type = "rust_job").entered();
+        let _job = tracing::info_span!("send mail", flare.span_type = "job").entered();
     });
 
     let spans = spans(&recorder);
-    assert_eq!(
-        attribute(&spans[0], "flare.span_type"),
-        Some(&text("rust_job"))
-    );
+    assert_eq!(attribute(&spans[0], "flare.span_type"), Some(&text("job")));
 }
 
 #[test]
@@ -489,7 +536,7 @@ fn fields_recorded_later_become_attributes() {
 }
 
 #[test]
-fn events_in_a_span_become_rust_log_span_events() {
+fn events_in_a_span_become_log_span_events() {
     let recorder = run_traced(1.0, layer(), || {
         let _root = tracing::info_span!("checkout").entered();
         tracing::info!(order_id = 7, "order placed");
@@ -500,7 +547,7 @@ fn events_in_a_span_become_rust_log_span_events() {
     assert_eq!(event["name"], "Log entry");
     assert_eq!(
         attribute(event, "flare.span_event_type"),
-        Some(&text("rust_log"))
+        Some(&text("log"))
     );
     assert_eq!(attribute(event, "log.message"), Some(&text("order placed")));
 }
@@ -571,7 +618,7 @@ fn reports_in_a_span_become_exception_events() {
     assert_eq!(event["name"], "Exception - my_app::PaymentFailed");
     assert_eq!(
         attribute(event, "flare.span_event_type"),
-        Some(&text("rust_exception"))
+        Some(&text("exception"))
     );
 }
 
@@ -635,6 +682,21 @@ fn the_incoming_span_becomes_the_parent_of_the_root() {
         span_named(&spans, "request")["parentSpanId"],
         "051a2b3c4d5e6f70"
     );
+}
+
+#[test]
+fn a_root_with_an_incoming_parent_is_flagged_as_remote() {
+    let (spans, _) = continued_trace();
+
+    // Sampled, with a parent that is known to be remote.
+    assert_eq!(span_named(&spans, "request")["flags"], 0x301);
+}
+
+#[test]
+fn children_of_a_continued_trace_have_a_local_parent() {
+    let (spans, _) = continued_trace();
+
+    assert_eq!(span_named(&spans, "call")["flags"], 0x101);
 }
 
 #[test]

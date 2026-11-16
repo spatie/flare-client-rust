@@ -16,7 +16,7 @@
 //!   `GET /users/{id}` when the `axum` feature can read it.
 //! - **Detects the framework**: when the wrapped service is an axum type, requests
 //!   get `flare.framework.name: axum`. No feature is needed for that.
-//! - **Starts a `rust_request` root span** when tracing is on. It continues the
+//! - **Starts a `request` root span** when tracing is on. It continues the
 //!   trace of an incoming `traceparent` header, records the response status, and
 //!   marks the span as failed on a 5xx response or an error.
 //!

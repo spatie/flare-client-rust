@@ -9,7 +9,7 @@
 //!     .build();
 //! ```
 //!
-//! Each call gets a `rust_http_request` span, and a `traceparent` header so the
+//! Each call gets an `http_client` span, and a `traceparent` header so the
 //! receiving service continues the trace. Without tracing, calls are sent as they
 //! are.
 //!
@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn calls_get_a_rust_http_request_span() {
+    fn calls_get_an_http_client_span() {
         let spans = run(async {
             let (url, server) = serve_once("200 OK");
             client().get(&url).send().await.unwrap();
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(call["parentSpanId"], root["spanId"]);
         assert_eq!(
             attribute(call, "flare.span_type"),
-            Some(&json!({ "stringValue": "rust_http_request" }))
+            Some(&json!({ "stringValue": "http_client" }))
         );
         assert_eq!(
             attribute(call, "http.response.status_code"),

@@ -24,9 +24,9 @@ fn scope() -> InstrumentationScope {
 /// Returns a span without a parent, with fixed ids and times, so test output stays the same.
 fn span() -> Span {
     Span {
-        flags: 1,
+        flags: 0x101,
         attributes: vec![
-            KeyValue::new("flare.span_type", "rust_request"),
+            KeyValue::new("flare.span_type", "request"),
             KeyValue::new("http.request.method", "GET"),
             KeyValue::new("http.response.status_code", 200_i64),
         ],
@@ -56,7 +56,7 @@ fn child_span() -> Span {
         start_time_unix_nano: START + 2_000_000,
         end_time_unix_nano: START + 4_000_000,
         attributes: vec![
-            KeyValue::new("flare.span_type", "rust_query"),
+            KeyValue::new("flare.span_type", "query"),
             KeyValue::new("db.statement", "select * from users where id = ?"),
             KeyValue::new("db.sql.bindings", vec![42_i64]),
             KeyValue::new("db.duration_ms", 2.5),
