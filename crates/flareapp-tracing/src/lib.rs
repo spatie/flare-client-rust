@@ -13,10 +13,10 @@
 //!
 //! - **Breadcrumbs**: events at INFO or above are kept in the current scope, and the
 //!   next error report shows them on its timeline.
-//! - **Traces**: spans are sent as traces once you set
+//! - **Traces**: spans at INFO or above are sent as traces once you set
 //!   `Config::traces_sample_rate`. All spans of a trace go out together when its
 //!   root span closes, so keep one root span per unit of work: a request, a job,
-//!   a command.
+//!   a command. [`FlareLayer::spans`] changes the level.
 //! - **Span events**: events at INFO or above inside a sent span are added to it as
 //!   `log` events. Errors reported inside a span become `exception` events.
 //! - **sqlx queries**: each query that sqlx logs becomes a `query` span, a child of
@@ -55,7 +55,7 @@ mod spans;
 mod sqlx;
 
 use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Level, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
@@ -75,6 +75,7 @@ pub fn layer() -> FlareLayer {
         send_logs: None,
         breadcrumbs: Some(Level::INFO),
         span_events: Some(Level::INFO),
+        spans: Level::INFO,
         report_errors: false,
     }
 }
@@ -87,6 +88,7 @@ pub struct FlareLayer {
     send_logs: Option<Level>,
     breadcrumbs: Option<Level>,
     span_events: Option<Level>,
+    spans: Level,
     report_errors: bool,
 }
 
@@ -112,6 +114,24 @@ impl FlareLayer {
         self
     }
 
+    /// Sends spans at `level` or more serious as part of a trace. The default is
+    /// INFO, so the DEBUG spans of dependencies, like the `request` span of
+    /// `tower-http`, stay out of Flare.
+    ///
+    /// A span below this level is left out, but its children are not. Child
+    /// spans, events, reports and sqlx queries inside it go to the closest parent
+    /// span that is sent. When it has no such parent, a child span starts a new
+    /// trace.
+    pub fn spans(mut self, level: Level) -> Self {
+        self.spans = level;
+        self
+    }
+
+    /// Returns `true` when spans like this one are part of a trace.
+    fn traces(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() <= self.spans
+    }
+
     /// Also sends `error!` events as error reports, like
     /// `flareapp::report_message`. Off by default, because reports use your Flare
     /// error quota.
@@ -126,6 +146,10 @@ where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        if !self.traces(attributes.metadata()) {
+            return;
+        }
+
         let Some(client) = flareapp_core::active_client() else {
             return;
         };
@@ -139,7 +163,11 @@ where
             return;
         };
 
-        let data = if let Some(parent) = span.parent() {
+        let parent = span
+            .scope()
+            .skip(1)
+            .find(|ancestor| self.traces(ancestor.metadata()));
+        let data = if let Some(parent) = parent {
             let extensions = parent.extensions();
             let Some(parent_data) = extensions.get::<SpanData>() else {
                 return;
@@ -188,7 +216,9 @@ where
             report: self.report_errors && level == Level::ERROR,
             breadcrumb: at_least(self.breadcrumbs),
         };
-        let span = context.event_span(event);
+        let span = context
+            .event_span(event)
+            .and_then(|span| span.scope().find(|span| self.traces(span.metadata())));
 
         // A sqlx query becomes a span of its own, so it isn't also a span event.
         let is_query = metadata.target() == sqlx::QUERY_TARGET;

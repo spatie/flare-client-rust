@@ -115,6 +115,8 @@ Both integrations work the same way:
 - **Logs** (off by default): `send_logs(level)` sends log lines to Flare. Logs use your Flare log quota.
 - **Error reports** (off by default): `report_errors(true)` also reports every `error!` line as an error.
 
+With `tracing`, only spans at INFO or above become part of a trace. The DEBUG spans of dependencies, like the `request` span of `tower-http`, stay out. Use `spans(tracing::Level::DEBUG)` to send them too.
+
 ## Web apps (`tower`, `axum`, `reqwest`)
 
 ```rust
