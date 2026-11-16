@@ -456,7 +456,7 @@ The Flare team builds this client with Laravel Omega in mind: Taylor Otwell's La
 The playgrounds live in `playgrounds/axum/` and `playgrounds/actix/`, and are members of the workspace.
 
 - **Why a separate crate.** As an `examples/` file, axum and tokio would become dev-dependencies of the SDK. As its own crate, they stay out of the SDK's dependency tree. This also matches `playgrounds/` in the JS repo.
-- **Stack:** axum 0.8, tokio 1, `tracing-subscriber`, and `dotenvy` to read `FLARE_KEY` from a `.env` file. `.env` is git-ignored.
+- **Stack:** axum 0.8, tokio 1, `tracing-subscriber`, sqlx with an in-memory SQLite database, and `dotenvy` to read `FLARE_KEY` from a `.env` file. `.env` is git-ignored.
 - **Run:** `cargo run -p axum-playground`, on port 3000.
 
 Each route triggers one SDK feature, so we can check the result in Flare by hand:
@@ -469,7 +469,7 @@ Each route triggers one SDK feature, so we can check the result in Flare by hand
 | `GET /message` | `report_message` and a glow | 2 |
 | `GET /log` | `tracing` logs at every level | 3 |
 | `GET /slow` | nested `#[instrument]` spans with a short sleep | 4 |
-| `GET /users/{id}` | route parameters, `http.route`, user and context on the scope | 5 |
+| `GET /users/{id}` | route parameters, `http.route`, sqlx query spans, user and context on the scope; an unknown user is reported as a message | 5 |
 | `GET /outgoing` | outgoing HTTP call with `traceparent` | 5 |
 
 The app grows with each phase. In phase 1 it only starts, calls `init` and flushes on shutdown.
