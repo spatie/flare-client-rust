@@ -167,24 +167,42 @@ where
             .scope()
             .skip(1)
             .find(|ancestor| self.traces(ancestor.metadata()));
-        let data = if let Some(parent) = parent {
-            let extensions = parent.extensions();
-            let Some(parent_data) = extensions.get::<SpanData>() else {
-                return;
-            };
-            SpanData::child(parent_data, attributes)
-        } else {
-            SpanData::root(attributes, sample_rate)
+        let parent = match parent {
+            Some(parent) => match parent.extensions().get::<SpanData>() {
+                Some(parent_data) => Some(parent_data.as_parent()),
+                None => return,
+            },
+            None => None,
+        };
+
+        // Recording the fields runs app code, like a `Display` impl that logs or
+        // panics. Logs and the panic hook lock spans too, so no span is locked here.
+        let data = match &parent {
+            Some(parent) => SpanData::child(parent, attributes),
+            None => SpanData::root(attributes, sample_rate),
         };
 
         span.extensions_mut().insert(data);
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
-        if let Some(span) = context.span(id)
-            && let Some(data) = span.extensions_mut().get_mut::<SpanData>()
+        let Some(span) = context.span(id) else {
+            return;
+        };
+        if !span
+            .extensions()
+            .get::<SpanData>()
+            .is_some_and(SpanData::is_recording)
         {
-            data.record(values);
+            return;
+        }
+
+        // Recorded without a lock, like the fields in `on_new_span`.
+        let mut fields = Fields::default();
+        values.record(&mut fields);
+
+        if let Some(data) = span.extensions_mut().get_mut::<SpanData>() {
+            data.record(fields.values);
         }
     }
 
@@ -224,8 +242,8 @@ where
         let is_query = metadata.target() == sqlx::QUERY_TARGET;
         if is_query
             && let Some(span) = &span
-            && let Some(data) = span.extensions().get::<SpanData>()
             && let Some(query) = Query::read(event)
+            && let Some(data) = span.extensions().get::<SpanData>()
         {
             data.add_finished_child(query.into_span());
         }
