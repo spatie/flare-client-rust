@@ -109,6 +109,13 @@ pub struct DebugImage {
     pub image_addr: usize,
     /// The size of the binary in memory, in bytes.
     pub image_size: usize,
+    /// The path of the binary or library, like
+    /// `/usr/lib/system/libsystem_pthread.dylib`.
+    ///
+    /// Flare shows which library a frame is in, and tells system libraries apart
+    /// from the binaries of the app. It is `None` when the operating system gives no
+    /// path. On Linux, the main binary of the app has no path.
+    pub code_file: Option<String>,
 }
 
 /// A stack trace after the worker thread resolved it.

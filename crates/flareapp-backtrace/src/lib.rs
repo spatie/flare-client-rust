@@ -145,11 +145,17 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
                 debug_id: debug_id.to_string(),
                 image_addr: start,
                 image_size: size,
+                code_file: code_file(library.name()),
             });
         }
     });
 
     images
+}
+
+/// Returns the path of a loaded binary, or `None` when the path is empty.
+fn code_file(name: &OsStr) -> Option<String> {
+    (!name.is_empty()).then(|| name.to_string_lossy().into_owned())
 }
 
 /// Turns the ID of a loaded binary into the debug ID of its debug file. This must
@@ -928,6 +934,15 @@ mod tests {
     #[test]
     fn an_empty_build_id_has_no_debug_id() {
         assert_eq!(debug_id(&SharedLibraryId::GnuBuildId(Vec::new())), None);
+    }
+
+    #[test]
+    fn a_binary_without_a_path_has_no_code_file() {
+        assert_eq!(code_file(OsStr::new("")), None);
+        assert_eq!(
+            code_file(OsStr::new("/usr/lib/libc.so.6")).as_deref(),
+            Some("/usr/lib/libc.so.6")
+        );
     }
 
     #[test]

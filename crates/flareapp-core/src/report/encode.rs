@@ -54,6 +54,8 @@ struct DebugImagePayload<'a> {
     debug_id: &'a str,
     image_addr: String,
     image_size: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code_file: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -145,6 +147,7 @@ fn debug_image_payload(image: &DebugImage) -> DebugImagePayload<'_> {
         debug_id: &image.debug_id,
         image_addr: hex_address(image.image_addr),
         image_size: image.image_size,
+        code_file: image.code_file.as_deref(),
     }
 }
 
@@ -388,6 +391,7 @@ mod tests {
                     debug_id: "f12a7db2-03d7-370d-a820-107402c0c6e7".to_owned(),
                     image_addr: 0x1_00b9_8000,
                     image_size: 557_056,
+                    code_file: Some("/app/target/release/shop".to_owned()),
                 }],
             }
         }
@@ -417,6 +421,7 @@ mod tests {
                 "debugId": "f12a7db2-03d7-370d-a820-107402c0c6e7",
                 "imageAddr": "0x100b98000",
                 "imageSize": 557_056,
+                "codeFile": "/app/target/release/shop",
             }])
         );
     }
