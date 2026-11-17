@@ -160,7 +160,39 @@ impl Client {
     ///
     /// Adds the current scope first, then runs the `before_send` hook. Returns the
     /// tracking id, or `None` when the hook dropped the report.
-    pub fn send_report(&self, mut report: Report) -> Option<ReportId> {
+    pub fn send_report(&self, report: Report) -> Option<ReportId> {
+        let report = self.prepare_report(report)?;
+        let id = report.id();
+        self.send(Message::Report(Box::new(report)));
+        Some(id)
+    }
+
+    /// Queues an error report and waits until it is sent, or until the shutdown
+    /// timeout has passed. When the queue is full, it waits for room instead of
+    /// dropping the report.
+    ///
+    /// Returns `None` when the hook dropped the report, or when the queue had no
+    /// room before the timeout.
+    ///
+    /// The panic integration uses this: after a panic, the process may end right
+    /// away.
+    pub fn send_report_and_wait(&self, report: Report) -> Option<ReportId> {
+        let deadline = later(Instant::now(), self.shutdown_timeout);
+        let report = self.prepare_report(report)?;
+        let id = report.id();
+
+        if !self.send_until(Message::Report(Box::new(report)), deadline) {
+            flare_debug!(self.debug, WARN, "queue full, dropped a report");
+            return None;
+        }
+
+        self.flush_until(deadline);
+        Some(id)
+    }
+
+    /// Adds the current scope to a report, then runs the `before_send` hook and
+    /// the report listener. Returns `None` when the hook dropped the report.
+    fn prepare_report(&self, mut report: Report) -> Option<Report> {
         report.attach(
             scope::current_scope(),
             self.application_path.clone(),
@@ -177,20 +209,7 @@ impl Client {
             listener(&report);
         }
 
-        let id = report.id();
-        self.send(Message::Report(Box::new(report)));
-        Some(id)
-    }
-
-    /// Queues an error report and waits until it is sent, or until the shutdown
-    /// timeout has passed.
-    ///
-    /// The panic integration uses this: after a panic, the process may end right
-    /// away.
-    pub fn send_report_and_wait(&self, report: Report) -> Option<ReportId> {
-        let id = self.send_report(report)?;
-        self.flush(self.shutdown_timeout);
-        Some(id)
+        Some(report)
     }
 
     /// Returns the crates whose frames count as application code.
@@ -208,25 +227,14 @@ impl Client {
         }
     }
 
-    /// Waits until the worker thread has sent everything in the queue, or until
-    /// `timeout` has passed. Returns `true` when nothing is left to send.
+    /// Puts a message on the queue. The queue can be full, but the worker thread
+    /// empties it while it works, so this tries again until `deadline`.
     ///
-    /// Data that Flare refused, or that still failed after all retries, is dropped
-    /// and also counts as done.
-    pub fn flush(&self, timeout: Duration) -> bool {
-        self.flush_until(later(Instant::now(), timeout))
-    }
-
-    /// Same as [`Client::flush`], but with an end time instead of a duration.
-    fn flush_until(&self, deadline: Instant) -> bool {
-        let (done, finished) = mpsc::sync_channel(1);
-        let mut message = Message::Flush(FlushWaiter { done, deadline });
-
-        // The queue can be full. The worker thread empties it while it works, so
-        // we try again until the deadline.
+    /// Returns `false` when the message could not be queued.
+    fn send_until(&self, mut message: Message, deadline: Instant) -> bool {
         loop {
             match self.sender.try_send(message) {
-                Ok(()) => break,
+                Ok(()) => return true,
                 Err(TrySendError::Full(returned)) if Instant::now() < deadline => {
                     message = returned;
                     thread::sleep(Duration::from_millis(5));
@@ -234,10 +242,29 @@ impl Client {
                 Err(_) => return false,
             }
         }
+    }
+
+    /// Waits until the worker thread has sent everything in the queue, or until
+    /// `timeout` has passed. Returns `true` when nothing is left to send.
+    ///
+    /// Data that Flare refused, or that still failed after all retries, is dropped
+    /// and also counts as done. When the rest can only be retried after `timeout`,
+    /// this returns `false` right away.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        self.flush_until(later(Instant::now(), timeout))
+    }
+
+    /// Same as [`Client::flush`], but with an end time instead of a duration.
+    fn flush_until(&self, deadline: Instant) -> bool {
+        let (done, finished) = mpsc::sync_channel(1);
+
+        if !self.send_until(Message::Flush(FlushWaiter { done, deadline }), deadline) {
+            return false;
+        }
 
         finished
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .is_ok()
+            .unwrap_or(false)
     }
 
     /// Sends everything that is still queued, then stops the worker thread.
@@ -320,8 +347,9 @@ pub fn init(config: Config) -> Guard {
 /// `timeout` has passed.
 ///
 /// Returns `true` when nothing is left to send. Data that Flare refused, or that
-/// still failed after all retries, is dropped and also counts as done. When Flare
-/// is disabled, nothing is queued, so it also returns `true`.
+/// still failed after all retries, is dropped and also counts as done. When the
+/// rest can only be retried after `timeout`, it returns `false` right away. When
+/// Flare is disabled, nothing is queued, so it also returns `true`.
 pub fn flush(timeout: Duration) -> bool {
     current().is_none_or(|client| client.flush(timeout))
 }
@@ -394,7 +422,7 @@ mod tests {
     use super::*;
     use crate::config::OtlpProtocol;
     use crate::test_support::{FakeTransport, json, log, span};
-    use crate::transport::{Response, Signal};
+    use crate::transport::{Request, Response, Signal, Transport, TransportError};
     use crate::worker::RetryPolicy;
 
     const WAIT: Duration = Duration::from_secs(2);
@@ -414,7 +442,7 @@ mod tests {
             })
     }
 
-    fn record_count(request: &crate::transport::Request) -> usize {
+    fn record_count(request: &Request) -> usize {
         json(request)["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
             .as_array()
             .map_or(0, Vec::len)
@@ -531,7 +559,7 @@ mod tests {
         assert!(headers.contains(&("content-type", "application/json".to_owned())));
     }
 
-    fn content_type(request: &crate::transport::Request) -> Option<&str> {
+    fn content_type(request: &Request) -> Option<&str> {
         request
             .headers
             .iter()
@@ -682,6 +710,97 @@ mod tests {
             .map(|request| request.signal)
             .collect();
         assert_eq!(signals, [Signal::Logs, Signal::Traces]);
+    }
+
+    #[test]
+    fn flush_does_not_wait_for_a_retry_after_its_timeout() {
+        let transport = FakeTransport::default();
+        transport.respond_with(Response::new(429).with_retry_after_header("60"));
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+        let started = Instant::now();
+
+        assert!(!client.flush(Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_report_does_not_wait_for_logs_that_retry_later() {
+        let transport = FakeTransport::default();
+        transport.respond_with(Response::new(429).with_retry_after_header("60"));
+        let client =
+            Client::start(config(&transport).shutdown_timeout(Duration::from_secs(5))).unwrap();
+        client.send_log(log("one"));
+        assert!(!client.flush(WAIT));
+        let started = Instant::now();
+
+        client.send_report_and_wait(report());
+
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(transport.requests()[1].signal, Signal::Errors);
+    }
+
+    /// Wraps a [`FakeTransport`] and holds every request until `open` is set.
+    #[derive(Debug, Clone)]
+    struct GatedTransport {
+        inner: FakeTransport,
+        open: Arc<AtomicBool>,
+    }
+
+    impl Transport for GatedTransport {
+        fn send(&self, request: &Request) -> Result<Response, TransportError> {
+            let response = self.inner.send(request);
+            while !self.open.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            response
+        }
+    }
+
+    #[test]
+    fn a_report_waits_for_room_in_a_full_queue() {
+        let transport = FakeTransport::default();
+        let open = Arc::new(AtomicBool::new(false));
+        let gated = GatedTransport {
+            inner: transport.clone(),
+            open: Arc::clone(&open),
+        };
+        let client = Client::start(
+            config(&transport)
+                .transport(gated)
+                .queue_capacity(1)
+                .batch_size(1),
+        )
+        .unwrap();
+
+        // The worker thread is stuck on the first log, and the second fills the queue.
+        client.send_log(log("one"));
+        transport.wait_for_requests(1, WAIT);
+        client.send_log(log("two"));
+
+        let opener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            open.store(true, Ordering::SeqCst);
+        });
+        let id = client.send_report_and_wait(report());
+        opener.join().unwrap();
+
+        assert!(id.is_some());
+        assert!(
+            transport
+                .requests()
+                .iter()
+                .any(|request| request.signal == Signal::Errors)
+        );
+    }
+
+    fn report() -> Report {
+        Report::new(
+            "my_app::PaymentFailed",
+            "payment failed",
+            std::panic::Location::caller(),
+        )
     }
 
     #[test]

@@ -468,7 +468,8 @@ fn is_internal_file(file: &Path) -> bool {
 }
 
 fn is_dependency(file: &Path) -> bool {
-    let file = file.to_string_lossy();
+    // Windows paths use `\`.
+    let file = file.to_string_lossy().replace('\\', "/");
     DEPENDENCY_PATHS.iter().any(|path| file.contains(path))
 }
 
@@ -729,6 +730,25 @@ mod tests {
         let registry = Path::new("/usr/local/cargo/registry/src/index/tokio-1.54.1/src/lib.rs");
 
         assert!(!is_application_frame("tokio::run", Some(registry), &[]));
+    }
+
+    #[test]
+    fn dependencies_on_windows_are_not_application_code() {
+        let tokio = Path::new(
+            r"C:\Users\me\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tokio-1.54.1\src\runtime\park.rs",
+        );
+        let std = Path::new(r"/rustc/b940084d7\library\std\src\rt.rs");
+
+        assert!(!is_application_frame("block_on", Some(tokio), &[]));
+        assert!(!is_application_frame("lang_start", Some(std), &[]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn frames_of_internal_crates_on_windows_are_internal() {
+        let flareapp = r"C:\Users\me\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\flareapp-backtrace-0.1.0\src\lib.rs";
+
+        assert!(is_internal("capture", Some(Path::new(flareapp))));
     }
 
     #[test]
