@@ -378,12 +378,13 @@ All of this happens on the worker thread.
   - traces: **15/min**
   - logs: 100/min
 
-  A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. Records that don't fit in the bounded buffer are dropped and counted. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch.
+  A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. Records that don't fit in the bounded buffer are dropped and counted. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch. Only a flush sends the traces that wait right away.
 - **Partial success**: a 200 response with `rejectedSpans` / `rejectedLogRecords` is logged in debug mode only.
 - **Size**: an error report is trimmed to 512 KB: drop frames from the bottom of the stack and shorten the message, then drop the timeline. Flare rejects error bodies over 550,000 bytes.
 - **gzip** (feature `gzip`): `Content-Encoding: gzip`. Not supported by Flare's ingress today, so it waits for the backend.
 - **Auth**: `x-api-token` header. Traces and logs need the **private** API key.
-- **Flush**: `flush(timeout)` and the drop guard wait for pending sends. The default is 2 seconds.
+- **Flush**: `flush(timeout)` and the drop guard wait until the data that was queued before the call is sent. Data that arrives later goes out on the normal schedule. A flush returns `false` right away when the rest can only be retried after the timeout. The default timeout is 2 seconds.
+- **Order**: the worker takes all waiting messages off the queue before it sends, and sends error reports first. After a panic, the process may end soon.
 
 ## 11. Scope: per-request state
 
