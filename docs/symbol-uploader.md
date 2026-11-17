@@ -1,6 +1,6 @@
 # Symbol uploader: plan
 
-Status: plan, not started. Written 2026-11-05.
+Status: `check`, discovery and the upload are done. Source bundles and the release are not. Written 2026-11-05, updated 2026-11-17.
 
 ## 1. Goal
 
@@ -33,17 +33,22 @@ The tool lives in this workspace, because it must stay in sync with the SDK payl
 1. Walks the paths and opens each file with `symbolic_debuginfo::Archive`.
 2. Keeps executables, dynamic libraries and debug companions (`ObjectKind::Executable`, `Library` and `Debug`). It skips object files (`.o`), `.rlib` files and files without debug information (`has_debug_info()`).
 3. Removes duplicates by debug ID. Cargo puts the same binary in `target/release` and in `target/release/deps`.
-4. Asks Flare which debug IDs it does not have yet (section 6).
+4. Asks Flare which files it does not have yet (section 6).
 5. Uploads only those files.
-6. Prints one line per file: the name, the debug ID, and `uploaded`, `already on Flare` or `skipped` with the reason.
+6. Prints one line per file: `uploaded` with its debug IDs, `already on Flare`, or `skipped` with the reason.
 
 Flags:
 
-- `--include-sources`: also uploads a source bundle for each file (section 7). It is off by default, because a bundle holds customer source code.
-- `--dry-run`: does steps 1 to 3 and prints what it would upload.
-- `--endpoint`: the Flare URL. It defaults to `FLARE_ENDPOINT`, like the SDK.
+- `--include-sources` (not built yet): also uploads a source bundle for each file (section 7). It is off by default, because a bundle holds customer source code.
+- `--dry-run`: does steps 1 to 3 and prints what it would upload. It needs no API key.
+- `--endpoint`: the Flare URL, `https://flareapp.io` by default. Not `FLARE_ENDPOINT`: the SDK sends to the ingress host, but the upload routes live in the Flare app, like the sourcemap upload.
 
-The command exits with an error when it finds no debug files. A CI job with a wrong path then fails, instead of passing without an upload.
+The API key is the private key of the project, in `FLARE_KEY`. There is no flag for it, so it doesn't end up in the CI log.
+
+Exit codes:
+
+- **1**: no debug files found, no `FLARE_KEY`, or Flare refused a request (a wrong key, an expired upload, or a file that doesn't match its description). A CI job with a wrong path or key then fails, instead of passing without an upload.
+- **0 with a warning**: Flare or the storage can't be reached after 3 retries (1, 2 and 4 seconds), so an outage of Flare doesn't stop a deploy. A 5xx, 408, 429 or connection error counts as temporary.
 
 ### `flareapp check <FILE>`
 
@@ -74,15 +79,13 @@ Points that the plan depends on:
 
 ## 6. Upload protocol
 
-This is a proposal. The backend must agree on it before milestone 3.
+Done. The protocol is in "Uploading debug files" in `docs/rust-errors.md` of the Flare app, which replaces the first proposal here. The code is in `crates/flareapp-cli/src/upload.rs`.
 
-1. `POST /api/debug-files/missing` with the project key. The body is a list of `{debug_id, code_id, file_name, kind, size, sha1}`. `kind` is `debug` or `source_bundle`. The response lists the files that Flare does not have, each with an upload target.
-2. The tool uploads each missing file to its target.
-3. `POST /api/debug-files/complete` with the `sha1` of each uploaded file. Flare checks the file with `symbolic` and stores it by project and debug ID.
+1. `POST /api/debug-files/uploads` describes up to 100 files: the debug IDs of each file (a universal macOS binary has one per CPU type), its SHA-256 and its size. Flare answers with an `upload_token` and a signed `upload_url` for each file that it does not have yet, or `null`.
+2. The tool sends each missing file with one `PUT` to its `upload_url`, with `Content-Length` and no chunked body. The URL only signs the host, so the request has no API key. The file goes straight to object storage, up to 2 GiB.
+3. `POST /api/debug-files/uploads/complete` with the `debug_file_token`, one request per file. Flare checks the file and answers with `warnings`, which the tool prints.
 
-Recommendation for the upload target: a presigned URL for a multipart upload to object storage. Files of hundreds of MB then do not pass through PHP, and object storage already handles parts, retries and checksums. The tool uploads 4 parts at the same time and retries a failed part with the same backoff as the SDK.
-
-Authentication: the project API key in `FLARE_KEY`, like the sourcemap upload (`StoreSourceMapRequest` checks the `key` with `ApiKeyRule`). The backend decides whether uploads need a separate token (section 11).
+Files go one after the other. Parts and parallel uploads can come later, if large files turn out to be a problem.
 
 ## 7. Source bundles
 
@@ -117,8 +120,8 @@ A source bundle is a zip file with the source files that one debug file refers t
 ## 10. Milestones
 
 1. **Spike.** Done on macOS and Linux, not on Windows yet. The binary and its debug file have the same debug ID. Without a build ID, the tool refuses the ELF file. A `.dwp` file is not readable. The contract test in section 9 compares the ID with the SDK's reader.
-2. **`check` and discovery.** Done. `upload-debug-files` works with `--dry-run` and fails without it, until milestone 3.
-3. **Upload.** Needs the agreed protocol from section 6 and a backend endpoint on staging.
+2. **`check` and discovery.** Done.
+3. **Upload.** Done, against Flare's routes on a local Flare. Not tested on a real Space yet.
 4. **Source bundles.**
 5. **Release.** Prebuilt binaries on GitHub releases for Linux (x86_64 and aarch64, static musl), macOS (arm64 and x86_64) and Windows (x86_64), and `cargo install flareapp-cli`. A user guide with the Cargo profile, the `RUSTFLAGS` and the `objcopy` commands per platform.
 
