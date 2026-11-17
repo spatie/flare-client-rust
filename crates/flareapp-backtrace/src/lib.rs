@@ -24,8 +24,9 @@
 //! frames have files and lines, but function names lose their module, like
 //! `create` instead of `my_app::orders::OrderService::create`.
 
+use std::env;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use backtrace::BacktraceSymbol;
 use debugid::DebugId;
@@ -64,11 +65,6 @@ const INTERNAL_CRATES: &[&str] = &[
     "flareapp_anyhow",
 ];
 
-/// Paths of source files that belong to the standard library or to dependencies.
-/// Cargo's folders are matched without `.cargo`, because Docker images put them
-/// in `/usr/local/cargo`.
-const DEPENDENCY_PATHS: &[&str] = &["/rustc/", "/registry/src/", "/git/checkouts/", "/rustlib/"];
-
 /// A captured stack trace that isn't resolved yet.
 #[derive(Debug)]
 pub struct Backtrace {
@@ -81,6 +77,9 @@ pub struct Backtrace {
 #[derive(Debug)]
 pub struct TextBacktrace {
     text: String,
+    /// The working folder when the text was printed. The standard library prints
+    /// paths inside it as relative paths, like `./src/main.rs`.
+    current_dir: Option<PathBuf>,
     frames: FrameBuilder,
 }
 
@@ -104,9 +103,13 @@ pub fn capture(client: &Client) -> Backtrace {
 /// Reads a stack trace that Rust's standard library printed, like
 /// `std::backtrace::Backtrace::to_string()`. Lines that don't fit the format are
 /// skipped.
+///
+/// Call it right after printing, on the same thread: relative paths in the text
+/// are read from the working folder at that moment.
 pub fn from_std_backtrace(text: String, client: &Client) -> TextBacktrace {
     TextBacktrace {
         text,
+        current_dir: env::current_dir().ok(),
         frames: FrameBuilder::new(client),
     }
 }
@@ -266,6 +269,12 @@ impl ResolveFrames for TextBacktrace {
     fn resolve(self: Box<Self>, _location: &Frame) -> StackTrace {
         let frames = parse_std_backtrace(&self.text)
             .into_iter()
+            .map(|mut symbol| {
+                symbol.file = symbol
+                    .file
+                    .map(|file| full_path(file, self.current_dir.as_deref()));
+                symbol
+            })
             .skip_while(|symbol| is_internal(&symbol.name, symbol.file.as_deref().map(Path::new)))
             .map(|symbol| {
                 self.frames.frame(
@@ -324,6 +333,19 @@ fn parse_std_backtrace(text: &str) -> Vec<TextSymbol> {
     }
 
     symbols
+}
+
+/// Turns a path that the standard library printed relative to the working folder,
+/// like `./src/main.rs`, back into a full path.
+fn full_path(file: String, current_dir: Option<&Path>) -> String {
+    let relative = file.strip_prefix("./").or_else(|| file.strip_prefix(".\\"));
+
+    match (relative, current_dir) {
+        (Some(relative), Some(current_dir)) => {
+            current_dir.join(relative).to_string_lossy().into_owned()
+        }
+        _ => file,
+    }
 }
 
 /// Splits `file:line:column`. File paths can contain `:` too, so the numbers are
@@ -467,10 +489,29 @@ fn is_internal_file(file: &Path) -> bool {
             .is_some_and(|name| INTERNAL_CRATES.contains(&name.replace('-', "_").as_str()))
 }
 
+/// Whether `file` is in the standard library or in a dependency that Cargo
+/// downloaded. Cargo's folders are matched without `.cargo`, because Docker images
+/// put them in `/usr/local/cargo`:
+///
+/// - crates.io: `…/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/…`
+/// - git: `…/git/checkouts/axum-2b8ad3d5d0c2e5f1/a1b2c3d/…`
+/// - the standard library: `/rustc/<commit>/library/…`, or
+///   `…/lib/rustlib/src/rust/library/…` with the `rust-src` component
+///
+/// The whole shape must match, so an app folder like `crates/registry/src` stays
+/// app code.
 fn is_dependency(file: &Path) -> bool {
     // Windows paths use `\`.
     let file = file.to_string_lossy().replace('\\', "/");
-    DEPENDENCY_PATHS.iter().any(|path| file.contains(path))
+    let parts: Vec<&str> = file.split('/').collect();
+
+    parts.windows(4).any(|window| {
+        matches!(window, ["registry", "src", _, crate_folder] if split_version(crate_folder).is_some())
+    }) || parts.windows(2).any(|window| match window {
+        ["rustc", commit] => !commit.is_empty() && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        ["git", "checkouts"] | ["rustlib", "src"] => true,
+        _ => false,
+    })
 }
 
 /// The name of the crate folder that `file` is in, without the version, like
@@ -480,10 +521,31 @@ fn crate_folder(file: &Path) -> Option<&str> {
     let src = parts.iter().rposition(|part| *part == "src")?;
     let folder = *parts.get(src.checked_sub(1)?)?;
 
-    match folder.rsplit_once('-') {
-        Some((name, version)) if version.starts_with(|c: char| c.is_ascii_digit()) => Some(name),
-        _ => Some(folder),
-    }
+    Some(split_version(folder).map_or(folder, |(name, _)| name))
+}
+
+/// Splits the folder of a downloaded crate into its name and version, like
+/// `md-5` and `0.10.6` for `md-5-0.10.6`. Returns `None` when the folder has no
+/// version.
+fn split_version(folder: &str) -> Option<(&str, &str)> {
+    folder.match_indices('-').find_map(|(index, _)| {
+        let version = folder.get(index + 1..)?;
+        is_version(version).then_some((folder.get(..index)?, version))
+    })
+}
+
+/// Whether `text` is a semver version, like `1.54.1` or `0.2.0-beta.1`.
+fn is_version(text: &str) -> bool {
+    let is_number = |part: Option<&str>| {
+        part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let mut parts = text.split('.');
+
+    is_number(parts.next())
+        && is_number(parts.next())
+        && parts
+            .next()
+            .is_some_and(|patch| patch.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Returns the crate a function belongs to: the first part of its name.
@@ -493,11 +555,14 @@ fn crate_name(name: &str) -> &str {
 }
 
 /// Decides whether a frame is your code. The file decides first: code in the
-/// standard library or in a dependency never is, even when it runs a trait method
-/// for one of your types. Without a file, the crate name decides.
+/// standard library or in a dependency isn't, even when it runs a trait method for
+/// one of your types. Only a dependency that you marked with `Config::app_crate`
+/// is. Without a file, the crate name decides.
 fn is_application_frame(name: &str, file: Option<&Path>, app_crates: &[String]) -> bool {
     if let Some(file) = file {
-        return !is_dependency(file);
+        return !is_dependency(file)
+            || crate_folder(file)
+                .is_some_and(|folder| app_crates.contains(&folder.replace('-', "_")));
     }
 
     app_crates
@@ -653,6 +718,7 @@ mod tests {
 ";
         let backtrace = Box::new(TextBacktrace {
             text: text.to_owned(),
+            current_dir: None,
             frames: FrameBuilder { app_crates: vec![] },
         });
 
@@ -702,7 +768,9 @@ mod tests {
     #[test]
     fn dependency_code_for_app_types_is_not_application_code() {
         let app_crates = ["my_app".to_owned()];
-        let axum = Path::new("/home/me/.cargo/registry/src/axum-0.8.9/src/handler/mod.rs");
+        let axum = Path::new(
+            "/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/axum-0.8.9/src/handler/mod.rs",
+        );
 
         assert!(!is_application_frame(
             "<my_app::handler as axum::handler::Handler>::call",
@@ -720,7 +788,9 @@ mod tests {
 
     #[test]
     fn dependencies_are_not_application_code() {
-        let registry = Path::new("/home/me/.cargo/registry/src/tokio-1.54.1/src/lib.rs");
+        let registry = Path::new(
+            "/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/lib.rs",
+        );
 
         assert!(!is_application_frame("tokio::run", Some(registry), &[]));
     }
@@ -752,6 +822,72 @@ mod tests {
     }
 
     #[test]
+    fn app_folders_named_like_cargo_folders_are_application_code() {
+        for file in [
+            "/app/crates/registry/src/lib.rs",
+            "/srv/registry/src/main.rs",
+            "/app/src/rustc/mod.rs",
+        ] {
+            assert!(
+                is_application_frame("run", Some(Path::new(file)), &[]),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_and_rust_src_paths_are_not_application_code() {
+        for file in [
+            "/home/me/.cargo/git/checkouts/axum-2b8ad3d5d0c2e5f1/a1b2c3d/axum/src/lib.rs",
+            "/home/me/.rustup/toolchains/stable/lib/rustlib/src/rust/library/std/src/rt.rs",
+        ] {
+            assert!(
+                !is_application_frame("run", Some(Path::new(file)), &[]),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn dependencies_marked_as_app_crates_are_application_code() {
+        let billing = Path::new(
+            "/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/my-billing-1.2.0/src/lib.rs",
+        );
+
+        assert!(is_application_frame(
+            "charge",
+            Some(billing),
+            &["my_billing".to_owned()]
+        ));
+        assert!(!is_application_frame("charge", Some(billing), &[]));
+    }
+
+    #[test]
+    fn splits_crate_folders_at_the_version() {
+        assert_eq!(split_version("tokio-1.54.1"), Some(("tokio", "1.54.1")));
+        assert_eq!(split_version("md-5-0.10.6"), Some(("md-5", "0.10.6")));
+        assert_eq!(
+            split_version("flareapp-backtrace-0.2.0-beta.1"),
+            Some(("flareapp-backtrace", "0.2.0-beta.1"))
+        );
+        assert_eq!(split_version("users-2"), None);
+    }
+
+    #[test]
+    fn relative_paths_of_std_backtraces_become_full_paths() {
+        let backtrace = Box::new(TextBacktrace {
+            text: "   0: my_app::load_config\n             at ./src/main.rs:12:9\n".to_owned(),
+            current_dir: Some(PathBuf::from("/app")),
+            frames: FrameBuilder { app_crates: vec![] },
+        });
+
+        let frames = backtrace.resolve(&located_frame("src/main.rs", 12)).frames;
+
+        let expected = Path::new("/app").join("src/main.rs");
+        assert_eq!(frames[0].file, expected.to_string_lossy());
+    }
+
+    #[test]
     fn other_files_are_application_code() {
         let app = Path::new("/app/src/main.rs");
 
@@ -768,7 +904,7 @@ mod tests {
         let text = "   0: std::backtrace::Backtrace::create
              at /rustc/abc/library/std/src/backtrace.rs:331:13
    1: anyhow::error::<impl anyhow::Error>::msg
-             at /home/me/.cargo/registry/src/anyhow-1.0.104/src/error.rs:83:36
+             at /home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anyhow-1.0.104/src/error.rs:83:36
    2: my_app::load_config
              at ./src/main.rs:12:9
    3: main
@@ -815,12 +951,13 @@ mod tests {
         let text = "   0: std::backtrace::Backtrace::create
              at /rustc/abc/library/std/src/backtrace.rs:331:13
    1: <anyhow::Error>::msg
-             at /home/me/.cargo/registry/src/anyhow-1.0.104/src/error.rs:83:36
+             at /home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anyhow-1.0.104/src/error.rs:83:36
    2: my_app::load_config
              at /app/src/main.rs:12:9
 ";
         let backtrace = Box::new(TextBacktrace {
             text: text.to_owned(),
+            current_dir: None,
             frames: FrameBuilder {
                 app_crates: vec!["my_app".to_owned()],
             },
@@ -886,6 +1023,7 @@ mod tests {
     fn text_backtraces_have_no_addresses_or_debug_images() {
         let backtrace = Box::new(TextBacktrace {
             text: "   0: my_app::load_config\n".to_owned(),
+            current_dir: None,
             frames: FrameBuilder { app_crates: vec![] },
         });
 
@@ -1003,7 +1141,10 @@ mod tests {
 
     #[test]
     fn a_report_location_in_a_dependency_is_not_application_code() {
-        let location = located_frame("/cargo/registry/src/axum-0.8.9/src/lib.rs", 5);
+        let location = located_frame(
+            "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/axum-0.8.9/src/lib.rs",
+            5,
+        );
 
         assert!(!location_frame(&location).is_application_frame);
     }
