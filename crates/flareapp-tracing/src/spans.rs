@@ -6,7 +6,7 @@ use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tracing::span::{Attributes, Record};
+use tracing::span::Attributes;
 
 use flareapp_core::{LogLine, Report};
 use flareapp_otlp::{
@@ -59,6 +59,16 @@ impl TraceBuffer {
     }
 }
 
+/// What a child span needs from its parent. The layer copies it out, so the parent
+/// isn't locked while the child records its fields.
+#[derive(Debug)]
+pub(crate) struct Parent {
+    trace_id: TraceId,
+    span_id: SpanId,
+    sampled: bool,
+    trace: Arc<TraceBuffer>,
+}
+
 /// What the layer keeps on each span.
 #[derive(Debug)]
 pub(crate) struct SpanData {
@@ -104,9 +114,18 @@ impl SpanData {
         }
     }
 
+    pub(crate) fn as_parent(&self) -> Parent {
+        Parent {
+            trace_id: self.trace_id,
+            span_id: self.span_id,
+            sampled: self.sampled,
+            trace: Arc::clone(&self.trace),
+        }
+    }
+
     /// Starts a child span. It shares the trace and the sampling decision of its
     /// parent.
-    pub(crate) fn child(parent: &SpanData, attributes: &Attributes<'_>) -> Self {
+    pub(crate) fn child(parent: &Parent, attributes: &Attributes<'_>) -> Self {
         let started = parent.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
         let records = parent.sampled && started <= MAX_SPANS_PER_TRACE;
 
@@ -126,12 +145,15 @@ impl SpanData {
         }
     }
 
+    /// Returns `true` when the span's details are kept, because it may be sent.
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
     /// Adds fields that were recorded after the span was created.
-    pub(crate) fn record(&mut self, values: &Record<'_>) {
+    pub(crate) fn record(&mut self, fields: Vec<KeyValue>) {
         if let Some(recording) = &mut self.recording {
-            let mut fields = Fields::default();
-            values.record(&mut fields);
-            recording.add_fields(fields.values);
+            recording.add_fields(fields);
         }
     }
 

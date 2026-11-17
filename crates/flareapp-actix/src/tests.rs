@@ -91,6 +91,7 @@ where
             .insert_header(("host", "shop.test"))
             .insert_header(("user-agent", "curl/8.0"))
             .insert_header(("authorization", "Bearer secret"))
+            .insert_header(("x-forwarded-for", "192.0.2.1"))
             .insert_header((
                 "traceparent",
                 "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
@@ -185,9 +186,42 @@ fn client_addresses_can_be_censored() {
 
     let report = &recorder.bodies("/v1/errors")[0]["attributes"];
     assert!(report.get("client.address").is_none());
+    assert_eq!(
+        report["http.request.headers"]["x-forwarded-for"],
+        "<CENSORED>"
+    );
     let traces = recorder.bodies("/v1/traces");
     let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
     assert_eq!(attribute(span, "client.address"), None);
+    assert_eq!(
+        attribute(span, "http.request.header.x-forwarded-for"),
+        Some(&json!({ "arrayValue": { "values": [text("<CENSORED>")] } }))
+    );
+}
+
+#[test]
+fn client_ip_headers_are_sent_without_censoring() {
+    let attributes = report_attributes("/users/7");
+
+    assert_eq!(
+        attributes["http.request.headers"]["x-forwarded-for"],
+        "192.0.2.1"
+    );
+}
+
+#[test]
+fn signed_url_parameters_are_redacted() {
+    let attributes = report_attributes("/users/7?sig=secret&tab=orders");
+
+    assert_eq!(
+        attributes["url.full"],
+        "http://shop.test/users/7?sig=REDACTED&tab=orders"
+    );
+    assert_eq!(attributes["url.query"], "sig=REDACTED&tab=orders");
+    assert_eq!(
+        attributes["flare.entry_point.value"],
+        "http://shop.test/users/7?sig=REDACTED&tab=orders"
+    );
 }
 
 #[test]
@@ -280,6 +314,40 @@ fn client_errors_are_not_reported() {
     let recorder = send(middleware(), "/orders/7");
 
     assert_eq!(recorder.bodies("/v1/errors"), Vec::<Value>::new());
+}
+
+/// A middleware inside the Flare middleware that refuses every request.
+async fn refuse(
+    _request: ServiceRequest,
+    _next: actix_web::middleware::Next<actix_web::body::BoxBody>,
+) -> Result<ServiceResponse<actix_web::body::BoxBody>, Error> {
+    Err(actix_web::error::ErrorUnauthorized("no token"))
+}
+
+#[test]
+fn client_errors_of_inner_middleware_leave_the_span_status_unset() {
+    let recorder = run(
+        |config| config,
+        || async {
+            let app = actix_test::init_service(
+                App::new()
+                    .wrap(actix_web::middleware::from_fn(refuse))
+                    .wrap(middleware())
+                    .route("/users/{id}", web::get().to(show_user)),
+            )
+            .await;
+            let request = actix_test::TestRequest::get().uri("/users/7").to_request();
+            let _ = actix_test::try_call_service(&app, request).await;
+        },
+    );
+
+    let traces = recorder.bodies("/v1/traces");
+    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(
+        attribute(span, "http.response.status_code"),
+        Some(&json!({ "intValue": 401 }))
+    );
+    assert_eq!(span["status"]["code"], 0);
 }
 
 #[test]

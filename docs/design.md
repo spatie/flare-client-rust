@@ -259,7 +259,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 - **Capture**: the caller thread only takes raw addresses (`backtrace::Backtrace::new_unresolved`), which is cheap. Resolving names, files and lines happens on the worker thread.
 - **Addresses**: a frame sends its return address as `instructionAddr`. The report lists the loaded binaries and libraries that hold those addresses as `debugImages`, each with a `debugId`, `imageAddr`, `imageSize` and `codeFile`. `codeFile` is the path of the binary or library, so Flare can show which library a frame is in and tell system libraries apart from the binaries of the app. It is left out when the operating system gives no path, like for the main binary on Linux. Flare uses them to resolve frames with an uploaded debug file. An address with no symbols still gets a frame, because almost no address of a stripped Linux binary has a symbol. An address with several functions, because the compiler inlined them, is not sent: Flare replaces a frame that has an address with all functions at that address, so they would show up several times. Those frames keep what the SDK resolved, without a code snippet. A binary without a debug ID, like a Linux binary built without a build ID, is left out of `debugImages`.
 - **Names**: demangled. `app::orders::OrderService::create::h1a2b…` becomes module `app::orders::OrderService` and function `create`.
-- **In-app**: a frame is not in-app when its path contains `/rustc/` or `/rustlib/` (std) or `/registry/src/` / `/git/checkouts/` (dependencies). Cargo's folder is matched without `.cargo`, because Docker images use `/usr/local/cargo`. Frames from the panic and backtrace machinery are dropped. Config `in_app_include` / `in_app_exclude` lets users override this by crate name.
+- **In-app**: a frame is not in-app when its path has the shape of std (`/rustc/<commit>/` or `rustlib/src/`) or of a dependency that Cargo downloaded (`registry/src/<index>/<crate>-<version>/` or `git/checkouts/`). The whole shape must match, so an app folder like `crates/registry/src` stays in-app. Cargo's folder is matched without `.cargo`, because Docker images use `/usr/local/cargo`. Frames from the panic and backtrace machinery are dropped. `Config::app_crate` marks a crate as in-app, also when it is a dependency.
 - **Report location**: `report_error`, `report_message`, the panic hook and `#[flareapp::main]` know the exact place of the report from `#[track_caller]` or the panic. Optimized builds lose the frame of a function the compiler inlined, like the body of an `async fn`, and the standard library's own backtrace has the same gap. When no frame points at the report location, that location becomes the top frame. It has a file and line, but no function name. Rust gives that path relative to the workspace root, like `crates/app/src/main.rs`. The SDK joins it with the root, so it matches the absolute paths in the debug info and Flare groups both the same. `config!()` finds the root from `CARGO_MANIFEST_DIR` and `file!()`; with `--remap-path-prefix`, set `Config::workspace_root` to the new prefix.
 - **Snippets**: not sent. A deployed app doesn't have its source files, so `codeSnippet` is always `null`. Code can only be shown once Flare has a debug-file and source upload (see "Parked").
 - **Arguments**: not possible, because Rust has no runtime reflection.
@@ -348,12 +348,15 @@ The resource is detected once at `init`.
 
 **Per-request data** comes from the web integrations (feature `tower`, which works with axum, and feature `actix`). Both read the request into `flareapp-web`, so they send the same attributes:
 - **Request**: `http.request.method`, `url.full`, `url.path`, `url.query`, `http.route`, `client.address`, `user_agent.original`, request headers. Error reports get the headers as one `http.request.headers` object. Request spans get one `http.request.header.<name>` attribute per header, the OpenTelemetry name, with a list of values. Flare's trace view reads that name first.
-- **Client IP**: `client.address` is the address of the connection, like `REMOTE_ADDR` in PHP. It is sent by default, like PHP, and `Config::censor_client_ips(true)` turns it off. actix gives it with `peer_addr()`. axum only has it in `ConnectInfo` when the app serves with `into_make_service_with_connect_info::<SocketAddr>()`, so `flareapp-tower` turns on axum's `tokio` feature. Plain tower apps don't send it.
+- **Client IP**: `client.address` is the address of the connection, like `REMOTE_ADDR` in PHP. It is sent by default, like PHP, and `Config::censor_client_ips(true)` turns it off, together with the headers that proxies use to pass it on, like `X-Forwarded-For`. actix gives it with `peer_addr()`. axum only has it in `ConnectInfo` when the app serves with `into_make_service_with_connect_info::<SocketAddr>()`, so `flareapp-tower` turns on axum's `tokio` feature. Plain tower apps don't send it.
 - **Response**: `http.response.status_code`.
+- **Span name**: the method and the route, like `GET /users/{id}`. Without a route, only the method, as OpenTelemetry asks: the path would give every user a span name of its own.
 
 **Redaction**: we start from PHP's defaults:
 - headers: `Authorization`, `Cookie`, `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN`, `X-XSRF-TOKEN`
 - body fields: `password`, `password_confirmation`
+
+URLs follow OpenTelemetry: the user name and password become `REDACTED`, and so do the values of the URL parameters `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `AWSAccessKeyId`, `Signature`, `sig` and `X-Goog-Signature`. This applies to incoming requests and to reqwest calls.
 
 ## 10. Transport
 
@@ -375,12 +378,13 @@ All of this happens on the worker thread.
   - traces: **15/min**
   - logs: 100/min
 
-  A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. Records that don't fit in the bounded buffer are dropped and counted. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch.
+  A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. Records that don't fit in the bounded buffer are dropped and counted. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch. Only a flush sends the traces that wait right away.
 - **Partial success**: a 200 response with `rejectedSpans` / `rejectedLogRecords` is logged in debug mode only.
 - **Size**: an error report is trimmed to 512 KB: drop frames from the bottom of the stack and shorten the message, then drop the timeline. Flare rejects error bodies over 550,000 bytes.
 - **gzip** (feature `gzip`): `Content-Encoding: gzip`. Not supported by Flare's ingress today, so it waits for the backend.
 - **Auth**: `x-api-token` header. Traces and logs need the **private** API key.
-- **Flush**: `flush(timeout)` and the drop guard wait for pending sends. The default is 2 seconds.
+- **Flush**: `flush(timeout)` and the drop guard wait until the data that was queued before the call is sent. Data that arrives later goes out on the normal schedule. A flush returns `false` right away when the rest can only be retried after the timeout. The default timeout is 2 seconds.
+- **Order**: the worker takes all waiting messages off the queue before it sends, and sends error reports first. After a panic, the process may end soon.
 
 ## 11. Scope: per-request state
 

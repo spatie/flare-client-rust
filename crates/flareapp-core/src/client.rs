@@ -795,6 +795,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reports_go_before_logs_that_wait() {
+        let transport = FakeTransport::default();
+        let open = Arc::new(AtomicBool::new(false));
+        let gated = GatedTransport {
+            inner: transport.clone(),
+            open: Arc::clone(&open),
+        };
+        let client = Client::start(config(&transport).transport(gated).batch_size(10)).unwrap();
+
+        // The worker thread is stuck on the first report while logs and a second
+        // report queue up behind it.
+        client.send_report(report());
+        transport.wait_for_requests(1, WAIT);
+        for index in 0..30 {
+            client.send_log(log(&index.to_string()));
+        }
+        client.send_report(report());
+        open.store(true, Ordering::SeqCst);
+
+        assert!(client.flush(WAIT));
+        let signals: Vec<Signal> = transport
+            .requests()
+            .iter()
+            .map(|request| request.signal)
+            .collect();
+        assert_eq!(signals[..2], [Signal::Errors, Signal::Errors]);
+        assert_eq!(signals.len(), 5);
+    }
+
     fn report() -> Report {
         Report::new(
             "my_app::PaymentFailed",

@@ -94,6 +94,7 @@ fn request() -> Request<()> {
         .header("host", "shop.test")
         .header("user-agent", "curl/8.0")
         .header("authorization", "Bearer secret")
+        .header("x-forwarded-for", "192.0.2.1")
         .header(
             "traceparent",
             "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
@@ -194,7 +195,8 @@ fn requests_continue_the_incoming_trace() {
 fn request_spans_are_request_server_spans() {
     let span = request_span(200);
 
-    assert_eq!(span["name"], "GET /users/7");
+    // Without a route, the path would give every user a span name of its own.
+    assert_eq!(span["name"], "GET");
     assert_eq!(span["kind"], 2);
     assert_eq!(
         attribute(&span, "flare.span_type"),
@@ -405,6 +407,10 @@ fn client_addresses_can_be_censored() {
 
     let report = &recorder.bodies("/v1/errors")[0]["attributes"];
     assert!(report.get("client.address").is_none());
+    assert_eq!(
+        report["http.request.headers"]["x-forwarded-for"],
+        "<CENSORED>"
+    );
     let traces = recorder.bodies("/v1/traces");
     let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
     assert_eq!(attribute(span, "client.address"), None);

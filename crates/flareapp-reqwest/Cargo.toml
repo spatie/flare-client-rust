@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 async-trait.workspace = true
 flareapp-tracing.workspace = true
+flareapp-web.workspace = true
 http.workspace = true
 reqwest.workspace = true
 reqwest-middleware.workspace = true

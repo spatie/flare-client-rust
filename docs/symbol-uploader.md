@@ -47,7 +47,7 @@ The API key is the private key of the project, in `FLARE_KEY`. There is no flag 
 
 Exit codes:
 
-- **1**: no debug files found, no `FLARE_KEY`, or Flare refused a request (a wrong key, an expired upload, or a file that doesn't match its description). A CI job with a wrong path or key then fails, instead of passing without an upload.
+- **1**: no debug files found, no `FLARE_KEY`, a request that can't be sent (like an endpoint without `https://`), or Flare refused a request (a wrong key, an expired upload, or a file that doesn't match its description). A CI job with a wrong path or key then fails, instead of passing without an upload.
 - **0 with a warning**: Flare or the storage can't be reached after 3 retries (1, 2 and 4 seconds), so an outage of Flare doesn't stop a deploy. A 5xx, 408, 429 or connection error counts as temporary.
 
 ### `flareapp check <FILE>`

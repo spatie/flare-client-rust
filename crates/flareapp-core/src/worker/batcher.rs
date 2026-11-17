@@ -127,6 +127,9 @@ pub(super) struct Batcher<T> {
     retry_policy: RetryPolicy,
     /// Set when the current batch failed and has to be tried again later.
     retry: Option<Retry>,
+    /// How many of the oldest records a flush waits for. They are sent without
+    /// waiting for the batch interval. Records that arrive later are not.
+    flushing: usize,
 }
 
 /// A planned new try of the current batch.
@@ -149,6 +152,7 @@ impl<T: Batchable> Batcher<T> {
             last_sent: None,
             retry_policy: config.retry,
             retry: None,
+            flushing: 0,
         }
     }
 }
@@ -162,6 +166,7 @@ impl<T> Batcher<T> {
         let mut dropped = false;
         if self.records.len() >= self.capacity {
             dropped = self.records.pop_front().is_some();
+            self.flushing = self.flushing.saturating_sub(1);
         }
 
         if self.records.is_empty() {
@@ -172,14 +177,26 @@ impl<T> Batcher<T> {
         !dropped
     }
 
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
 
-    /// Returns `true` when nothing more can be sent before `deadline`: nothing
-    /// waits, or the next try is planned at or after `deadline`.
-    pub(super) fn is_idle_until(&self, deadline: Instant) -> bool {
-        self.records.is_empty()
+    /// Starts a flush: the records that wait now are sent right away.
+    pub(super) fn flush(&mut self) {
+        self.flushing = self.records.len();
+    }
+
+    /// Returns `true` when the records of the last flush are sent.
+    pub(super) fn is_flushed(&self) -> bool {
+        self.flushing == 0
+    }
+
+    /// Returns `true` when a flush has nothing more to wait for before
+    /// `deadline`: its records are sent, or their next try is planned at or after
+    /// `deadline`.
+    pub(super) fn is_flush_done_by(&self, deadline: Instant) -> bool {
+        self.is_flushed()
             || self
                 .retry
                 .as_ref()
@@ -188,16 +205,15 @@ impl<T> Batcher<T> {
 
     /// Returns when the next batch may be sent, or `None` when nothing waits.
     ///
-    /// When `flushing` is `true`, waiting records may be sent right away, unless a
-    /// retry is planned.
-    pub(super) fn next_send_at(&self, flushing: bool) -> Option<Instant> {
+    /// Records of a flush may be sent right away, unless a retry is planned.
+    pub(super) fn next_send_at(&self) -> Option<Instant> {
         let oldest = self.oldest?;
 
         if let Some(retry) = &self.retry {
             return Some(retry.not_before);
         }
 
-        if flushing {
+        if self.flushing > 0 {
             return Some(oldest);
         }
 
@@ -227,7 +243,9 @@ impl<T> Batcher<T> {
     /// Removes the first `count` records after a request, whether the request
     /// succeeded or not, and clears the planned retry.
     pub(super) fn remove(&mut self, count: usize, now: Instant) {
-        self.records.drain(..count.min(self.records.len()));
+        let count = count.min(self.records.len());
+        self.records.drain(..count);
+        self.flushing = self.flushing.saturating_sub(count);
         self.retry = None;
         self.last_sent = Some(now);
         self.oldest = if self.records.is_empty() {
@@ -273,8 +291,7 @@ mod tests {
     fn an_empty_batcher_has_nothing_to_send() {
         let batcher = Batcher::<LogRecord>::new(&config());
 
-        assert_eq!(batcher.next_send_at(false), None);
-        assert_eq!(batcher.next_send_at(true), None);
+        assert_eq!(batcher.next_send_at(), None);
     }
 
     #[test]
@@ -284,7 +301,7 @@ mod tests {
 
         batcher.push(log("one"), now);
 
-        assert_eq!(batcher.next_send_at(false), Some(now + secs(5)));
+        assert_eq!(batcher.next_send_at(), Some(now + secs(5)));
     }
 
     #[test]
@@ -296,7 +313,7 @@ mod tests {
             batcher.push(log(body), now);
         }
 
-        assert_eq!(batcher.next_send_at(false), Some(now));
+        assert_eq!(batcher.next_send_at(), Some(now));
     }
 
     #[test]
@@ -305,8 +322,39 @@ mod tests {
         let mut batcher = Batcher::new(&config());
 
         batcher.push(log("one"), now);
+        batcher.flush();
 
-        assert_eq!(batcher.next_send_at(true), Some(now));
+        assert_eq!(batcher.next_send_at(), Some(now));
+    }
+
+    #[test]
+    fn records_after_a_flush_wait_for_their_batch() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+        batcher.push(log("one"), now);
+        batcher.flush();
+        batcher.push(log("two"), now);
+
+        let sent = batcher.batch().len();
+        batcher.remove(sent, now);
+        batcher.push(log("three"), now);
+
+        assert!(batcher.is_flushed());
+        assert_eq!(batcher.next_send_at(), Some(now + secs(5)));
+    }
+
+    #[test]
+    fn a_dropped_record_no_longer_holds_up_the_flush() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+        batcher.push(log("one"), now);
+        batcher.flush();
+
+        for index in 0..5 {
+            batcher.push(log(&index.to_string()), now);
+        }
+
+        assert!(batcher.is_flushed());
     }
 
     #[test]
@@ -319,7 +367,7 @@ mod tests {
             .records
             .push_back(Trace(vec![crate::test_support::span()]));
 
-        assert_eq!(batcher.next_send_at(false), Some(now + Trace::MIN_INTERVAL));
+        assert_eq!(batcher.next_send_at(), Some(now + Trace::MIN_INTERVAL));
     }
 
     #[test]
@@ -359,7 +407,7 @@ mod tests {
 
         assert!(batcher.is_empty());
         assert!(batcher.retry.is_none());
-        assert_eq!(batcher.next_send_at(false), None);
+        assert_eq!(batcher.next_send_at(), None);
     }
 
     #[test]
@@ -369,22 +417,24 @@ mod tests {
         batcher.push(log("one"), now);
 
         assert!(batcher.schedule_retry(now, Some(secs(60))));
+        batcher.flush();
 
-        assert_eq!(batcher.next_send_at(true), Some(now + secs(60)));
+        assert_eq!(batcher.next_send_at(), Some(now + secs(60)));
     }
 
     #[test]
-    fn is_idle_until_a_planned_retry() {
+    fn a_flush_is_done_before_a_later_retry() {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
+        batcher.flush();
 
-        assert!(!batcher.is_idle_until(now + secs(2)));
+        assert!(!batcher.is_flush_done_by(now + secs(2)));
 
         batcher.schedule_retry(now, Some(secs(60)));
 
-        assert!(batcher.is_idle_until(now + secs(2)));
-        assert!(!batcher.is_idle_until(now + secs(61)));
+        assert!(batcher.is_flush_done_by(now + secs(2)));
+        assert!(!batcher.is_flush_done_by(now + secs(61)));
     }
 
     #[test]

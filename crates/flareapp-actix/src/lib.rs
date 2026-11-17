@@ -202,10 +202,7 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
 fn finish<B>(span: &Span, result: &Result<ServiceResponse<B>, Error>, report_server_errors: bool) {
     let (status, error) = match result {
         Ok(response) => (response.status(), response.response().error()),
-        Err(error) => {
-            flareapp_web::record_failure(span);
-            (error.error_response().status(), Some(error))
-        }
+        Err(error) => (error.error_response().status(), Some(error)),
     };
 
     flareapp_web::record_status(span, status.as_u16());

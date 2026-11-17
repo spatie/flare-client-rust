@@ -122,6 +122,12 @@ fn upload_debug_files(paths: &[PathBuf], dry_run: bool, endpoint: &str) -> anyho
     for (file, missing) in &found.skipped {
         println!("skipped           {}: {missing}", file.path.display());
     }
+    for (path, reason) in &found.unreadable {
+        println!(
+            "skipped           {}: cannot read it ({reason})",
+            path.display()
+        );
+    }
 
     if found.usable.is_empty() {
         bail!("found no debug files that Flare can use");
@@ -141,7 +147,8 @@ fn upload_debug_files(paths: &[PathBuf], dry_run: bool, endpoint: &str) -> anyho
 
     let key = std::env::var("FLARE_KEY")
         .ok()
-        .filter(|key| !key.trim().is_empty())
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
         .context("set FLARE_KEY to the private API key of your Flare project")?;
 
     let files = upload::describe(&found.usable)?;

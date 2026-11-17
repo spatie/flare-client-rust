@@ -82,16 +82,8 @@ impl Exporter {
     }
 
     /// Sends batches from `batcher`, one after the other, for as long as a batch is due.
-    pub(super) fn send_due<T: Batchable>(
-        &self,
-        batcher: &mut Batcher<T>,
-        now: Instant,
-        flushing: bool,
-    ) {
-        while batcher
-            .next_send_at(flushing)
-            .is_some_and(|send_at| send_at <= now)
-        {
+    pub(super) fn send_due<T: Batchable>(&self, batcher: &mut Batcher<T>, now: Instant) {
+        while batcher.next_send_at().is_some_and(|send_at| send_at <= now) {
             match self.encode(batcher.batch()) {
                 Encoded::Skip { count, reason } => {
                     flare_debug!(

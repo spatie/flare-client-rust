@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use walkdir::{DirEntry, WalkDir};
 
 use crate::debug_file::{self, DebugFile, Missing};
@@ -22,15 +22,21 @@ pub(crate) struct Found {
     pub(crate) usable: Vec<DebugFile>,
     /// The files Flare cannot use, with the reason.
     pub(crate) skipped: Vec<(DebugFile, Missing)>,
+    /// The files that can't be read or parsed, like a broken symlink or a
+    /// truncated binary, with the reason.
+    pub(crate) unreadable: Vec<(PathBuf, String)>,
 }
 
 /// Finds the debug files in `paths`. A path can be a file or a folder.
 ///
 /// # Errors
 ///
-/// Fails when a path does not exist, or when a file cannot be read or parsed.
+/// Fails when a path does not exist. A file that can't be read or parsed is
+/// listed in [`Found::unreadable`], so one bad file doesn't stop the upload of the
+/// others.
 pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
     let mut files = Vec::new();
+    let mut unreadable = Vec::new();
     for path in paths {
         if !path.exists() {
             bail!("{} does not exist", path.display());
@@ -42,14 +48,34 @@ pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
             .into_iter()
             .filter_entry(|entry| !is_cargo_intermediate_folder(entry))
         {
-            let entry = entry.with_context(|| format!("cannot search {}", path.display()))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    let failed = error.path().unwrap_or(path).to_owned();
+                    let reason = error
+                        .io_error()
+                        .map_or_else(|| error.to_string(), ToString::to_string);
+                    unreadable.push((failed, reason));
+                    continue;
+                }
+            };
+
             if entry.file_type().is_file() {
-                files.extend(debug_file::read(entry.path())?);
+                match debug_file::read(entry.path()) {
+                    Ok(objects) => files.extend(objects),
+                    Err(error) => {
+                        let reason = error.root_cause().to_string();
+                        unreadable.push((entry.path().to_owned(), reason));
+                    }
+                }
             }
         }
     }
 
-    Ok(sort(files))
+    Ok(Found {
+        unreadable,
+        ..sort(files)
+    })
 }
 
 /// Splits `files` into usable and skipped files, and keeps one usable file per
@@ -163,6 +189,26 @@ mod tests {
         let found = find(&[parent.path().to_owned()]).unwrap();
 
         assert_eq!(found.usable.len(), 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn skips_files_that_cannot_be_read() {
+        let build = fixture::build();
+        let folder = build.folder.path();
+        std::os::unix::fs::symlink("gone", folder.join("old-app")).unwrap();
+        let debug_file = std::fs::read(&build.debug_file).unwrap();
+        std::fs::write(folder.join("broken"), debug_file.get(..64).unwrap()).unwrap();
+
+        let found = find(&[folder.to_owned()]).unwrap();
+
+        assert_eq!(found.usable.len(), 1);
+        let names: Vec<_> = found
+            .unreadable
+            .iter()
+            .map(|(path, _)| path.file_name().unwrap())
+            .collect();
+        assert_eq!(names, ["broken", "old-app"]);
     }
 
     #[test]

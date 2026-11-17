@@ -1113,6 +1113,7 @@ dependencies = [
  "async-trait",
  "flareapp-core",
  "flareapp-tracing",
+ "flareapp-web",
  "http 1.5.0",
  "reqwest",
  "reqwest-middleware",
@@ -1147,10 +1148,12 @@ dependencies = [
  "fastrand",
  "flareapp-core",
  "flareapp-otlp",
+ "log",
  "serde_json",
  "sqlx",
  "tokio",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
 ]
 

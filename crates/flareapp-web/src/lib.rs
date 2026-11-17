@@ -5,7 +5,13 @@
 //! attributes. Applications don't need it.
 //!
 //! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
-//! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
+//! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`. When
+//! [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on,
+//! headers that hold the IP address of the client are redacted too, like
+//! `X-Forwarded-For`.
+//!
+//! URLs are redacted as OpenTelemetry asks: the user name and password, and the
+//! values of signed URL parameters, like `X-Amz-Signature`. See [`redact_url`].
 
 use std::net::IpAddr;
 
@@ -27,6 +33,33 @@ const REDACTED_HEADERS: &[&str] = &[
     "x-csrf-token",
     "x-xsrf-token",
 ];
+
+/// Headers that proxies use to pass on the IP address of the client. They are
+/// redacted when client IPs are censored.
+const CLIENT_IP_HEADERS: &[&str] = &[
+    "forwarded",
+    "x-forwarded-for",
+    "x-real-ip",
+    "x-client-ip",
+    "cf-connecting-ip",
+    "true-client-ip",
+    "fastly-client-ip",
+];
+
+/// URL parameters whose values are redacted: the signatures and credentials of
+/// signed URLs, like the presigned URLs of S3. The list of OpenTelemetry.
+const REDACTED_QUERY_KEYS: &[&str] = &[
+    "X-Amz-Signature",
+    "X-Amz-Credential",
+    "X-Amz-Security-Token",
+    "AWSAccessKeyId",
+    "Signature",
+    "sig",
+    "X-Goog-Signature",
+];
+
+/// The value that replaces a redacted part of a URL, as OpenTelemetry asks.
+const REDACTED: &str = "REDACTED";
 
 /// The parts of a request that Flare sends. A web integration reads them from
 /// its framework's request type.
@@ -68,7 +101,8 @@ impl RequestDetails {
     /// the route as its handler, like `GET /users/{id}`, with the handler type
     /// `<framework>_route`, like `axum_route`.
     pub fn into_scope(self) -> Scope {
-        let mut entry_point = EntryPoint::web(self.url.clone());
+        let url = redact_url(&self.url);
+        let mut entry_point = EntryPoint::web(url.clone());
         if let (Some(route), Some(framework)) = (&self.route, self.framework) {
             entry_point = entry_point
                 .handler_identifier(format!("{} {route}", self.method))
@@ -78,12 +112,12 @@ impl RequestDetails {
         let mut scope = Scope::default();
         scope.set_entry_point(entry_point);
         scope.set_attribute("http.request.method", self.method);
-        scope.set_attribute("url.full", self.url);
+        scope.set_attribute("url.full", url);
         scope.set_attribute("url.path", self.path);
         scope.set_attribute("url.scheme", self.scheme);
         scope.set_attribute("http.request.headers", Value::Object(self.headers));
         if let Some(query) = self.query {
-            scope.set_attribute("url.query", query);
+            scope.set_attribute("url.query", redact_query(&query));
         }
         if let Some(host) = self.host {
             scope.set_attribute("server.address", host);
@@ -110,24 +144,27 @@ impl RequestDetails {
     /// server doesn't swallow every request. It continues the trace of the
     /// `traceparent` header. Record the response with [`record_status`].
     ///
+    /// The name is the method and the route, like `GET /users/{id}`. Without a
+    /// route it is only the method: a path like `/users/7` would give every user
+    /// a name of its own.
+    ///
     /// Each header becomes an `http.request.header.<name>` attribute, the
     /// OpenTelemetry name, with sensitive values redacted.
     pub fn span(&self) -> Span {
         let span = tracing::info_span!(
             parent: None,
             "request",
-            otel.name = %format_args!(
-                "{} {}",
-                self.method,
-                self.route.as_ref().unwrap_or(&self.path)
-            ),
+            otel.name = %match &self.route {
+                Some(route) => format!("{} {route}", self.method),
+                None => self.method.clone(),
+            },
             otel.kind = "server",
             otel.status_code = Empty,
             http.request.method = %self.method,
             http.route = self.route.as_deref(),
             http.response.status_code = Empty,
             flare.framework.name = self.framework,
-            url.full = %self.url,
+            url.full = %redact_url(&self.url),
             url.path = %self.path,
             user_agent.original = self.user_agent.as_deref(),
             client.address = self.client_address.as_deref(),
@@ -185,10 +222,14 @@ pub fn redact_headers<'a, I>(headers: I) -> Map<String, Value>
 where
     I: IntoIterator<Item = (&'a str, &'a [u8])>,
 {
+    let censors_client_ips =
+        flareapp_core::current().is_some_and(|client| client.censors_client_ips());
     let mut redacted = Map::new();
 
     for (name, value) in headers {
-        if REDACTED_HEADERS.contains(&name) {
+        if REDACTED_HEADERS.contains(&name)
+            || (censors_client_ips && CLIENT_IP_HEADERS.contains(&name))
+        {
             redacted.insert(name.to_owned(), Value::from("<CENSORED>"));
             continue;
         }
@@ -206,6 +247,71 @@ where
     }
 
     redacted
+}
+
+/// Returns `url` without its user name and password, and with the values of
+/// signed URL parameters replaced by `REDACTED`, as OpenTelemetry asks for
+/// `url.full`.
+///
+/// `https://me:secret@shop.test/a?X-Amz-Signature=abc&page=2` becomes
+/// `https://REDACTED:REDACTED@shop.test/a?X-Amz-Signature=REDACTED&page=2`.
+pub fn redact_url(url: &str) -> String {
+    let (url, fragment) = match url.split_once('#') {
+        Some((url, fragment)) => (url, Some(fragment)),
+        None => (url, None),
+    };
+    let (start, query) = match url.split_once('?') {
+        Some((start, query)) => (start, Some(query)),
+        None => (url, None),
+    };
+
+    let mut redacted = redact_user_info(start);
+    if let Some(query) = query {
+        redacted.push('?');
+        redacted.push_str(&redact_query(query));
+    }
+    if let Some(fragment) = fragment {
+        redacted.push('#');
+        redacted.push_str(fragment);
+    }
+
+    redacted
+}
+
+/// Replaces the user name and password in the start of a URL, the part before
+/// the query.
+fn redact_user_info(start: &str) -> String {
+    let Some((scheme, rest)) = start.split_once("://") else {
+        return start.to_owned();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+
+    match authority.rsplit_once('@') {
+        Some((user_info, host)) => {
+            let user_info = if user_info.contains(':') {
+                "REDACTED:REDACTED"
+            } else {
+                REDACTED
+            };
+            format!("{scheme}://{user_info}@{host}{path}")
+        }
+        None => start.to_owned(),
+    }
+}
+
+/// Returns a query string, without the `?`, with the values of signed URL
+/// parameters replaced by `REDACTED`. The names match exactly, as OpenTelemetry
+/// asks.
+pub fn redact_query(query: &str) -> String {
+    query
+        .split('&')
+        .map(|parameter| match parameter.split_once('=') {
+            Some((key, _)) if REDACTED_QUERY_KEYS.contains(&key) => format!("{key}={REDACTED}"),
+            _ => parameter.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 #[cfg(test)]
@@ -227,5 +333,53 @@ mod tests {
         ]);
 
         assert_eq!(headers["accept"], "text/html, application/json");
+    }
+
+    #[test]
+    fn client_ip_headers_are_kept_without_censoring() {
+        let headers = redact_headers([("x-forwarded-for", b"203.0.113.7".as_slice())]);
+
+        assert_eq!(headers["x-forwarded-for"], "203.0.113.7");
+    }
+
+    #[test]
+    fn signed_url_parameters_are_redacted() {
+        assert_eq!(
+            redact_url("https://s3.test/a.zip?X-Amz-Signature=abc&page=2&sig=def"),
+            "https://s3.test/a.zip?X-Amz-Signature=REDACTED&page=2&sig=REDACTED"
+        );
+    }
+
+    #[test]
+    fn parameter_names_match_exactly() {
+        assert_eq!(
+            redact_query("signature=abc&SIG=def"),
+            "signature=abc&SIG=def"
+        );
+    }
+
+    #[test]
+    fn user_names_and_passwords_are_redacted() {
+        assert_eq!(
+            redact_url("https://me:secret@shop.test/orders"),
+            "https://REDACTED:REDACTED@shop.test/orders"
+        );
+        assert_eq!(
+            redact_url("https://token@shop.test"),
+            "https://REDACTED@shop.test"
+        );
+    }
+
+    #[test]
+    fn an_at_sign_in_the_path_is_not_a_user() {
+        assert_eq!(
+            redact_url("https://shop.test/users/@me?page=2#top"),
+            "https://shop.test/users/@me?page=2#top"
+        );
+    }
+
+    #[test]
+    fn urls_without_secrets_stay_the_same() {
+        assert_eq!(redact_url("/orders?page=2"), "/orders?page=2");
     }
 }
