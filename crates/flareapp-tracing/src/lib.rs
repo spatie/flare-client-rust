@@ -60,7 +60,7 @@ use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 use flareapp_core::{LogLine, Targets, TraceContext};
-use flareapp_otlp::KeyValue;
+use flareapp_otlp::{AnyValue, KeyValue};
 
 use crate::fields::{Fields, severity};
 pub use crate::propagation::{SpanExt, current_traceparent};
@@ -289,17 +289,34 @@ fn log_line(event: &Event<'_>) -> LogLine {
     let metadata = event.metadata();
     let mut fields = Fields::default();
     event.record(&mut fields);
-    fields.values.push(KeyValue::new(
-        "tracing.target",
-        metadata.target().to_owned(),
-    ));
+
+    let mut target = metadata.target().to_owned();
+    let mut file = metadata.file().map(str::to_owned);
+    let mut line = metadata.line();
+
+    // `tracing-log` passes on events of the `log` crate with the target `log` and
+    // no file or line. The real ones are in its `log.*` fields.
+    if metadata.target() == "log" && metadata.name() == "log event" {
+        fields.values.retain(|field| {
+            match (field.key.as_ref(), &field.value) {
+                ("log.target", AnyValue::String(value)) => target.clone_from(value),
+                ("log.file", AnyValue::String(value)) => file = Some(value.clone()),
+                ("log.line", AnyValue::Int(value)) => line = u32::try_from(*value).ok(),
+                ("log.module_path", _) => {}
+                _ => return true,
+            }
+            false
+        });
+    }
+
+    fields.values.push(KeyValue::new("tracing.target", target));
 
     LogLine {
         message: fields.message.unwrap_or_default(),
         severity: severity(*metadata.level()),
         fields: fields.values,
-        file: metadata.file().map(str::to_owned),
-        line: metadata.line(),
+        file,
+        line,
         trace: None,
     }
 }

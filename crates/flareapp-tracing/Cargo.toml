@@ -19,9 +19,11 @@ tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [dev-dependencies]
 flareapp-core = { workspace = true, features = ["testing"] }
+log.workspace = true
 serde_json.workspace = true
 sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
 tokio = { version = "1.54.1", features = ["rt"] }
+tracing-log = "0.2.0"
 
 [lints]
 workspace = true

@@ -1148,10 +1148,12 @@ dependencies = [
  "fastrand",
  "flareapp-core",
  "flareapp-otlp",
+ "log",
  "serde_json",
  "sqlx",
  "tokio",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
 ]
 
