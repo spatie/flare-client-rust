@@ -28,10 +28,16 @@ impl FakeApi {
         self
     }
 
+    /// Fails the next request, as if the network broke.
     fn fail(self, error: &str) -> Self {
-        self.answers
-            .borrow_mut()
-            .push_back(Err(anyhow::anyhow!(error.to_owned())));
+        let error = ureq::Error::Io(io::Error::other(error.to_owned()));
+        self.answers.borrow_mut().push_back(Err(error.into()));
+        self
+    }
+
+    /// Fails the next request with an error that a retry doesn't fix.
+    fn fail_for_good(self, error: ureq::Error) -> Self {
+        self.answers.borrow_mut().push_back(Err(error.into()));
         self
     }
 
@@ -324,6 +330,16 @@ fn an_unreachable_flare_does_not_fail() {
         output,
         "warning: Flare can't be reached (status 503). The debug files were not uploaded.\n"
     );
+}
+
+#[test]
+fn a_request_that_can_never_work_fails_without_retries() {
+    let api = FakeApi::default().fail_for_good(ureq::Error::BadUri("flareapp.io".to_owned()));
+
+    let (result, _) = run(&api, &[file("app")]);
+
+    assert!(result.is_err());
+    assert_eq!(api.posted_paths().len(), 1);
 }
 
 #[test]

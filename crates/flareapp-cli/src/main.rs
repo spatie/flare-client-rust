@@ -141,7 +141,8 @@ fn upload_debug_files(paths: &[PathBuf], dry_run: bool, endpoint: &str) -> anyho
 
     let key = std::env::var("FLARE_KEY")
         .ok()
-        .filter(|key| !key.trim().is_empty())
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
         .context("set FLARE_KEY to the private API key of your Flare project")?;
 
     let files = upload::describe(&found.usable)?;

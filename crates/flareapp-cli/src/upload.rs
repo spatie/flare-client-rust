@@ -260,7 +260,10 @@ fn upload_file<A: Api, W: Write>(
             Ok(status) => bail!(
                 "the storage refused the upload of {path} with status {status}. Run the upload again"
             ),
-            Err(error) => Ok(Attempt::Temporary(format!("{error:#}"))),
+            Err(error) if is_temporary_error(&error) => {
+                Ok(Attempt::Temporary(format!("{error:#}")))
+            }
+            Err(error) => Err(error.context(format!("cannot upload {path}"))),
         }
     })?;
     if let Err(failure) = uploaded {
@@ -345,8 +348,25 @@ fn post<A: Api, B: Serialize>(
             Ok(Attempt::Temporary(format!("status {}", response.status)))
         }
         Ok(response) => bail!("Flare refused the request: {}", refusal(&response)),
-        Err(error) => Ok(Attempt::Temporary(format!("{error:#}"))),
+        Err(error) if is_temporary_error(&error) => Ok(Attempt::Temporary(format!("{error:#}"))),
+        Err(error) => Err(error.context("cannot send the request to Flare")),
     })
+}
+
+/// Network failures may work on a later try. Other errors fail every time, like
+/// a URL without a scheme, an API key that is not a valid header, or a file that
+/// can't be read.
+fn is_temporary_error(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(
+            ureq::Error::Io(_)
+                | ureq::Error::Timeout(_)
+                | ureq::Error::HostNotFound
+                | ureq::Error::ConnectionFailed
+                | ureq::Error::ConnectProxyFailed(_)
+        )
+    )
 }
 
 fn is_success(status: u16) -> bool {

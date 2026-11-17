@@ -155,11 +155,12 @@ impl Config {
         }
     }
 
-    /// Sets the API key of your Flare project. An empty key disables Flare.
+    /// Sets the API key of your Flare project. An empty key disables Flare. Spaces
+    /// and line breaks around the key are removed.
     ///
     /// Logs and traces need the private API key of your project.
     pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
-        self.api_key = Some(api_key.into());
+        self.api_key = Some(api_key.into().trim().to_owned());
         self
     }
 
@@ -484,6 +485,13 @@ mod tests {
         assert_eq!(config.endpoint, "http://localhost:4318");
         assert!(config.debug);
         assert_eq!(config.otlp_protocol, OtlpProtocol::HttpJson);
+    }
+
+    #[test]
+    fn removes_line_breaks_around_the_api_key() {
+        let config = from([("FLARE_KEY", "secret\r\n")]);
+
+        assert_eq!(config.api_key_if_set(), Some("secret"));
     }
 
     #[test]
