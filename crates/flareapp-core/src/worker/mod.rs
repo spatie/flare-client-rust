@@ -55,8 +55,9 @@ pub(crate) enum Message {
     Report(Box<Report>),
     /// Adds the framework to the resource: its name, and its version when known.
     Framework(String, Option<String>),
-    /// Asks the worker to send everything now. The worker sends `()` on `done` when
-    /// nothing is left to send, or gives up when `deadline` has passed.
+    /// Asks the worker to send everything now. The worker sends `true` on `done`
+    /// when nothing is left to send, and `false` when the rest can only be retried
+    /// after `deadline`. It gives up when `deadline` has passed.
     Flush(FlushWaiter),
     /// Stops the worker thread. Records that still wait are dropped.
     Shutdown,
@@ -64,7 +65,7 @@ pub(crate) enum Message {
 
 /// A caller of `flush` that waits for the worker thread to send everything.
 pub(crate) struct FlushWaiter {
-    pub(crate) done: SyncSender<()>,
+    pub(crate) done: SyncSender<bool>,
     pub(crate) deadline: Instant,
 }
 
@@ -158,16 +159,25 @@ impl Worker {
         .min()
     }
 
-    /// Tells the flush callers when everything is sent. Callers whose deadline has
-    /// passed are forgotten.
+    /// Tells the flush callers when everything is sent, or when nothing more can be
+    /// sent before their deadline. Callers whose deadline has passed are forgotten.
     fn answer_flush_waiters(&mut self, now: Instant) {
-        if self.logs.is_empty() && self.traces.is_empty() && self.reports.is_empty() {
-            for waiter in self.flush_waiters.drain(..) {
+        let sent_all = self.logs.is_empty() && self.traces.is_empty() && self.reports.is_empty();
+        let (logs, traces, reports) = (&self.logs, &self.traces, &self.reports);
+
+        self.flush_waiters.retain(|waiter| {
+            let deadline = waiter.deadline;
+            let idle = logs.is_idle_until(deadline)
+                && traces.is_idle_until(deadline)
+                && reports.is_idle_until(deadline);
+
+            if idle {
                 // The caller may have stopped waiting already. That is fine.
-                let _ = waiter.done.try_send(());
+                let _ = waiter.done.try_send(sent_all);
+                return false;
             }
-        } else {
-            self.flush_waiters.retain(|waiter| waiter.deadline > now);
-        }
+
+            deadline > now
+        });
     }
 }

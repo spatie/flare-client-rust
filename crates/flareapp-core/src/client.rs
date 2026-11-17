@@ -248,7 +248,8 @@ impl Client {
     /// `timeout` has passed. Returns `true` when nothing is left to send.
     ///
     /// Data that Flare refused, or that still failed after all retries, is dropped
-    /// and also counts as done.
+    /// and also counts as done. When the rest can only be retried after `timeout`,
+    /// this returns `false` right away.
     pub fn flush(&self, timeout: Duration) -> bool {
         self.flush_until(later(Instant::now(), timeout))
     }
@@ -263,7 +264,7 @@ impl Client {
 
         finished
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .is_ok()
+            .unwrap_or(false)
     }
 
     /// Sends everything that is still queued, then stops the worker thread.
@@ -346,8 +347,9 @@ pub fn init(config: Config) -> Guard {
 /// `timeout` has passed.
 ///
 /// Returns `true` when nothing is left to send. Data that Flare refused, or that
-/// still failed after all retries, is dropped and also counts as done. When Flare
-/// is disabled, nothing is queued, so it also returns `true`.
+/// still failed after all retries, is dropped and also counts as done. When the
+/// rest can only be retried after `timeout`, it returns `false` right away. When
+/// Flare is disabled, nothing is queued, so it also returns `true`.
 pub fn flush(timeout: Duration) -> bool {
     current().is_none_or(|client| client.flush(timeout))
 }
@@ -708,6 +710,35 @@ mod tests {
             .map(|request| request.signal)
             .collect();
         assert_eq!(signals, [Signal::Logs, Signal::Traces]);
+    }
+
+    #[test]
+    fn flush_does_not_wait_for_a_retry_after_its_timeout() {
+        let transport = FakeTransport::default();
+        transport.respond_with(Response::new(429).with_retry_after_header("60"));
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_log(log("one"));
+        let started = Instant::now();
+
+        assert!(!client.flush(Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_report_does_not_wait_for_logs_that_retry_later() {
+        let transport = FakeTransport::default();
+        transport.respond_with(Response::new(429).with_retry_after_header("60"));
+        let client =
+            Client::start(config(&transport).shutdown_timeout(Duration::from_secs(5))).unwrap();
+        client.send_log(log("one"));
+        assert!(!client.flush(WAIT));
+        let started = Instant::now();
+
+        client.send_report_and_wait(report());
+
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(transport.requests()[1].signal, Signal::Errors);
     }
 
     /// Wraps a [`FakeTransport`] and holds every request until `open` is set.

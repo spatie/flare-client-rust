@@ -176,6 +176,16 @@ impl<T> Batcher<T> {
         self.records.is_empty()
     }
 
+    /// Returns `true` when nothing more can be sent before `deadline`: nothing
+    /// waits, or the next try is planned at or after `deadline`.
+    pub(super) fn is_idle_until(&self, deadline: Instant) -> bool {
+        self.records.is_empty()
+            || self
+                .retry
+                .as_ref()
+                .is_some_and(|retry| retry.not_before >= deadline)
+    }
+
     /// Returns when the next batch may be sent, or `None` when nothing waits.
     ///
     /// When `flushing` is `true`, waiting records may be sent right away, unless a
@@ -361,6 +371,20 @@ mod tests {
         assert!(batcher.schedule_retry(now, Some(secs(60))));
 
         assert_eq!(batcher.next_send_at(true), Some(now + secs(60)));
+    }
+
+    #[test]
+    fn is_idle_until_a_planned_retry() {
+        let now = Instant::now();
+        let mut batcher = Batcher::new(&config());
+        batcher.push(log("one"), now);
+
+        assert!(!batcher.is_idle_until(now + secs(2)));
+
+        batcher.schedule_retry(now, Some(secs(60)));
+
+        assert!(batcher.is_idle_until(now + secs(2)));
+        assert!(!batcher.is_idle_until(now + secs(61)));
     }
 
     #[test]
