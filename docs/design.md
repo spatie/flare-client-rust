@@ -348,12 +348,15 @@ The resource is detected once at `init`.
 
 **Per-request data** comes from the web integrations (feature `tower`, which works with axum, and feature `actix`). Both read the request into `flareapp-web`, so they send the same attributes:
 - **Request**: `http.request.method`, `url.full`, `url.path`, `url.query`, `http.route`, `client.address`, `user_agent.original`, request headers. Error reports get the headers as one `http.request.headers` object. Request spans get one `http.request.header.<name>` attribute per header, the OpenTelemetry name, with a list of values. Flare's trace view reads that name first.
-- **Client IP**: `client.address` is the address of the connection, like `REMOTE_ADDR` in PHP. It is sent by default, like PHP, and `Config::censor_client_ips(true)` turns it off. actix gives it with `peer_addr()`. axum only has it in `ConnectInfo` when the app serves with `into_make_service_with_connect_info::<SocketAddr>()`, so `flareapp-tower` turns on axum's `tokio` feature. Plain tower apps don't send it.
+- **Client IP**: `client.address` is the address of the connection, like `REMOTE_ADDR` in PHP. It is sent by default, like PHP, and `Config::censor_client_ips(true)` turns it off, together with the headers that proxies use to pass it on, like `X-Forwarded-For`. actix gives it with `peer_addr()`. axum only has it in `ConnectInfo` when the app serves with `into_make_service_with_connect_info::<SocketAddr>()`, so `flareapp-tower` turns on axum's `tokio` feature. Plain tower apps don't send it.
 - **Response**: `http.response.status_code`.
+- **Span name**: the method and the route, like `GET /users/{id}`. Without a route, only the method, as OpenTelemetry asks: the path would give every user a span name of its own.
 
 **Redaction**: we start from PHP's defaults:
 - headers: `Authorization`, `Cookie`, `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN`, `X-XSRF-TOKEN`
 - body fields: `password`, `password_confirmation`
+
+URLs follow OpenTelemetry: the user name and password become `REDACTED`, and so do the values of the URL parameters `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `AWSAccessKeyId`, `Signature`, `sig` and `X-Goog-Signature`. This applies to incoming requests and to reqwest calls.
 
 ## 10. Transport
 

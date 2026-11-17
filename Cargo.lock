@@ -1113,6 +1113,7 @@ dependencies = [
  "async-trait",
  "flareapp-core",
  "flareapp-tracing",
+ "flareapp-web",
  "http 1.5.0",
  "reqwest",
  "reqwest-middleware",

@@ -11,7 +11,8 @@
 //!
 //! Each call gets an `http_client` span, and a `traceparent` header so the
 //! receiving service continues the trace. Without tracing, calls are sent as they
-//! are.
+//! are. The URL on the span has no user name, password or URL signature, see
+//! `flareapp_web::redact_url`.
 //!
 //! With another HTTP client, add the header yourself with
 //! `flareapp_tracing::current_traceparent()`.
@@ -48,7 +49,7 @@ impl Middleware for TracePropagation {
             http.request.method = method,
             http.response.status_code = Empty,
             server.address = host,
-            url.full = %request.url(),
+            url.full = %flareapp_web::redact_url(request.url().as_str()),
         );
 
         // A caller that sets its own `traceparent` keeps it.
@@ -227,6 +228,29 @@ mod tests {
         });
 
         assert_eq!(received.as_deref(), Some(TRACEPARENT));
+    }
+
+    #[test]
+    fn signed_urls_are_redacted() {
+        let spans = run(async {
+            let (url, server) = serve_once("200 OK");
+            let mut url = reqwest::Url::parse(&url).unwrap();
+            url.set_username("me").unwrap();
+            url.set_password(Some("secret")).unwrap();
+            url.set_query(Some("X-Amz-Signature=abc&page=2"));
+            let request = Request::new(reqwest::Method::GET, url);
+            client().execute(request).await.unwrap();
+            server.join().unwrap();
+        });
+
+        let url = attribute(call_span(&spans), "url.full").unwrap()["stringValue"]
+            .as_str()
+            .unwrap();
+        assert_eq!(url.split_once('@').unwrap().0, "http://REDACTED:REDACTED");
+        assert!(
+            url.ends_with("/orders?X-Amz-Signature=REDACTED&page=2"),
+            "{url}"
+        );
     }
 
     #[test]
