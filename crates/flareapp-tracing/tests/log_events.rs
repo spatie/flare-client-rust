@@ -11,10 +11,11 @@ fn log_events_keep_their_target_and_location() {
     let transport = test_support::run(
         |config| config,
         || {
+            // Not `.init()`: with its `tracing-log` feature, it sets the logger too.
+            let subscriber = tracing_subscriber::registry()
+                .with(flareapp_tracing::layer().send_logs(tracing::Level::INFO));
+            tracing::subscriber::set_global_default(subscriber).unwrap();
             tracing_log::LogTracer::init().unwrap();
-            tracing_subscriber::registry()
-                .with(flareapp_tracing::layer().send_logs(tracing::Level::INFO))
-                .init();
 
             log::warn!(target: "ureq::unit", "connection refused");
         },
