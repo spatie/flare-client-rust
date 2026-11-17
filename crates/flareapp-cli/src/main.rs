@@ -122,6 +122,12 @@ fn upload_debug_files(paths: &[PathBuf], dry_run: bool, endpoint: &str) -> anyho
     for (file, missing) in &found.skipped {
         println!("skipped           {}: {missing}", file.path.display());
     }
+    for (path, reason) in &found.unreadable {
+        println!(
+            "skipped           {}: cannot read it ({reason})",
+            path.display()
+        );
+    }
 
     if found.usable.is_empty() {
         bail!("found no debug files that Flare can use");
