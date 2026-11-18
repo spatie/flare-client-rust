@@ -17,6 +17,7 @@
 //! When Flare or the storage can't be reached, even after retries, the command
 //! prints a warning and succeeds, so an outage of Flare doesn't stop a deploy.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -54,6 +55,9 @@ const RETRY_DELAYS: [Duration; 3] = [
 /// debug files 4 to 5 times smaller in a fraction of a second. Higher levels gain
 /// little and take far longer.
 const ZSTD_LEVEL: i32 = 3;
+
+/// The name of zstd in the protocol, in `compressed_sizes` and `compression`.
+const ZSTD: &str = "zstd";
 
 /// One file to upload, with the debug IDs of all its objects. A universal macOS
 /// binary has one object per CPU type.
@@ -120,9 +124,9 @@ pub(crate) fn describe(
                 debug_ids,
                 size: summary.size,
                 sha256: summary.sha256,
-                zstd: (summary.zstd_size < summary.size).then_some(CompressedCopy {
+                zstd: (summary.compressed_size < summary.size).then_some(CompressedCopy {
                     path: zstd_path,
-                    size: summary.zstd_size,
+                    size: summary.compressed_size,
                 }),
             })
         })
@@ -135,7 +139,8 @@ struct FileSummary {
     size: u64,
     /// The SHA-256 of the file, as lowercase hex.
     sha256: String,
-    zstd_size: u64,
+    /// The size of the copy compressed with zstd.
+    compressed_size: u64,
 }
 
 /// Reads the file at `path` once: returns its size and SHA-256, and writes a copy
@@ -171,7 +176,7 @@ fn read_file(path: &Path, zstd_path: &Path) -> io::Result<FileSummary> {
     if size != expected_size {
         return Err(io::Error::other("the file changed while it was read"));
     }
-    let zstd_size = encoder.finish()?.metadata()?.len();
+    let compressed_size = encoder.finish()?.metadata()?.len();
 
     let mut sha256 = String::with_capacity(64);
     for byte in hasher.finalize() {
@@ -181,7 +186,7 @@ fn read_file(path: &Path, zstd_path: &Path) -> io::Result<FileSummary> {
     Ok(FileSummary {
         size,
         sha256,
-        zstd_size,
+        compressed_size,
     })
 }
 
@@ -236,9 +241,11 @@ struct FileDescription<'a> {
     debug_ids: Vec<String>,
     sha256: &'a str,
     size: u64,
-    /// Offers the compressed copy. An older Flare ignores this field.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    zstd_size: Option<u64>,
+    /// Offers the compressed copies: the size of each copy, by the name of its
+    /// algorithm, like `{"zstd": 143201554}`. Flare ignores an algorithm that it
+    /// doesn't accept, and an older Flare ignores the whole field.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    compressed_sizes: BTreeMap<&'static str, u64>,
 }
 
 /// The answer of Flare to the describe request.
@@ -258,16 +265,13 @@ struct FileAnswer {
 struct UploadTarget {
     upload_token: String,
     upload_url: String,
-    /// The compression of the file that Flare wants. `None` means the file
-    /// itself. An older Flare doesn't send this field.
+    /// The algorithm of the compressed copy that Flare wants, like `zstd`. `None`
+    /// means the file itself. An older Flare doesn't send this field.
+    ///
+    /// A string and not an enum, so an algorithm that this version of the tool
+    /// doesn't know gives a clear error for its file.
     #[serde(default)]
-    compression: Option<Compression>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Compression {
-    Zstd,
+    compression: Option<String>,
 }
 
 /// The answer of Flare to the complete request.
@@ -291,7 +295,7 @@ fn describe_batch<A: Api, W: Write>(
                 debug_ids: file.debug_ids.iter().map(ToString::to_string).collect(),
                 sha256: &file.sha256,
                 size: file.size,
-                zstd_size: file.zstd.as_ref().map(|copy| copy.size),
+                compressed_sizes: file.zstd.iter().map(|copy| (ZSTD, copy.size)).collect(),
             })
             .collect(),
     };
@@ -329,12 +333,12 @@ fn upload_file<A: Api, W: Write>(
 ) -> anyhow::Result<Outcome> {
     let path = file.path.display();
 
-    let (upload_path, upload_size) = match (target.compression, &file.zstd) {
+    let (upload_path, upload_size) = match (target.compression.as_deref(), &file.zstd) {
         (None, _) => (&file.path, file.size),
-        (Some(Compression::Zstd), Some(copy)) => (&copy.path, copy.size),
-        (Some(Compression::Zstd), None) => {
-            bail!("Flare asked for a compressed copy of {path}, but the tool didn't offer one")
-        }
+        (Some(ZSTD), Some(copy)) => (&copy.path, copy.size),
+        (Some(algorithm), _) => bail!(
+            "Flare asked for a copy of {path} compressed with {algorithm}, but the tool didn't offer one"
+        ),
     };
 
     let uploaded = retry(api, || {

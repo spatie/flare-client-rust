@@ -173,7 +173,7 @@ fn writes_a_compressed_copy_that_decompresses_to_the_file() {
     let summary = read_file(&path, &zstd_path).unwrap();
 
     let compressed = std::fs::read(&zstd_path).unwrap();
-    assert_eq!(summary.zstd_size, compressed.len() as u64);
+    assert_eq!(summary.compressed_size, compressed.len() as u64);
     assert_eq!(
         zstd::decode_all(compressed.as_slice()).unwrap(),
         contents.as_bytes()
@@ -307,7 +307,7 @@ fn offers_the_compressed_copy_and_uploads_it_when_flare_asks() {
     assert_eq!(result.unwrap(), Outcome::Done);
     assert_eq!(
         api.posts.borrow()[0].1,
-        json!({ "files": [{ "debug_ids": [DEBUG_ID], "sha256": "9f2c".repeat(16), "size": 363, "zstd_size": 80 }] })
+        json!({ "files": [{ "debug_ids": [DEBUG_ID], "sha256": "9f2c".repeat(16), "size": 363, "compressed_sizes": { "zstd": 80 } }] })
     );
     assert_eq!(
         *api.puts.borrow(),
@@ -342,16 +342,41 @@ fn uploads_the_file_itself_when_flare_does_not_ask_for_the_compressed_copy() {
 }
 
 #[test]
+fn leaves_out_compressed_sizes_without_a_smaller_copy() {
+    let api = FakeApi::default().answer(
+        200,
+        &json!({ "files": [{ "debug_ids": [DEBUG_ID], "debug_file": null }] }),
+    );
+
+    let (result, _) = run(&api, &[file("app")]);
+
+    assert_eq!(result.unwrap(), Outcome::Done);
+    let request = &api.posts.borrow()[0].1;
+    assert_eq!(request["files"][0].get("compressed_sizes"), None);
+}
+
+#[test]
 fn a_request_for_a_compressed_copy_that_was_not_offered_fails() {
     let api = FakeApi::default().answer(200, &missing_with(&json!("zstd")));
 
     let (result, _) = run(&api, &[file("app")]);
 
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("the tool didn't offer one")
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Flare asked for a copy of app compressed with zstd, but the tool didn't offer one"
+    );
+    assert!(api.puts.borrow().is_empty());
+}
+
+#[test]
+fn a_request_for_an_unknown_algorithm_fails() {
+    let api = FakeApi::default().answer(200, &missing_with(&json!("brotli")));
+
+    let (result, _) = run(&api, &[compressed_file("app")]);
+
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Flare asked for a copy of app compressed with brotli, but the tool didn't offer one"
     );
     assert!(api.puts.borrow().is_empty());
 }
