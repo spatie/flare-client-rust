@@ -4,8 +4,9 @@
 //! An upload has three steps:
 //!
 //! 1. **Describe**: the tool sends the debug IDs, SHA-256 and size of each file to
-//!    `POST /api/debug-files/uploads`. Flare answers with a signed upload URL for
-//!    each file that it does not have yet.
+//!    `POST /api/debug-files/uploads`, and the size of a copy compressed with zstd.
+//!    Flare answers with a signed upload URL for each file that it does not have
+//!    yet, and says if it wants the compressed copy.
 //! 2. **Upload**: the tool sends each missing file with one `PUT` to its URL. The
 //!    file goes straight to object storage, not through Flare.
 //! 3. **Complete**: the tool tells Flare about each uploaded file, with
@@ -49,23 +50,46 @@ const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(4),
 ];
 
+/// The zstd level of the compressed copies. Level 3, the default of zstd, makes
+/// debug files 4 to 5 times smaller in a fraction of a second. Higher levels gain
+/// little and take far longer.
+const ZSTD_LEVEL: i32 = 3;
+
 /// One file to upload, with the debug IDs of all its objects. A universal macOS
 /// binary has one object per CPU type.
+///
+/// `size` and `sha256` describe the file itself, also when the tool uploads the
+/// compressed copy. Flare uses them to recognize a file that it already has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UploadFile {
     pub(crate) path: PathBuf,
     pub(crate) debug_ids: Vec<DebugId>,
     pub(crate) size: u64,
     pub(crate) sha256: String,
+    /// A copy compressed with zstd, when that copy is smaller than the file.
+    pub(crate) zstd: Option<CompressedCopy>,
 }
 
-/// Groups the objects that discovery found by their file, and reads the size and
-/// SHA-256 of each file.
+/// A copy of a debug file, compressed with zstd, in the temporary folder of the
+/// upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompressedCopy {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
+}
+
+/// Groups the objects that discovery found by their file. Reads the size and
+/// SHA-256 of each file, and writes a copy compressed with zstd to `temp_folder`.
+/// The copies must stay there until the upload is done.
 ///
 /// # Errors
 ///
-/// Fails when a file can't be read, or has more debug IDs than Flare accepts.
-pub(crate) fn describe(objects: &[DebugFile]) -> anyhow::Result<Vec<UploadFile>> {
+/// Fails when a file can't be read, a copy can't be written, or a file has more
+/// debug IDs than Flare accepts.
+pub(crate) fn describe(
+    objects: &[DebugFile],
+    temp_folder: &Path,
+) -> anyhow::Result<Vec<UploadFile>> {
     let mut grouped: Vec<(PathBuf, Vec<DebugId>)> = Vec::new();
     for object in objects {
         match grouped.iter_mut().find(|(path, _)| *path == object.path) {
@@ -76,7 +100,8 @@ pub(crate) fn describe(objects: &[DebugFile]) -> anyhow::Result<Vec<UploadFile>>
 
     grouped
         .into_iter()
-        .map(|(path, debug_ids)| {
+        .enumerate()
+        .map(|(index, (path, debug_ids))| {
             if debug_ids.len() > MAX_DEBUG_IDS_PER_FILE {
                 bail!(
                     "{} has {} debug IDs, but Flare accepts at most {MAX_DEBUG_IDS_PER_FILE}",
@@ -85,22 +110,48 @@ pub(crate) fn describe(objects: &[DebugFile]) -> anyhow::Result<Vec<UploadFile>>
                 );
             }
 
-            let (size, sha256) =
-                hash(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            // Numbered, because two debug files can have the same name.
+            let zstd_path = temp_folder.join(format!("{index}.zst"));
+            let summary = read_file(&path, &zstd_path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+
             Ok(UploadFile {
                 path,
                 debug_ids,
-                size,
-                sha256,
+                size: summary.size,
+                sha256: summary.sha256,
+                zstd: (summary.zstd_size < summary.size).then_some(CompressedCopy {
+                    path: zstd_path,
+                    size: summary.zstd_size,
+                }),
             })
         })
         .collect()
 }
 
-/// Returns the size and the SHA-256 of the file at `path`, as lowercase hex. Reads
-/// the file in parts, because debug files can be hundreds of MB.
-fn hash(path: &Path) -> io::Result<(u64, String)> {
+/// What [`read_file`] learns about a file.
+#[derive(Debug, PartialEq, Eq)]
+struct FileSummary {
+    size: u64,
+    /// The SHA-256 of the file, as lowercase hex.
+    sha256: String,
+    zstd_size: u64,
+}
+
+/// Reads the file at `path` once: returns its size and SHA-256, and writes a copy
+/// compressed with zstd to `zstd_path`. Reads the file in parts, because debug
+/// files can be hundreds of MB.
+///
+/// The copy holds the size of the file and a checksum, so the reader can check
+/// that it decompressed the whole file without errors.
+fn read_file(path: &Path, zstd_path: &Path) -> io::Result<FileSummary> {
     let mut file = File::open(path)?;
+    let expected_size = file.metadata()?.len();
+
+    let mut encoder = zstd::Encoder::new(File::create(zstd_path)?, ZSTD_LEVEL)?;
+    encoder.include_checksum(true)?;
+    encoder.set_pledged_src_size(Some(expected_size))?;
+
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
     let mut size = 0;
@@ -111,14 +162,27 @@ fn hash(path: &Path) -> io::Result<(u64, String)> {
             break;
         };
         hasher.update(chunk);
+        encoder.write_all(chunk)?;
         size += read as u64;
     }
+
+    // The copy holds the size from before the read, so zstd would also fail, with
+    // a less clear message.
+    if size != expected_size {
+        return Err(io::Error::other("the file changed while it was read"));
+    }
+    let zstd_size = encoder.finish()?.metadata()?.len();
 
     let mut sha256 = String::with_capacity(64);
     for byte in hasher.finalize() {
         let _ = write!(sha256, "{byte:02x}");
     }
-    Ok((size, sha256))
+
+    Ok(FileSummary {
+        size,
+        sha256,
+        zstd_size,
+    })
 }
 
 /// How the upload ended, when Flare didn't refuse it.
@@ -172,6 +236,9 @@ struct FileDescription<'a> {
     debug_ids: Vec<String>,
     sha256: &'a str,
     size: u64,
+    /// Offers the compressed copy. An older Flare ignores this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zstd_size: Option<u64>,
 }
 
 /// The answer of Flare to the describe request.
@@ -191,6 +258,16 @@ struct FileAnswer {
 struct UploadTarget {
     upload_token: String,
     upload_url: String,
+    /// The compression of the file that Flare wants. `None` means the file
+    /// itself. An older Flare doesn't send this field.
+    #[serde(default)]
+    compression: Option<Compression>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Compression {
+    Zstd,
 }
 
 /// The answer of Flare to the complete request.
@@ -214,6 +291,7 @@ fn describe_batch<A: Api, W: Write>(
                 debug_ids: file.debug_ids.iter().map(ToString::to_string).collect(),
                 sha256: &file.sha256,
                 size: file.size,
+                zstd_size: file.zstd.as_ref().map(|copy| copy.size),
             })
             .collect(),
     };
@@ -251,8 +329,16 @@ fn upload_file<A: Api, W: Write>(
 ) -> anyhow::Result<Outcome> {
     let path = file.path.display();
 
+    let (upload_path, upload_size) = match (target.compression, &file.zstd) {
+        (None, _) => (&file.path, file.size),
+        (Some(Compression::Zstd), Some(copy)) => (&copy.path, copy.size),
+        (Some(Compression::Zstd), None) => {
+            bail!("Flare asked for a compressed copy of {path}, but the tool didn't offer one")
+        }
+    };
+
     let uploaded = retry(api, || {
-        match api.put_file(&target.upload_url, &file.path, file.size) {
+        match api.put_file(&target.upload_url, upload_path, upload_size) {
             Ok(status) if is_success(status) => Ok(Attempt::Done(())),
             Ok(status) if is_temporary(status) => {
                 Ok(Attempt::Temporary(format!("status {status}")))

@@ -101,6 +101,18 @@ fn file(path: &str) -> UploadFile {
         debug_ids: vec![DebugId::from_str(DEBUG_ID).unwrap()],
         size: 363,
         sha256: "9f2c".repeat(16),
+        zstd: None,
+    }
+}
+
+/// A file with a compressed copy of 80 bytes.
+fn compressed_file(path: &str) -> UploadFile {
+    UploadFile {
+        zstd: Some(CompressedCopy {
+            path: PathBuf::from("/tmp/upload/0.zst"),
+            size: 80,
+        }),
+        ..file(path)
     }
 }
 
@@ -109,6 +121,21 @@ fn missing() -> Value {
         "files": [{
             "debug_ids": [DEBUG_ID],
             "debug_file": { "upload_token": "token-1", "upload_url": "https://storage.test/1" },
+        }],
+    })
+}
+
+/// Like [`missing`], with Flare asking for the compressed copy, or for the file
+/// itself when `compression` is `null`.
+fn missing_with(compression: &Value) -> Value {
+    json!({
+        "files": [{
+            "debug_ids": [DEBUG_ID],
+            "debug_file": {
+                "upload_token": "token-1",
+                "upload_url": "https://storage.test/1",
+                "compression": compression,
+            },
         }],
     })
 }
@@ -126,13 +153,62 @@ fn reads_the_size_and_sha256_of_a_file() {
     let path = folder.path().join("app.debug");
     std::fs::write(&path, "abc").unwrap();
 
+    let summary = read_file(&path, &folder.path().join("app.zst")).unwrap();
+
+    assert_eq!(summary.size, 3);
     assert_eq!(
-        hash(&path).unwrap(),
-        (
-            3,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned()
-        )
+        summary.sha256,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+}
+
+#[test]
+fn writes_a_compressed_copy_that_decompresses_to_the_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.debug");
+    let contents = "debug info ".repeat(10_000);
+    std::fs::write(&path, &contents).unwrap();
+    let zstd_path = folder.path().join("app.zst");
+
+    let summary = read_file(&path, &zstd_path).unwrap();
+
+    let compressed = std::fs::read(&zstd_path).unwrap();
+    assert_eq!(summary.zstd_size, compressed.len() as u64);
+    assert_eq!(
+        zstd::decode_all(compressed.as_slice()).unwrap(),
+        contents.as_bytes()
+    );
+    assert_eq!(
+        zstd::zstd_safe::get_frame_content_size(&compressed).unwrap(),
+        Some(contents.len() as u64)
+    );
+    // Bit 2 of the frame header descriptor, after the 4 magic bytes.
+    assert_ne!(compressed[4] & 0b100, 0, "the frame has a checksum");
+}
+
+#[test]
+fn offers_the_compressed_copy_only_when_it_is_smaller() {
+    let folder = tempfile::tempdir().unwrap();
+    let large = folder.path().join("large.debug");
+    let tiny = folder.path().join("tiny.debug");
+    std::fs::write(&large, "debug info ".repeat(10_000)).unwrap();
+    std::fs::write(&tiny, "abc").unwrap();
+    let temp_folder = folder.path().join("upload");
+    std::fs::create_dir(&temp_folder).unwrap();
+
+    let files = describe(
+        &[
+            object(large.to_str().unwrap(), DEBUG_ID),
+            object(tiny.to_str().unwrap(), OTHER_DEBUG_ID),
+        ],
+        &temp_folder,
+    )
+    .unwrap();
+
+    let copy = files[0].zstd.as_ref().unwrap();
+    assert_eq!(copy.path, temp_folder.join("0.zst"));
+    assert!(copy.size < files[0].size);
+    assert_eq!(files[1].zstd, None);
 }
 
 #[test]
@@ -145,11 +221,14 @@ fn groups_the_objects_of_one_file() {
     let universal = universal.to_str().unwrap();
     let other = other.to_str().unwrap();
 
-    let files = describe(&[
-        object(universal, DEBUG_ID),
-        object(other, OTHER_DEBUG_ID),
-        object(universal, OTHER_DEBUG_ID),
-    ])
+    let files = describe(
+        &[
+            object(universal, DEBUG_ID),
+            object(other, OTHER_DEBUG_ID),
+            object(universal, OTHER_DEBUG_ID),
+        ],
+        folder.path(),
+    )
     .unwrap();
 
     let debug_ids: Vec<Vec<String>> = files
@@ -169,7 +248,7 @@ fn refuses_a_file_with_too_many_debug_ids() {
         .map(|index| object("app", &format!("1c877035-9424-3a67-aa37-{index:012x}")))
         .collect();
 
-    let error = describe(&objects).unwrap_err();
+    let error = describe(&objects, Path::new("unused")).unwrap_err();
 
     assert!(error.to_string().contains("33 debug IDs"), "{error}");
 }
@@ -214,6 +293,67 @@ fn uploads_and_completes_a_missing_file() {
              warning: The file has no symbols.\n"
         )
     );
+}
+
+#[test]
+fn offers_the_compressed_copy_and_uploads_it_when_flare_asks() {
+    let api = FakeApi::default()
+        .answer(200, &missing_with(&json!("zstd")))
+        .answer(200, &json!({ "warnings": [] }))
+        .answer_put(200);
+
+    let (result, _) = run(&api, &[compressed_file("target/release/app")]);
+
+    assert_eq!(result.unwrap(), Outcome::Done);
+    assert_eq!(
+        api.posts.borrow()[0].1,
+        json!({ "files": [{ "debug_ids": [DEBUG_ID], "sha256": "9f2c".repeat(16), "size": 363, "zstd_size": 80 }] })
+    );
+    assert_eq!(
+        *api.puts.borrow(),
+        [(
+            "https://storage.test/1".to_owned(),
+            PathBuf::from("/tmp/upload/0.zst"),
+            80
+        )]
+    );
+}
+
+#[test]
+fn uploads_the_file_itself_when_flare_does_not_ask_for_the_compressed_copy() {
+    for answer in [missing(), missing_with(&Value::Null)] {
+        let api = FakeApi::default()
+            .answer(200, &answer)
+            .answer(200, &json!({ "warnings": [] }))
+            .answer_put(200);
+
+        let (result, _) = run(&api, &[compressed_file("target/release/app")]);
+
+        assert_eq!(result.unwrap(), Outcome::Done);
+        assert_eq!(
+            *api.puts.borrow(),
+            [(
+                "https://storage.test/1".to_owned(),
+                PathBuf::from("target/release/app"),
+                363
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_request_for_a_compressed_copy_that_was_not_offered_fails() {
+    let api = FakeApi::default().answer(200, &missing_with(&json!("zstd")));
+
+    let (result, _) = run(&api, &[file("app")]);
+
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("the tool didn't offer one")
+    );
+    assert!(api.puts.borrow().is_empty());
 }
 
 #[test]
