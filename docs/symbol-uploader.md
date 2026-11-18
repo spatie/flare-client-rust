@@ -1,6 +1,6 @@
 # Symbol uploader: plan
 
-Status: `check`, discovery and the upload are done. Source bundles and the release are not. Written 2026-11-05, updated 2026-11-17.
+Status: `check`, discovery and the upload are done. Compressed uploads wait for Flare and the symbolication service. Source bundles and the release are not done. Written 2026-11-05, updated 2026-11-18.
 
 ## 1. Goal
 
@@ -79,13 +79,27 @@ Points that the plan depends on:
 
 ## 6. Upload protocol
 
-Done. The protocol is in "Uploading debug files" in `docs/rust-errors.md` of the Flare app, which replaces the first proposal here. The code is in `crates/flareapp-cli/src/upload.rs`.
+Done. The protocol is in "Uploading debug files" in `docs/rust-errors.md` of the Flare app, which replaces the first proposal here. Compressed uploads are in its section "Compressed uploads" (flareapp.io PR #3003). The code is in `crates/flareapp-cli/src/upload.rs`.
 
 1. `POST /api/debug-files/uploads` describes up to 100 files: the debug IDs of each file (a universal macOS binary has one per CPU type), its SHA-256 and its size. Flare answers with an `upload_token` and a signed `upload_url` for each file that it does not have yet, or `null`.
 2. The tool sends each missing file with one `PUT` to its `upload_url`, with `Content-Length` and no chunked body. The URL only signs the host, so the request has no API key. The file goes straight to object storage, up to 2 GiB.
 3. `POST /api/debug-files/uploads/complete` with the `debug_file_token`, one request per file. Flare checks the file and answers with `warnings`, which the tool prints.
 
 Files go one after the other. Parts and parallel uploads can come later, if large files turn out to be a problem.
+
+### Compressed uploads
+
+The tool can upload a copy of each file compressed with zstd. Flare decides per file which version it wants.
+
+- **The tool reads each file once.** It computes the SHA-256 and writes a zstd copy (level 3, with the size and a checksum in the frame) to a temporary folder at the same time. The folder is removed when the command ends.
+- **The describe request offers the copy** in `compressed_sizes`, like `{"zstd": 143201554}`: the size of each copy by the name of its algorithm. The tool adds an algorithm only when its copy is smaller than the file, and leaves the field out when there is none. `size` and `sha256` stay the values of the file itself, so Flare recognizes a file that it already has, whether it was uploaded compressed or not.
+- **Flare answers with `"compression": "zstd"`** in `debug_file` when it wants the copy. With `null`, or without the key, the tool uploads the file itself. An older Flare ignores `compressed_sizes` and never sends the key, so the tool works with both. Flare ignores an algorithm in the map that it doesn't accept, so a later tool can offer more algorithms without a new field.
+- **An algorithm that the tool didn't offer** in the answer fails the upload with an error. The tool never uploads a version that Flare didn't ask for.
+- **The symbolication service finds zstd by its magic bytes** and decompresses before it parses. Flare only asks for zstd when its setting `SYMBOLICATION_ACCEPTS_ZSTD` is on.
+
+Why: debug files shrink 4 to 5 times. A 671 MB dSYM of rust-analyzer becomes 143 MB. Its upload over a 1.4 MB/s line took 8 minutes, and would take under 2. Reading, hashing and compressing that file takes about 2 seconds.
+
+**Linux alternative that works today:** `objcopy --compress-debug-sections=zstd` makes a `.debug` file about 4 times smaller. binutils 2.40 supports it. With a binutils that doesn't know zstd, `=zlib` gives almost the same size. `symbolic` reads these sections itself, so Flare needs no change. Tested with the `symcache-size` tool of the symbolication service: the same SymCache as the plain file.
 
 ## 7. Source bundles
 

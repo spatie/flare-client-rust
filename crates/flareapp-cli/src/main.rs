@@ -151,7 +151,9 @@ fn upload_debug_files(paths: &[PathBuf], dry_run: bool, endpoint: &str) -> anyho
         .filter(|key| !key.is_empty())
         .context("set FLARE_KEY to the private API key of your Flare project")?;
 
-    let files = upload::describe(&found.usable)?;
+    // Holds the compressed copies until the upload is done, and removes them after.
+    let temp_folder = tempfile::tempdir().context("cannot create a temporary folder")?;
+    let files = upload::describe(&found.usable, temp_folder.path())?;
     let api = upload::UreqApi::new(endpoint, key);
     upload::upload(&api, &files, &mut io::stdout().lock())?;
 
