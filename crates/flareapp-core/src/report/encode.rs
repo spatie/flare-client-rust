@@ -228,11 +228,10 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
         .collect();
 
     // Flare requires an entry point, and only accepts `web`, `cli` or `queue`.
-    let entry_point = report
-        .scope
-        .entry_point
-        .as_ref()
-        .map_or_else(|| Cow::Owned(EntryPoint::current_process()), Cow::Borrowed);
+    let entry_point = EntryPoint::pick(
+        report.scope.entry_point.as_ref(),
+        report.span_entry_point.as_ref(),
+    );
     for (key, value) in entry_point.attributes() {
         attributes.insert(key.to_owned(), Value::from(value));
     }
@@ -338,6 +337,7 @@ mod tests {
         json["seenAtUnixNano"] = json!("[time]");
         json["trackingUuid"] = json!("[uuid]");
         json["attributes"]["flare.entry_point.value"] = json!("[command line]");
+        json["attributes"]["flare.entry_point.handler.identifier"] = json!("[executable]");
 
         insta::assert_json_snapshot!(json);
     }

@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use flareapp_otlp::{
-    InstrumentationScope, LogRecord, Resource, Span, encode_logs_json, encode_logs_protobuf,
-    encode_traces_json, encode_traces_protobuf,
+    InstrumentationScope, LogRecord, Resource, ScopeLogs, Span, encode_logs_json,
+    encode_logs_protobuf, encode_traces_json, encode_traces_protobuf,
 };
 
 use super::retry::RetryPolicy;
@@ -45,7 +45,15 @@ pub(super) trait Batchable: Sized {
     }
 }
 
-impl Batchable for LogRecord {
+/// A log record, and the `tracing` or `log` target that wrote it, like
+/// `my_app::billing`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Log {
+    pub(crate) target: String,
+    pub(crate) record: LogRecord,
+}
+
+impl Batchable for Log {
     const SIGNAL: Signal = Signal::Logs;
     const MIN_INTERVAL: Duration = Duration::ZERO;
 
@@ -55,11 +63,37 @@ impl Batchable for LogRecord {
         records: &[Self],
         protocol: OtlpProtocol,
     ) -> serde_json::Result<Vec<u8>> {
+        let scope_logs = by_target(scope, records);
+
         match protocol {
-            OtlpProtocol::HttpProtobuf => Ok(encode_logs_protobuf(resource, scope, records)),
-            OtlpProtocol::HttpJson => encode_logs_json(resource, scope, records),
+            OtlpProtocol::HttpProtobuf => Ok(encode_logs_protobuf(resource, &scope_logs)),
+            OtlpProtocol::HttpJson => encode_logs_json(resource, &scope_logs),
         }
     }
+}
+
+/// Groups logs by their target, in the order the targets first appear.
+///
+/// Each target becomes the name of an instrumentation scope, because Flare shows
+/// the scope name as the target of a log. The scopes get the version of `scope`,
+/// the version of this crate, because Flare requires a version.
+fn by_target<'a>(scope: &InstrumentationScope, logs: &'a [Log]) -> Vec<ScopeLogs<'a>> {
+    let mut groups: Vec<ScopeLogs<'a>> = Vec::new();
+
+    for log in logs {
+        match groups
+            .iter_mut()
+            .find(|group| group.scope.name == log.target)
+        {
+            Some(group) => group.log_records.push(&log.record),
+            None => groups.push(ScopeLogs {
+                scope: InstrumentationScope::new(log.target.clone(), scope.version.clone()),
+                log_records: vec![&log.record],
+            }),
+        }
+    }
+
+    groups
 }
 
 // Error reports go out right away, one per request.
@@ -278,7 +312,19 @@ impl<T> Batcher<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{log, secs};
+    use crate::test_support::{log as record, secs};
+
+    /// Returns an info log of the target `shop`, with `body` as its message.
+    fn log(body: &str) -> Log {
+        log_of("shop", body)
+    }
+
+    fn log_of(target: &str, body: &str) -> Log {
+        Log {
+            target: target.to_owned(),
+            record: record(body),
+        }
+    }
 
     fn config() -> Config {
         Config::new()
@@ -289,7 +335,7 @@ mod tests {
 
     #[test]
     fn an_empty_batcher_has_nothing_to_send() {
-        let batcher = Batcher::<LogRecord>::new(&config());
+        let batcher = Batcher::<Log>::new(&config());
 
         assert_eq!(batcher.next_send_at(), None);
     }
@@ -381,7 +427,10 @@ mod tests {
 
         assert!(!batcher.push(log("5"), now));
         assert_eq!(batcher.records.len(), 5);
-        assert_eq!(batcher.records.front().map(|r| &r.body), Some(&"1".into()));
+        assert_eq!(
+            batcher.records.front().map(|log| &log.record.body),
+            Some(&"1".into())
+        );
     }
 
     #[test]
@@ -435,6 +484,55 @@ mod tests {
 
         assert!(batcher.is_flush_done_by(now + secs(2)));
         assert!(!batcher.is_flush_done_by(now + secs(61)));
+    }
+
+    #[test]
+    fn logs_get_one_scope_for_each_target() {
+        let scope = InstrumentationScope::new("flareapp", "1.2.3");
+        let logs = [
+            log_of("shop::auth", "one"),
+            log_of("shop::checkout", "two"),
+            log_of("shop::auth", "three"),
+        ];
+
+        let body = Log::encode(
+            &Resource::new(Vec::new()),
+            &scope,
+            &logs,
+            OtlpProtocol::HttpJson,
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+        let scopes: Vec<_> = json["resourceLogs"][0]["scopeLogs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let bodies: Vec<_> = entry["logRecords"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|record| record["body"]["stringValue"].clone())
+                    .collect();
+                (
+                    entry["scope"]["name"].clone(),
+                    entry["scope"]["version"].clone(),
+                    bodies,
+                )
+            })
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                (
+                    "shop::auth".into(),
+                    "1.2.3".into(),
+                    vec!["one".into(), "three".into()]
+                ),
+                ("shop::checkout".into(), "1.2.3".into(), vec!["two".into()]),
+            ]
+        );
     }
 
     #[test]

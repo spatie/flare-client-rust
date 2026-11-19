@@ -33,10 +33,10 @@ pub use client::{
     Client, Guard, active_client, current, flush, init, is_worker_thread, set_report_listener,
 };
 pub use config::{Config, OtlpProtocol};
-pub use entry_point::EntryPoint;
+pub use entry_point::{EntryPoint, SpanEntryPoint, current_span_entry_point, resolve_entry_point};
 pub use level::Level;
 pub use log_line::{LogLine, Targets, TraceContext};
-pub use process::{command_args, command_line};
+pub use process::{command_args, command_line, executable_name};
 pub use report::{
     DebugImage, Frame, Report, ReportId, ResolveFrames, StackTrace, erased_exception_class,
 };

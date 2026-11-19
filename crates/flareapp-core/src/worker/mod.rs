@@ -20,8 +20,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use flareapp_otlp::{LogRecord, Span};
+use flareapp_otlp::Span;
 
+pub(crate) use self::batcher::Log;
 use self::batcher::{Batchable, Batcher, Trace};
 use self::exporter::Exporter;
 pub(crate) use self::retry::RetryPolicy;
@@ -49,7 +50,7 @@ fn enqueue<T: Batchable>(batcher: &mut Batcher<T>, record: T, now: Instant, debu
 /// A message from the application to the worker thread.
 pub(crate) enum Message {
     /// A log record to send.
-    Log(LogRecord),
+    Log(Log),
     /// All finished spans of one trace.
     Trace(Vec<Span>),
     /// An error report to send. The worker resolves its stack trace first.
@@ -74,7 +75,7 @@ pub(crate) struct FlushWaiter {
 /// callers that wait for a flush.
 pub(crate) struct Worker {
     exporter: Exporter,
-    logs: Batcher<LogRecord>,
+    logs: Batcher<Log>,
     traces: Batcher<Trace>,
     reports: Batcher<Report>,
     flush_waiters: Vec<FlushWaiter>,

@@ -21,10 +21,7 @@ use crate::{SDK_NAME, SDK_VERSION};
 /// Builds the resource for this process from the config and the system.
 pub(crate) fn detect(config: &Config) -> Resource {
     let executable = env::current_exe().ok();
-    let executable_name = executable
-        .as_deref()
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned());
+    let executable_name = crate::process::executable_name();
 
     let service_name = config.service_name.clone().unwrap_or_else(|| {
         // OpenTelemetry's naming rule for a service without a configured name.
@@ -81,7 +78,7 @@ pub(crate) fn detect(config: &Config) -> Resource {
     }
 
     if let Some(name) = executable_name {
-        attributes.push(KeyValue::new("process.executable.name", name));
+        attributes.push(KeyValue::new("process.executable.name", name.to_owned()));
     }
 
     if let Some(path) = executable.map(PathBuf::into_os_string) {

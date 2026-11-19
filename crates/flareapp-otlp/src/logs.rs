@@ -108,6 +108,20 @@ impl LogRecord {
     }
 }
 
+/// The log records of one instrumentation scope. Each `ScopeLogs` becomes one
+/// `scopeLogs` entry of a `/v1/logs` request.
+///
+/// Flare shows the scope name as the target of each log in Rust projects, so the
+/// Flare client uses one scope for each `tracing` or `log` target.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeLogs<'a> {
+    /// What recorded the log records, like the target `my_app::billing`.
+    pub scope: InstrumentationScope,
+    /// The log records of this scope.
+    pub log_records: Vec<&'a LogRecord>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ExportLogsServiceRequest<'a> {
@@ -118,18 +132,11 @@ struct ExportLogsServiceRequest<'a> {
 #[serde(rename_all = "camelCase")]
 struct ResourceLogs<'a> {
     resource: &'a Resource,
-    scope_logs: [ScopeLogs<'a>; 1],
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ScopeLogs<'a> {
-    scope: &'a InstrumentationScope,
-    log_records: &'a [LogRecord],
+    scope_logs: &'a [ScopeLogs<'a>],
 }
 
 /// Encodes log records as the JSON body for `/v1/logs`. All records share one
-/// resource and one scope.
+/// resource, and each [`ScopeLogs`] becomes one `scopeLogs` entry.
 ///
 /// # Errors
 ///
@@ -137,16 +144,12 @@ struct ScopeLogs<'a> {
 /// that doesn't happen in practice.
 pub fn encode_logs_json(
     resource: &Resource,
-    scope: &InstrumentationScope,
-    records: &[LogRecord],
+    scope_logs: &[ScopeLogs<'_>],
 ) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&ExportLogsServiceRequest {
         resource_logs: [ResourceLogs {
             resource,
-            scope_logs: [ScopeLogs {
-                scope,
-                log_records: records,
-            }],
+            scope_logs,
         }],
     })
 }

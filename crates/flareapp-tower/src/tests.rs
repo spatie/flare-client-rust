@@ -177,6 +177,16 @@ fn reports_get_the_url_as_web_entry_point() {
 }
 
 #[test]
+fn reports_without_a_route_are_listed_under_the_method_and_path() {
+    let attributes = report_attributes(200);
+
+    assert_eq!(
+        attributes["flare.entry_point.handler.identifier"],
+        "GET /users/7"
+    );
+}
+
+#[test]
 fn other_services_have_no_framework() {
     let attributes = report_attributes(200);
 
@@ -228,6 +238,16 @@ fn request_spans_get_the_url_as_web_entry_point() {
     assert_eq!(
         attribute(&span, "flare.entry_point.value"),
         Some(&json!({ "stringValue": "http://shop.test/users/7?tab=orders" }))
+    );
+}
+
+#[test]
+fn request_spans_without_a_route_are_listed_under_the_method_and_path() {
+    let span = request_span(200);
+
+    assert_eq!(
+        attribute(&span, "flare.entry_point.handler.identifier"),
+        Some(&json!({ "stringValue": "GET /users/7" }))
     );
 }
 

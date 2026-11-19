@@ -407,6 +407,29 @@ pub(crate) fn current_scope() -> Scope {
     scope
 }
 
+/// Returns the entry point of the scope: the one of the innermost scope on this
+/// thread that has one, or else the one of the app-wide scope.
+///
+/// [`current_scope`] gives the same entry point, but this copies only the entry
+/// point, so it is cheap enough for every log line.
+pub(crate) fn scope_entry_point() -> Option<EntryPoint> {
+    let nested = with_scope_stack(|stack| {
+        stack
+            .iter()
+            .rev()
+            .find_map(|scope| scope.entry_point.clone())
+    })
+    .flatten();
+
+    nested.or_else(|| {
+        GLOBAL
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry_point
+            .clone()
+    })
+}
+
 /// Runs `f` with the scope stack of this thread. Returns `None` when the thread is
 /// shutting down and its scopes are already gone, or when the stack is already
 /// borrowed.
@@ -589,6 +612,27 @@ mod tests {
         );
 
         assert_eq!(glow_names(&inside), ["before", "nested"]);
+    }
+
+    #[test]
+    fn the_innermost_entry_point_wins() {
+        let outer = EntryPoint::queue("send-invoice");
+        let inner = EntryPoint::web("https://shop.test/users/7");
+
+        let (between, inside) = with_scope(
+            |scope| scope.set_entry_point(outer.clone()),
+            || {
+                let between = with_scope(|_| {}, scope_entry_point);
+                let inside = with_scope(
+                    |scope| scope.set_entry_point(inner.clone()),
+                    scope_entry_point,
+                );
+                (between, inside)
+            },
+        );
+
+        assert_eq!(between, Some(outer));
+        assert_eq!(inside, Some(inner));
     }
 
     #[test]

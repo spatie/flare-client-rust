@@ -137,7 +137,7 @@ let app = Router::new()
 The middleware (feature `tower`, or `axum` to also get route names like `GET /users/{id}`) gives each request:
 
 - **Its own scope**: the user, context and breadcrumbs of one request stay with that request, and error reports get the request data. Sensitive headers are redacted.
-- **A `web` entry point**, and `flare.framework.name: axum` when it runs inside axum.
+- **A `web` entry point** with the route, like `GET /users/{id}`, or the method and path without a route, and `flare.framework.name: axum` when it runs inside axum.
 - **A root span** when tracing is on, which continues an incoming `traceparent`.
 - **Client data** on the scope and the root span: the user agent, the request headers, and the IP address of the client as `client.address`. axum only knows the IP address when you serve with `app.into_make_service_with_connect_info::<SocketAddr>()`. Turn the IP address off with `Config::censor_client_ips(true)`.
 
@@ -164,6 +164,39 @@ The middleware (feature `actix`) gives each request the same as the tower middle
 It also **reports server errors**: when a handler returns an error that becomes a 5xx response, Flare gets a report with the request data. Turn it off with `flareapp::actix::middleware().report_server_errors(false)`.
 
 `#[flareapp::main]` works together with `#[actix_web::main]`.
+
+## Entry points: requests, jobs and commands
+
+Flare files every error, log line and trace under the work that started it. The `tracing` layer reads it from your spans, so there's no Flare code to write. The closest of these spans wins:
+
+| Span | Entry point | Listed as |
+|---|---|---|
+| `otel.kind = "server"`, like the tower and actix request span | `web` | `GET /users/{id}`, or `GET /users/7` without a route |
+| `otel.kind = "consumer"` | `queue` | the span name, with `messaging.destination.name` as the value |
+| `flare.span_type = "command"` | `cli` | the span name |
+| none | `cli` | the executable name, with the command line as the value |
+
+```rust
+#[tracing::instrument(skip_all, fields(flare.span_type = "command"))]
+fn import(args: ImportArgs) { /* errors and logs are filed under `import` */ }
+
+#[tracing::instrument(
+    parent = None,
+    skip_all,
+    fields(otel.kind = "consumer", messaging.destination.name = "orders"),
+)]
+async fn handle_order_message(delivery: Delivery) { /* filed under `handle_order_message` */ }
+```
+
+A command span is also a `command` in the trace, with its name as the `process.command` that Flare groups commands on. Entry points also work when traces aren't sampled.
+
+Without the `tracing` layer, set the entry point on the scope. It wins over the spans:
+
+```rust
+flareapp::configure_scope(|scope| {
+    scope.set_entry_point(flareapp::EntryPoint::current_process().handler_identifier("import"));
+});
+```
 
 ## sqlx
 

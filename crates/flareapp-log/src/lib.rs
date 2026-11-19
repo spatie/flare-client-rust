@@ -166,12 +166,14 @@ impl Logger {
         };
 
         LogLine {
+            target: record.target().to_owned(),
             message: record.args().to_string(),
             severity: severity(level),
             fields: vec![KeyValue::new("log.target", record.target().to_owned())],
             file: record.file().map(str::to_owned),
             line: record.line(),
             trace: None,
+            entry_point: flareapp_core::current_span_entry_point(),
         }
         .send(&client, targets);
     }
@@ -331,6 +333,18 @@ mod tests {
         assert_eq!(
             log_records(&transport)[0]["attributes"][0],
             json!({ "key": "log.target", "value": { "stringValue": "my_app::checkout" } })
+        );
+    }
+
+    #[test]
+    fn logs_have_the_target_as_their_scope() {
+        let logger = Logger::new().send_logs(Level::Info);
+
+        let transport = run(|| log(&logger, Level::Warn, "payment slow"));
+
+        assert_eq!(
+            transport.bodies("/v1/logs")[0]["resourceLogs"][0]["scopeLogs"][0]["scope"]["name"],
+            "my_app::checkout"
         );
     }
 

@@ -22,7 +22,9 @@ fn log_events_keep_their_target_and_location() {
     );
 
     let body = &transport.bodies("/v1/logs")[0];
-    let record = &body["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+    let scope_logs = &body["resourceLogs"][0]["scopeLogs"][0];
+    let record = &scope_logs["logRecords"][0];
+    assert_eq!(scope_logs["scope"]["name"], "ureq::unit");
     assert_eq!(
         attribute(record, "tracing.target"),
         Some(&json!({ "stringValue": "ureq::unit" }))

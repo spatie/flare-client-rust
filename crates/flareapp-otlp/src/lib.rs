@@ -31,7 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use common::{AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList, Resource};
 pub use ids::{SpanId, TraceId, parse_hex};
-pub use logs::{LogRecord, Severity, encode_logs_json};
+pub use logs::{LogRecord, ScopeLogs, Severity, encode_logs_json};
 pub use protobuf::{encode_logs_protobuf, encode_traces_protobuf};
 pub use trace::{Event, Link, Span, SpanKind, Status, StatusCode, encode_traces_json};
 

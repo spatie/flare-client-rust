@@ -23,16 +23,24 @@ fn run_traced<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> Fake
     )
 }
 
-fn log_records(recorder: &FakeTransport) -> Vec<Value> {
+/// Returns the `scopeLogs` entries of all log requests.
+fn scope_logs(recorder: &FakeTransport) -> Vec<Value> {
     recorder
         .bodies("/v1/logs")
         .iter()
         .flat_map(|body| {
-            body["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            body["resourceLogs"][0]["scopeLogs"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
         })
+        .collect()
+}
+
+fn log_records(recorder: &FakeTransport) -> Vec<Value> {
+    scope_logs(recorder)
+        .iter()
+        .flat_map(|entry| entry["logRecords"].as_array().cloned().unwrap_or_default())
         .collect()
 }
 
@@ -137,6 +145,312 @@ fn logs_have_the_target_and_code_location() {
     );
     assert!(attribute(&records[0], "code.file.path").is_some());
     assert!(attribute(&records[0], "code.line.number").is_some());
+}
+
+#[test]
+fn logs_get_one_scope_for_each_target() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!(target: "shop::billing", "invoice sent");
+        tracing::info!("order placed");
+        tracing::info!(target: "shop::billing", "invoice paid");
+    });
+
+    let scopes: Vec<_> = scope_logs(&recorder)
+        .iter()
+        .map(|entry| {
+            let count = entry["logRecords"].as_array().map_or(0, Vec::len);
+            (entry["scope"]["name"].clone(), count)
+        })
+        .collect();
+    assert_eq!(
+        scopes,
+        [
+            (json!("shop::billing"), 2),
+            (json!("flareapp_tracing::tests"), 1),
+        ]
+    );
+}
+
+#[test]
+fn logs_have_the_entry_point_of_the_scope() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        flareapp_core::configure_scope(|scope| {
+            scope.set_entry_point(
+                flareapp_core::EntryPoint::web("https://shop.test/users/7")
+                    .handler_identifier("GET /users/{id}"),
+            );
+        });
+        tracing::info!("user shown");
+    });
+
+    let records = log_records(&recorder);
+    assert_eq!(
+        attribute(&records[0], "flare.entry_point.type"),
+        Some(&json!({ "stringValue": "web" }))
+    );
+    assert_eq!(
+        attribute(&records[0], "flare.entry_point.handler.identifier"),
+        Some(&json!({ "stringValue": "GET /users/{id}" }))
+    );
+}
+
+/// Runs `work` in the `consumer` span of a job, as the OpenTelemetry messaging
+/// conventions describe it.
+fn in_job<W: FnOnce()>(work: W) {
+    let _job = tracing::info_span!(
+        "handle_order_message",
+        otel.kind = "consumer",
+        messaging.destination.name = "orders",
+    )
+    .entered();
+    work();
+}
+
+/// Returns the entry point attributes of a log record or span: type, value,
+/// handler identifier and handler type.
+fn entry_point(record: &Value) -> [Option<&Value>; 4] {
+    [
+        "flare.entry_point.type",
+        "flare.entry_point.value",
+        "flare.entry_point.handler.identifier",
+        "flare.entry_point.handler.type",
+    ]
+    .map(|key| attribute(record, key))
+}
+
+#[test]
+fn logs_in_a_consumer_span_belong_to_the_job() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        in_job(|| tracing::info!("order paid"));
+    });
+
+    assert_eq!(
+        entry_point(&log_records(&recorder)[0]),
+        [
+            Some(&text("queue")),
+            Some(&text("orders")),
+            Some(&text("handle_order_message")),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn logs_in_a_server_span_belong_to_the_route() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        let _request = tracing::info_span!(
+            "request",
+            otel.kind = "server",
+            http.request.method = "GET",
+            http.route = "/users/{id}",
+            url.full = "https://shop.test/users/7",
+            flare.framework.name = "axum",
+        )
+        .entered();
+        tracing::info!("user shown");
+    });
+
+    assert_eq!(
+        entry_point(&log_records(&recorder)[0]),
+        [
+            Some(&text("web")),
+            Some(&text("https://shop.test/users/7")),
+            Some(&text("GET /users/{id}")),
+            Some(&text("axum_route")),
+        ]
+    );
+}
+
+#[test]
+fn a_route_recorded_later_names_the_request() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        let request = tracing::info_span!(
+            "request",
+            otel.kind = "server",
+            http.request.method = "GET",
+            url.path = "/users/7",
+            http.route = tracing::field::Empty,
+        );
+        let _entered = request.enter();
+        tracing::info!("before routing");
+        request.record("http.route", "/users/{id}");
+        tracing::info!("after routing");
+    });
+
+    let identifiers: Vec<_> = log_records(&recorder)
+        .iter()
+        .map(|record| entry_point(record)[2].cloned())
+        .collect();
+    assert_eq!(
+        identifiers,
+        [Some(text("GET /users/7")), Some(text("GET /users/{id}"))]
+    );
+}
+
+#[test]
+fn logs_outside_any_work_belong_to_the_command() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!("started");
+    });
+
+    let executable = flareapp_core::executable_name().map(text);
+    assert_eq!(
+        entry_point(&log_records(&recorder)[0]),
+        [
+            Some(&text("cli")),
+            Some(&text(flareapp_core::command_line())),
+            executable.as_ref(),
+            Some(&text("rust_binary")),
+        ]
+    );
+}
+
+#[test]
+fn the_scope_entry_point_wins_over_the_span() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        flareapp_core::configure_scope(|scope| {
+            scope.set_entry_point(flareapp_core::EntryPoint::queue("send-invoice"));
+        });
+        in_job(|| tracing::info!("order paid"));
+    });
+
+    assert_eq!(
+        entry_point(&log_records(&recorder)[0])[2],
+        Some(&text("send-invoice"))
+    );
+}
+
+#[test]
+fn logs_in_a_command_span_belong_to_the_command() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        let _import = tracing::info_span!("import", flare.span_type = "command").entered();
+        tracing::info!("import started");
+    });
+
+    assert_eq!(
+        entry_point(&log_records(&recorder)[0]),
+        [
+            Some(&text("cli")),
+            Some(&text(flareapp_core::command_line())),
+            Some(&text("import")),
+            Some(&text("rust_command")),
+        ]
+    );
+}
+
+#[test]
+fn a_job_inside_a_command_is_still_a_job() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        let _work = tracing::info_span!("work", flare.span_type = "command").entered();
+        in_job(|| tracing::info!("order paid"));
+    });
+
+    assert_eq!(
+        entry_point(&log_records(&recorder)[0])[2],
+        Some(&text("handle_order_message"))
+    );
+}
+
+#[test]
+fn otel_name_names_the_command() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        let _import = tracing::info_span!(
+            "run",
+            otel.name = "import orders",
+            flare.span_type = "command",
+        )
+        .entered();
+        tracing::info!("import started");
+    });
+
+    assert_eq!(
+        entry_point(&log_records(&recorder)[0])[2],
+        Some(&text("import orders"))
+    );
+}
+
+#[test]
+fn command_root_spans_get_the_command_as_entry_point() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _import = tracing::info_span!("import", flare.span_type = "command").entered();
+    });
+
+    assert_eq!(
+        entry_point(&spans(&recorder)[0])[2..],
+        [Some(&text("import")), Some(&text("rust_command"))]
+    );
+}
+
+#[test]
+fn nested_command_spans_have_the_process_command() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _main = tracing::info_span!("main").entered();
+        let _import = tracing::info_span!("import", flare.span_type = "command").entered();
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(
+        attribute(span_named(&spans, "import"), "process.command"),
+        Some(&text("import"))
+    );
+}
+
+#[test]
+fn command_root_spans_are_commands_named_after_the_span() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _import = tracing::info_span!("import", flare.span_type = "command").entered();
+    });
+
+    let span = &spans(&recorder)[0];
+    assert_eq!(attribute(span, "flare.span_type"), Some(&text("command")));
+    assert_eq!(attribute(span, "process.command"), Some(&text("import")));
+}
+
+#[test]
+fn reports_in_a_consumer_span_belong_to_the_job() {
+    let recorder = run(layer(), || {
+        in_job(|| {
+            flareapp_core::current()
+                .unwrap()
+                .send_report(flareapp_core::Report::new(
+                    "my_app::Failed",
+                    "failed",
+                    std::panic::Location::caller(),
+                ));
+        });
+    });
+
+    let attributes = &recorder.bodies("/v1/errors")[0]["attributes"];
+    assert_eq!(attributes["flare.entry_point.type"], "queue");
+    assert_eq!(
+        attributes["flare.entry_point.handler.identifier"],
+        "handle_order_message"
+    );
+}
+
+#[test]
+fn error_event_reports_in_a_consumer_span_belong_to_the_job() {
+    let recorder = run(layer().report_errors(true), || {
+        in_job(|| tracing::error!("payment failed"));
+    });
+
+    let attributes = &recorder.bodies("/v1/errors")[0]["attributes"];
+    assert_eq!(attributes["flare.entry_point.type"], "queue");
+}
+
+#[test]
+fn consumer_root_spans_get_the_job_as_entry_point() {
+    let recorder = run_traced(1.0, layer(), || in_job(|| {}));
+
+    assert_eq!(
+        entry_point(&spans(&recorder)[0]),
+        [
+            Some(&text("queue")),
+            Some(&text("orders")),
+            Some(&text("handle_order_message")),
+            None,
+        ]
+    );
 }
 
 /// Reports an error after a few events, and returns the events of the report.
@@ -379,10 +693,15 @@ fn root_spans_are_operations() {
 #[test]
 fn operations_use_the_cli_entry_point() {
     let spans = checkout_trace();
+    let checkout = span_named(&spans, "checkout");
 
     assert_eq!(
-        attribute(span_named(&spans, "checkout"), "flare.entry_point.type"),
+        attribute(checkout, "flare.entry_point.type"),
         Some(&text("cli"))
+    );
+    assert_eq!(
+        attribute(checkout, "flare.entry_point.handler.identifier"),
+        flareapp_core::executable_name().map(text).as_ref()
     );
 }
 

@@ -316,10 +316,13 @@ mod tests {
             .default_transport(ureq::UreqTransport::new);
         let client = Client::start(config).expect("set FLARE_KEY");
 
-        client.send_log(LogRecord::new(
-            Severity::Info,
-            "Hello from the flareapp Rust client test suite".to_owned(),
-        ));
+        client.send_log(
+            module_path!(),
+            LogRecord::new(
+                Severity::Info,
+                "Hello from the flareapp Rust client test suite".to_owned(),
+            ),
+        );
 
         assert!(client.flush(Duration::from_secs(15)));
     }

@@ -13,9 +13,10 @@ use serde_json::Value;
 use flareapp_otlp::{KeyValue, LogRecord, Severity, SpanId, TraceId};
 
 use crate::client::Client;
+use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::report::{Frame, Report, to_json};
-use crate::scope::add_log_breadcrumb;
+use crate::scope::{add_log_breadcrumb, scope_entry_point};
 
 /// The trace and span a log line belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,10 @@ impl Targets {
 /// A log line, in the shape every logging integration can produce.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogLine {
+    /// The `tracing` or `log` target that wrote the line, like `my_app::billing`.
+    /// It is the module path, unless the code sets another target. Flare shows it
+    /// as the target of the log.
+    pub target: String,
     /// The message, like `order placed`.
     pub message: String,
     /// The severity. Flare's [`Level`] is derived from it.
@@ -61,6 +66,9 @@ pub struct LogLine {
     pub line: Option<u32>,
     /// The trace and span the line happened in, when there is one.
     pub trace: Option<TraceContext>,
+    /// The entry point of the closest `tracing` span around the line that
+    /// describes one, like the `server` span of a request.
+    pub entry_point: Option<EntryPoint>,
 }
 
 impl LogLine {
@@ -75,7 +83,7 @@ impl LogLine {
     /// line, and not the line itself.
     pub fn send(self, client: &Client, targets: Targets) {
         if targets.log {
-            client.send_log(self.to_log_record());
+            client.send_log(self.target.clone(), self.to_log_record());
         }
         if targets.report {
             client.send_report(self.to_report());
@@ -86,7 +94,7 @@ impl LogLine {
     }
 
     /// Turns the line into an OTLP log record, with the trace context, the source
-    /// location and the thread name.
+    /// location, the thread name and the entry point of the work.
     pub fn to_log_record(&self) -> LogRecord {
         let mut record = LogRecord::new(self.severity, self.message.clone());
         record.attributes.clone_from(&self.fields);
@@ -112,6 +120,16 @@ impl LogLine {
                 .attributes
                 .push(KeyValue::new("thread.name", name.to_owned()));
         }
+        // Flare lists a log under the handler of its entry point, like the route
+        // `GET /users/{id}`.
+        let scope = scope_entry_point();
+        let entry_point = EntryPoint::pick(scope.as_ref(), self.entry_point.as_ref());
+        record.attributes.extend(
+            entry_point
+                .attributes()
+                .into_iter()
+                .map(|(key, value)| KeyValue::new(key, value)),
+        );
 
         record
     }
@@ -144,6 +162,7 @@ impl LogLine {
         if !self.fields.is_empty() {
             report.set_context("log", Value::Object(self.context().into_iter().collect()));
         }
+        report.span_entry_point.clone_from(&self.entry_point);
 
         report
     }
@@ -164,16 +183,19 @@ mod tests {
 
     use super::*;
     use crate::report::encode_report;
+    use crate::scope::with_scope;
     use crate::test_support::attribute;
 
     fn line() -> LogLine {
         LogLine {
+            target: "shop::checkout".to_owned(),
             message: "payment declined".to_owned(),
             severity: Severity::Warn,
             fields: vec![KeyValue::new("order_id", 7_i64)],
             file: Some("src/checkout.rs".to_owned()),
             line: Some(42),
             trace: None,
+            entry_point: None,
         }
     }
 
@@ -233,6 +255,63 @@ mod tests {
         assert_eq!(record.trace_id, line.trace.map(|trace| trace.trace_id));
         assert_eq!(record.span_id, line.trace.map(|trace| trace.span_id));
         assert_eq!(record.flags, 1);
+    }
+
+    #[test]
+    fn log_records_have_the_entry_point_of_the_scope() {
+        let entry_point =
+            EntryPoint::web("https://shop.test/users/7").handler_identifier("GET /users/{id}");
+
+        let record = with_scope(
+            |scope| scope.set_entry_point(entry_point),
+            || line().to_log_record(),
+        );
+
+        assert_eq!(
+            attribute(&record.attributes, "flare.entry_point.type"),
+            Some(&AnyValue::String("web".to_owned()))
+        );
+        assert_eq!(
+            attribute(&record.attributes, "flare.entry_point.handler.identifier"),
+            Some(&AnyValue::String("GET /users/{id}".to_owned()))
+        );
+    }
+
+    #[test]
+    fn log_records_have_the_entry_point_of_their_span() {
+        let mut line = line();
+        line.entry_point = Some(EntryPoint::queue("send-invoice"));
+
+        let record = line.to_log_record();
+
+        assert_eq!(
+            attribute(&record.attributes, "flare.entry_point.type"),
+            Some(&AnyValue::String("queue".to_owned()))
+        );
+    }
+
+    #[test]
+    fn log_records_outside_any_work_get_the_command_line() {
+        let record = line().to_log_record();
+
+        assert_eq!(
+            attribute(&record.attributes, "flare.entry_point.type"),
+            Some(&AnyValue::String("cli".to_owned()))
+        );
+        assert_eq!(
+            attribute(&record.attributes, "flare.entry_point.handler.type"),
+            Some(&AnyValue::String("rust_binary".to_owned()))
+        );
+    }
+
+    #[test]
+    fn reports_from_log_lines_get_the_entry_point_of_their_span() {
+        let mut line = line();
+        line.entry_point = Some(EntryPoint::queue("send-invoice"));
+
+        let json = report_json(&line);
+
+        assert_eq!(json["attributes"]["flare.entry_point.type"], "queue");
     }
 
     #[test]

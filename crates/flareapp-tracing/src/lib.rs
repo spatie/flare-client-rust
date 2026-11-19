@@ -48,7 +48,44 @@
 //!
 //! Queries only become spans inside a sent trace. sqlx doesn't say which database
 //! it talks to, so the spans have no `db.system.name`.
+//!
+//! # Entry points
+//!
+//! Flare files every error, log and trace under the work that started it: a web
+//! request, a job or a command. The layer reads this from your spans, with the
+//! OpenTelemetry conventions:
+//!
+//! - A span with `otel.kind = "server"` is a web request, listed under its
+//!   `http.request.method` and `http.route`, like `GET /users/{id}`. The Flare
+//!   tower and actix integrations create this span for you.
+//! - A span with `otel.kind = "consumer"` is a job, listed under the name of the
+//!   span. `messaging.destination.name` is the queue it came from.
+//! - A span with `flare.span_type = "command"` is a command, listed under the name
+//!   of the span, like a subcommand. Its trace is a command too.
+//! - Outside these spans, the work is the command that started the process,
+//!   listed under the name of the executable.
+//!
+//! The closest of these spans wins, so a job inside a command is still a job.
+//!
+//! ```
+//! #[tracing::instrument(fields(flare.span_type = "command"))]
+//! fn import() {
+//!     // Logs and errors in here belong to the command `import`.
+//! }
+//!
+//! #[tracing::instrument(
+//!     parent = None,
+//!     skip_all,
+//!     fields(otel.kind = "consumer", messaging.destination.name = "orders"),
+//! )]
+//! async fn handle_order_message(order_id: u64) {
+//!     // Logs and errors in here belong to the job `handle_order_message`.
+//! }
+//! ```
+//!
+//! An entry point set with `Scope::set_entry_point` wins over the spans.
 
+mod entry_spans;
 mod fields;
 mod propagation;
 mod spans;
@@ -62,6 +99,7 @@ use tracing_subscriber::registry::LookupSpan;
 use flareapp_core::{LogLine, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue};
 
+use crate::entry_spans::EntryFields;
 use crate::fields::{Fields, severity};
 pub use crate::propagation::{SpanExt, current_traceparent};
 use crate::spans::SpanData;
@@ -146,6 +184,13 @@ where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        // Also for spans that aren't traced: logs and reports need the entry point.
+        if let Some(fields) = EntryFields::read(attributes)
+            && let Some(span) = context.span(id)
+        {
+            entry_spans::store(&span, fields);
+        }
+
         if !self.traces(attributes.metadata()) {
             return;
         }
@@ -189,6 +234,15 @@ where
         let Some(span) = context.span(id) else {
             return;
         };
+
+        // Recorded on a copy, so the span isn't locked while app code formats the
+        // values.
+        let entry_fields = span.extensions().get::<EntryFields>().cloned();
+        if let Some(mut fields) = entry_fields {
+            fields.record(values);
+            entry_spans::store(&span, fields);
+        }
+
         if !span
             .extensions()
             .get::<SpanData>()
@@ -214,6 +268,10 @@ where
             return;
         };
 
+        if data.is_local_root && data.sampled {
+            let own = entry_spans::own_entry_point(&span);
+            data.set_entry_point(flareapp_core::resolve_entry_point(own.as_ref()));
+        }
         data.finish();
 
         if data.is_local_root
@@ -261,6 +319,12 @@ where
         };
 
         let mut line = log_line(event);
+        // Breadcrumbs and span events don't carry an entry point.
+        if targets.log || targets.report {
+            line.entry_point = context
+                .event_span(event)
+                .and_then(|span| entry_spans::closest_entry_point(&span));
+        }
 
         // The span's lock is released at the end of this block, before the report
         // below runs code that locks the span again.
@@ -309,15 +373,19 @@ fn log_line(event: &Event<'_>) -> LogLine {
         });
     }
 
-    fields.values.push(KeyValue::new("tracing.target", target));
+    fields
+        .values
+        .push(KeyValue::new("tracing.target", target.clone()));
 
     LogLine {
+        target,
         message: fields.message.unwrap_or_default(),
         severity: severity(*metadata.level()),
         fields: fields.values,
         file,
         line,
         trace: None,
+        entry_point: None,
     }
 }
 

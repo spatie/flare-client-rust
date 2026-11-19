@@ -196,8 +196,15 @@ impl Exporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{FakeTransport, log};
-    use crate::worker::batcher::Trace;
+    use crate::test_support::{FakeTransport, log as record};
+    use crate::worker::batcher::{Log, Trace};
+
+    fn log(body: &str) -> Log {
+        Log {
+            target: "shop".to_owned(),
+            record: record(body),
+        }
+    }
 
     fn exporter() -> Exporter {
         Exporter::new(&Config::new(), Arc::new(FakeTransport::default()), "key")

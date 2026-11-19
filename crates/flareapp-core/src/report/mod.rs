@@ -14,6 +14,7 @@ use serde_json::Value;
 use flareapp_otlp::now_unix_nanos;
 
 pub(crate) use self::encode::{encode_report, to_json};
+use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::scope::Scope;
 use crate::source_path;
@@ -163,6 +164,9 @@ pub struct Report {
     context: BTreeMap<String, Value>,
     attributes: BTreeMap<String, Value>,
     scope: Scope,
+    /// The entry point of the closest `tracing` span around the place where the
+    /// report was made. The scope's entry point wins over it.
+    pub(crate) span_entry_point: Option<EntryPoint>,
     application_path: Option<String>,
 }
 
@@ -191,6 +195,7 @@ impl Report {
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
+            span_entry_point: None,
             application_path: None,
         }
     }
