@@ -193,6 +193,7 @@ cargo test                       # run the tests
 cargo clippy --all-targets       # lint
 cargo run -p axum-playground     # run the axum and sqlx test app on http://127.0.0.1:3000
 cargo run -p actix-playground    # run the actix and sqlx test app on http://127.0.0.1:3001
+./playgrounds/pipeline/run.sh    # upload debug files, then send errors, logs and traces from a stripped binary
 ```
 
 CI runs formatting, clippy, docs and tests on every pull request, and fails on warnings. See `.github/workflows/ci.yml` for the exact commands.
