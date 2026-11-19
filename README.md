@@ -40,4 +40,4 @@ If you discover any security related issues, please email support@flareapp.io in
 
 ## License
 
-The MIT License (MIT).
+The MIT License (MIT). Please see [License File](LICENSE.md) for more information.
