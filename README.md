@@ -167,7 +167,7 @@ It also **reports server errors**: when a handler returns an error that becomes 
 
 ## Entry points: requests, jobs and commands
 
-Flare files every error, log line and trace under the work that started it. The `tracing` layer reads it from your spans, so there's no Flare code to write. The closest of these spans wins:
+Flare files every error, log line and trace under the work that started it. The `tracing` layer reads it from your spans, so there's no Flare code to write. Flare uses the closest of these spans:
 
 | Span | Entry point | Listed as |
 |---|---|---|
@@ -175,6 +175,17 @@ Flare files every error, log line and trace under the work that started it. The 
 | `otel.kind = "consumer"` | `queue` | the span name, with `messaging.destination.name` as the value |
 | `flare.span_type = "command"` | `cli` | the span name |
 | none | `cli` | the executable name, with the command line as the value |
+
+`otel.kind` can be in any case: `server`, `SERVER` and `Server` all work. A `server` span with neither `url.full` nor `url.path`, like a gRPC span with only `rpc.*` fields, is not a web entry point. Flare then uses the next source.
+
+The full order is:
+
+1. The innermost nested scope that has an entry point. You get one with `flareapp::with_scope`, or with `with_flare_scope` on a future. The tower and actix middleware use this for each request.
+2. The closest span in the table.
+3. The app-wide scope, set with `configure_scope`.
+4. The command line of the process.
+
+A `cli` entry point gets the handler type `rust_command` when the app sets the handler identifier, and `rust_binary` when the identifier defaults to the executable name.
 
 ```rust
 #[tracing::instrument(skip_all, fields(flare.span_type = "command"))]
@@ -190,13 +201,15 @@ async fn handle_order_message(delivery: Delivery) { /* filed under `handle_order
 
 A command span is also a `command` in the trace, with its name as the `process.command` that Flare groups commands on. Entry points also work when traces aren't sampled.
 
-Without the `tracing` layer, set the entry point on the scope. It wins over the spans:
+Without the `tracing` layer, set the entry point on the app-wide scope:
 
 ```rust
 flareapp::configure_scope(|scope| {
     scope.set_entry_point(flareapp::EntryPoint::current_process().handler_identifier("import"));
 });
 ```
+
+A span beats the app-wide scope. A `worker` command that names itself this way still files each job (a `consumer` span) under the job. To beat the spans, set the entry point on a nested scope with `flareapp::with_scope`.
 
 ## sqlx
 

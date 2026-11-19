@@ -162,7 +162,11 @@ impl Scope {
     }
 
     /// Sets what started the current work: a web request, a command or a job.
-    /// Without one, reports use the command line of the process.
+    ///
+    /// Inside [`with_scope`] or [`ScopeFutureExt::with_flare_scope`], it wins over
+    /// the entry point of any `tracing` span. In the app-wide scope, it comes
+    /// after the spans, so a job span still names its own job. Without an entry
+    /// point anywhere, Flare uses the command line of the process.
     pub fn set_entry_point(&mut self, entry_point: EntryPoint) {
         self.entry_point = Some(entry_point);
     }
@@ -407,12 +411,22 @@ pub(crate) fn current_scope() -> Scope {
     scope
 }
 
-/// Returns the entry point of the scope: the one of the innermost scope on this
-/// thread that has one, or else the one of the app-wide scope.
+/// The entry points of the scopes of the current thread, kept apart because
+/// `tracing` spans rank between them.
+#[derive(Debug, Default)]
+pub(crate) struct ScopeEntryPoints {
+    /// The entry point of the innermost nested scope that has one.
+    pub(crate) nested: Option<EntryPoint>,
+    /// The entry point of the app-wide scope. It is only read when `nested` is
+    /// `None`, because `nested` wins.
+    pub(crate) global: Option<EntryPoint>,
+}
+
+/// Returns the entry points of the nested scopes and the app-wide scope.
 ///
-/// [`current_scope`] gives the same entry point, but this copies only the entry
-/// point, so it is cheap enough for every log line.
-pub(crate) fn scope_entry_point() -> Option<EntryPoint> {
+/// This clones only the entry points, not the whole scope like [`current_scope`],
+/// so it is cheap enough for every log line.
+pub(crate) fn scope_entry_points() -> ScopeEntryPoints {
     let nested = with_scope_stack(|stack| {
         stack
             .iter()
@@ -421,13 +435,54 @@ pub(crate) fn scope_entry_point() -> Option<EntryPoint> {
     })
     .flatten();
 
-    nested.or_else(|| {
+    let global = if nested.is_none() {
         GLOBAL
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .entry_point
             .clone()
+    } else {
+        None
+    };
+
+    ScopeEntryPoints { nested, global }
+}
+
+/// Returns whether a nested scope has an entry point, without cloning it.
+///
+/// When it does, that entry point wins over everything but another nested scope,
+/// so callers can skip looking for the entry point of a `tracing` span.
+///
+/// Used by the Flare integrations. Not part of the public API.
+#[doc(hidden)]
+pub fn has_nested_entry_point() -> bool {
+    with_scope_stack(|stack| stack.iter().any(|scope| scope.entry_point.is_some())).unwrap_or(false)
+}
+
+/// Returns the entry point of the innermost nested scope that has one.
+///
+/// The `tracing` layer reads it while a root span runs, because the scope is gone
+/// when the span closes.
+///
+/// Used by the Flare integrations. Not part of the public API.
+#[doc(hidden)]
+pub fn nested_entry_point() -> Option<EntryPoint> {
+    with_scope_stack(|stack| {
+        stack
+            .iter()
+            .rev()
+            .find_map(|scope| scope.entry_point.clone())
     })
+    .flatten()
+}
+
+/// Sets the entry point of the app-wide scope, for tests.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn set_global_entry_point(entry_point: Option<EntryPoint>) {
+    GLOBAL
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry_point = entry_point;
 }
 
 /// Runs `f` with the scope stack of this thread. Returns `None` when the thread is
@@ -615,6 +670,35 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_point_set_in_a_nested_configure_scope_is_kept() {
+        let entry_point = EntryPoint::queue("send-invoice");
+
+        let nested = with_scope(
+            |_| {},
+            || {
+                configure_scope(|_| {
+                    configure_scope(|scope| scope.set_entry_point(entry_point.clone()));
+                });
+                scope_entry_points().nested
+            },
+        );
+
+        assert_eq!(nested, Some(entry_point));
+    }
+
+    #[test]
+    fn a_nested_scope_entry_point_is_found_without_cloning() {
+        assert!(!has_nested_entry_point());
+
+        let inside = with_scope(
+            |scope| scope.set_entry_point(EntryPoint::queue("send-invoice")),
+            has_nested_entry_point,
+        );
+
+        assert!(inside);
+    }
+
+    #[test]
     fn the_innermost_entry_point_wins() {
         let outer = EntryPoint::queue("send-invoice");
         let inner = EntryPoint::web("https://shop.test/users/7");
@@ -622,10 +706,10 @@ mod tests {
         let (between, inside) = with_scope(
             |scope| scope.set_entry_point(outer.clone()),
             || {
-                let between = with_scope(|_| {}, scope_entry_point);
+                let between = with_scope(|_| {}, || scope_entry_points().nested);
                 let inside = with_scope(
                     |scope| scope.set_entry_point(inner.clone()),
-                    scope_entry_point,
+                    || scope_entry_points().nested,
                 );
                 (between, inside)
             },

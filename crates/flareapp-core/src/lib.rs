@@ -33,16 +33,24 @@ pub use client::{
     Client, Guard, active_client, current, flush, init, is_worker_thread, set_report_listener,
 };
 pub use config::{Config, OtlpProtocol};
-pub use entry_point::{EntryPoint, SpanEntryPoint, current_span_entry_point, resolve_entry_point};
+pub use entry_point::EntryPoint;
+#[doc(hidden)]
+pub use entry_point::{
+    SpanEntryPoint, current_span_entry_point, resolve_entry_point, web_entry_point,
+};
 pub use level::Level;
 pub use log_line::{LogLine, Targets, TraceContext};
-pub use process::{command_args, command_line, executable_name};
+#[doc(hidden)]
+pub use process::executable_name;
+pub use process::{command_args, command_line};
 pub use report::{
     DebugImage, Frame, Report, ReportId, ResolveFrames, StackTrace, erased_exception_class,
 };
 pub use scope::{
     Scope, ScopeFutureExt, User, WithScope, add_log_breadcrumb, configure_scope, glow, with_scope,
 };
+#[doc(hidden)]
+pub use scope::{has_nested_entry_point, nested_entry_point};
 #[doc(hidden)]
 pub use source_path::workspace_root;
 pub use transport::{Request, Response, Signal, Transport, TransportError};

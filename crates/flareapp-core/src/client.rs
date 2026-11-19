@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -9,7 +10,6 @@ use flareapp_otlp::{LogRecord, Span};
 
 use crate::config::{BeforeSend, Config};
 use crate::debug::flare_debug;
-use crate::entry_point::current_span_entry_point;
 use crate::report::{Report, ReportId};
 use crate::scope;
 use crate::time::later;
@@ -124,7 +124,7 @@ impl Client {
     /// `target` is the `tracing` or `log` target that wrote the record, like
     /// `my_app::billing`. It becomes the name of the record's instrumentation
     /// scope, which Flare shows as the target of the log.
-    pub fn send_log<S: Into<String>>(&self, target: S, record: LogRecord) {
+    pub fn send_log<S: Into<Cow<'static, str>>>(&self, target: S, record: LogRecord) {
         self.send(Message::Log(Log {
             target: target.into(),
             record,
@@ -198,12 +198,10 @@ impl Client {
         Some(id)
     }
 
-    /// Adds the current scope to a report, then runs the `before_send` hook and
-    /// the report listener. Returns `None` when the hook dropped the report.
+    /// Resolves the entry point of a report and adds the current scope to it, then
+    /// runs the `before_send` hook and the report listener. Returns `None` when the hook dropped the report.
     fn prepare_report(&self, mut report: Report) -> Option<Report> {
-        if report.span_entry_point.is_none() {
-            report.span_entry_point = current_span_entry_point();
-        }
+        report.resolve_entry_point();
         report.attach(
             scope::current_scope(),
             self.application_path.clone(),

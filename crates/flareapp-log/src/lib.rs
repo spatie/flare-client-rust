@@ -165,17 +165,18 @@ impl Logger {
             return;
         };
 
-        LogLine {
-            target: record.target().to_owned(),
-            message: record.args().to_string(),
-            severity: severity(level),
-            fields: vec![KeyValue::new("log.target", record.target().to_owned())],
-            file: record.file().map(str::to_owned),
-            line: record.line(),
-            trace: None,
-            entry_point: flareapp_core::current_span_entry_point(),
+        let mut line = LogLine::new(
+            record.target().to_owned(),
+            record.args().to_string(),
+            severity(level),
+        );
+        line.fields = vec![KeyValue::new("log.target", record.target().to_owned())];
+        line.file = record.file().map(str::to_owned);
+        line.line = record.line();
+        if (targets.log || targets.report) && !flareapp_core::has_nested_entry_point() {
+            line.entry_point = flareapp_core::current_span_entry_point();
         }
-        .send(&client, targets);
+        line.send(&client, targets);
     }
 }
 

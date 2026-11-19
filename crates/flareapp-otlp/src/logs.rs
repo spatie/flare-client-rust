@@ -115,11 +115,19 @@ impl LogRecord {
 /// Flare client uses one scope for each `tracing` or `log` target.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct ScopeLogs<'a> {
     /// What recorded the log records, like the target `my_app::billing`.
     pub scope: InstrumentationScope,
     /// The log records of this scope.
     pub log_records: Vec<&'a LogRecord>,
+}
+
+impl<'a> ScopeLogs<'a> {
+    /// Creates the logs of one scope, from the scope and the records it recorded.
+    pub fn new(scope: InstrumentationScope, log_records: Vec<&'a LogRecord>) -> Self {
+        Self { scope, log_records }
+    }
 }
 
 #[derive(Serialize)]

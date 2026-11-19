@@ -106,9 +106,8 @@ fn scope_logs(records: &[LogRecord]) -> Vec<ScopeLogs<'_>> {
     records
         .iter()
         .zip(["shop::auth", "shop::checkout"])
-        .map(|(record, target)| ScopeLogs {
-            scope: InstrumentationScope::new(target, "0.1.0"),
-            log_records: vec![record],
+        .map(|(record, target)| {
+            ScopeLogs::new(InstrumentationScope::new(target, "0.1.0"), vec![record])
         })
         .collect()
 }

@@ -62,6 +62,9 @@
 //!   span. `messaging.destination.name` is the queue it came from.
 //! - A span with `flare.span_type = "command"` is a command, listed under the name
 //!   of the span, like a subcommand. Its trace is a command too.
+//! - A `server` span without `url.full` and `url.path`, like a gRPC span, is not a
+//!   web request. An outer span, the app-wide scope or the process
+//!   applies instead.
 //! - Outside these spans, the work is the command that started the process,
 //!   listed under the name of the executable.
 //!
@@ -83,13 +86,17 @@
 //! }
 //! ```
 //!
-//! An entry point set with `Scope::set_entry_point` wins over the spans.
+//! An entry point set on a nested scope with `with_scope` wins over the spans.
+//! The spans win over an entry point set on the app-wide scope with
+//! `configure_scope`.
 
 mod entry_spans;
 mod fields;
 mod propagation;
 mod spans;
 mod sqlx;
+
+use std::borrow::Cow;
 
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -235,13 +242,7 @@ where
             return;
         };
 
-        // Recorded on a copy, so the span isn't locked while app code formats the
-        // values.
-        let entry_fields = span.extensions().get::<EntryFields>().cloned();
-        if let Some(mut fields) = entry_fields {
-            fields.record(values);
-            entry_spans::store(&span, fields);
-        }
+        entry_spans::record(&span, values);
 
         if !span
             .extensions()
@@ -260,6 +261,20 @@ where
         }
     }
 
+    fn on_exit(&self, id: &Id, context: Context<'_, S>) {
+        let Some(span) = context.span(id) else {
+            return;
+        };
+        let mut extensions = span.extensions_mut();
+        if let Some(data) = extensions.get_mut::<SpanData>()
+            && data.is_local_root
+            && data.sampled
+            && let Some(entry_point) = flareapp_core::nested_entry_point()
+        {
+            data.nested_entry_point = Some(entry_point);
+        }
+    }
+
     fn on_close(&self, id: Id, context: Context<'_, S>) {
         let Some(span) = context.span(&id) else {
             return;
@@ -268,11 +283,17 @@ where
             return;
         };
 
-        if data.is_local_root && data.sampled {
-            let own = entry_spans::own_entry_point(&span);
-            data.set_entry_point(flareapp_core::resolve_entry_point(own.as_ref()));
-        }
-        data.finish();
+        // The nested scope of the request is usually gone by now, so the entry
+        // point it had while the span ran comes first.
+        let entry_point = (data.is_local_root && data.sampled).then(|| {
+            data.nested_entry_point
+                .take()
+                .or_else(flareapp_core::nested_entry_point)
+                .unwrap_or_else(|| {
+                    flareapp_core::resolve_entry_point(entry_spans::closest_entry_point(&span))
+                })
+        });
+        data.finish(entry_point);
 
         if data.is_local_root
             && data.sampled
@@ -292,8 +313,9 @@ where
             report: self.report_errors && level == Level::ERROR,
             breadcrumb: at_least(self.breadcrumbs),
         };
-        let span = context
-            .event_span(event)
+        let event_span = context.event_span(event);
+        let span = event_span
+            .as_ref()
             .and_then(|span| span.scope().find(|span| self.traces(span.metadata())));
 
         // A sqlx query becomes a span of its own, so it isn't also a span event.
@@ -319,11 +341,12 @@ where
         };
 
         let mut line = log_line(event);
-        // Breadcrumbs and span events don't carry an entry point.
-        if targets.log || targets.report {
-            line.entry_point = context
-                .event_span(event)
-                .and_then(|span| entry_spans::closest_entry_point(&span));
+        // Breadcrumbs and span events don't carry an entry point. A nested scope
+        // wins over the spans, so then the walk up the spans is not needed.
+        if (targets.log || targets.report) && !flareapp_core::has_nested_entry_point() {
+            line.entry_point = event_span
+                .as_ref()
+                .and_then(entry_spans::closest_entry_point);
         }
 
         // The span's lock is released at the end of this block, before the report
@@ -354,7 +377,7 @@ fn log_line(event: &Event<'_>) -> LogLine {
     let mut fields = Fields::default();
     event.record(&mut fields);
 
-    let mut target = metadata.target().to_owned();
+    let mut target = Cow::Borrowed(metadata.target());
     let mut file = metadata.file().map(str::to_owned);
     let mut line = metadata.line();
 
@@ -363,7 +386,9 @@ fn log_line(event: &Event<'_>) -> LogLine {
     if metadata.target() == "log" && metadata.name() == "log event" {
         fields.values.retain(|field| {
             match (field.key.as_ref(), &field.value) {
-                ("log.target", AnyValue::String(value)) => target.clone_from(value),
+                ("log.target", AnyValue::String(value)) => {
+                    target = Cow::Owned(value.clone());
+                }
                 ("log.file", AnyValue::String(value)) => file = Some(value.clone()),
                 ("log.line", AnyValue::Int(value)) => line = u32::try_from(*value).ok(),
                 ("log.module_path", _) => {}
@@ -375,18 +400,17 @@ fn log_line(event: &Event<'_>) -> LogLine {
 
     fields
         .values
-        .push(KeyValue::new("tracing.target", target.clone()));
+        .push(KeyValue::new("tracing.target", &*target));
 
-    LogLine {
+    let mut log_line = LogLine::new(
         target,
-        message: fields.message.unwrap_or_default(),
-        severity: severity(*metadata.level()),
-        fields: fields.values,
-        file,
-        line,
-        trace: None,
-        entry_point: None,
-    }
+        fields.message.unwrap_or_default(),
+        severity(*metadata.level()),
+    );
+    log_line.fields = fields.values;
+    log_line.file = file;
+    log_line.line = line;
+    log_line
 }
 
 #[cfg(test)]

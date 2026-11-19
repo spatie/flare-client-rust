@@ -201,7 +201,7 @@ mod tests {
 
     fn log(body: &str) -> Log {
         Log {
-            target: "shop".to_owned(),
+            target: "shop".into(),
             record: record(body),
         }
     }

@@ -19,7 +19,9 @@ pub fn command_args() -> &'static [String] {
 
 /// Returns the file name of this process's executable, like `my-app`, or
 /// `my-app.exe` on Windows. OpenTelemetry calls it `process.executable.name`.
-/// `None` when the operating system doesn't tell.
+/// Returns `None` when the operating system doesn't tell.
+///
+/// Used by the Flare integrations. Not part of the public API.
 pub fn executable_name() -> Option<&'static str> {
     static NAME: OnceLock<Option<String>> = OnceLock::new();
     NAME.get_or_init(|| {

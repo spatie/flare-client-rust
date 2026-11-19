@@ -1,5 +1,6 @@
 //! Holds the records that wait to be sent, and decides when the next batch is due.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -49,7 +50,7 @@ pub(super) trait Batchable: Sized {
 /// `my_app::billing`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Log {
-    pub(crate) target: String,
+    pub(crate) target: Cow<'static, str>,
     pub(crate) record: LogRecord,
 }
 
@@ -86,10 +87,10 @@ fn by_target<'a>(scope: &InstrumentationScope, logs: &'a [Log]) -> Vec<ScopeLogs
             .find(|group| group.scope.name == log.target)
         {
             Some(group) => group.log_records.push(&log.record),
-            None => groups.push(ScopeLogs {
-                scope: InstrumentationScope::new(log.target.clone(), scope.version.clone()),
-                log_records: vec![&log.record],
-            }),
+            None => groups.push(ScopeLogs::new(
+                InstrumentationScope::new(log.target.clone(), scope.version.clone()),
+                vec![&log.record],
+            )),
         }
     }
 
@@ -321,7 +322,7 @@ mod tests {
 
     fn log_of(target: &str, body: &str) -> Log {
         Log {
-            target: target.to_owned(),
+            target: target.to_owned().into(),
             record: record(body),
         }
     }
@@ -486,53 +487,65 @@ mod tests {
         assert!(!batcher.is_flush_done_by(now + secs(61)));
     }
 
-    #[test]
-    fn logs_get_one_scope_for_each_target() {
+    /// Encodes the logs and returns the `scopeLogs` array of the JSON body.
+    fn encoded_scope_logs(logs: &[Log]) -> Vec<serde_json::Value> {
         let scope = InstrumentationScope::new("flareapp", "1.2.3");
-        let logs = [
-            log_of("shop::auth", "one"),
-            log_of("shop::checkout", "two"),
-            log_of("shop::auth", "three"),
-        ];
-
         let body = Log::encode(
             &Resource::new(Vec::new()),
             &scope,
-            &logs,
+            logs,
             OtlpProtocol::HttpJson,
         )
         .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
 
-        let scopes: Vec<_> = json["resourceLogs"][0]["scopeLogs"]
+        json["resourceLogs"][0]["scopeLogs"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn record_bodies(scope_logs: &serde_json::Value) -> Vec<&str> {
+        scope_logs["logRecords"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| {
-                let bodies: Vec<_> = entry["logRecords"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|record| record["body"]["stringValue"].clone())
-                    .collect();
-                (
-                    entry["scope"]["name"].clone(),
-                    entry["scope"]["version"].clone(),
-                    bodies,
-                )
-            })
+            .map(|record| record["body"]["stringValue"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn logs_get_one_scope_for_each_target() {
+        let scope_logs = encoded_scope_logs(&[
+            log_of("shop::auth", "one"),
+            log_of("shop::checkout", "two"),
+            log_of("shop::auth", "three"),
+        ]);
+
+        let names: Vec<_> = scope_logs
+            .iter()
+            .map(|entry| entry["scope"]["name"].as_str().unwrap())
             .collect();
-        assert_eq!(
-            scopes,
-            [
-                (
-                    "shop::auth".into(),
-                    "1.2.3".into(),
-                    vec!["one".into(), "three".into()]
-                ),
-                ("shop::checkout".into(), "1.2.3".into(), vec!["two".into()]),
-            ]
-        );
+        assert_eq!(names, ["shop::auth", "shop::checkout"]);
+    }
+
+    #[test]
+    fn logs_of_one_target_share_a_scope_in_order() {
+        let scope_logs = encoded_scope_logs(&[
+            log_of("shop::auth", "one"),
+            log_of("shop::checkout", "two"),
+            log_of("shop::auth", "three"),
+        ]);
+
+        assert_eq!(record_bodies(&scope_logs[0]), ["one", "three"]);
+        assert_eq!(record_bodies(&scope_logs[1]), ["two"]);
+    }
+
+    #[test]
+    fn target_scopes_have_the_sdk_version() {
+        let scope_logs = encoded_scope_logs(&[log_of("shop::auth", "one")]);
+
+        assert_eq!(scope_logs[0]["scope"]["version"], "1.2.3");
     }
 
     #[test]
