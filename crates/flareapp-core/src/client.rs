@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -12,7 +13,7 @@ use crate::debug::flare_debug;
 use crate::report::{Report, ReportId};
 use crate::scope;
 use crate::time::later;
-use crate::worker::{FlushWaiter, Message, Worker};
+use crate::worker::{FlushWaiter, Log, Message, Worker};
 
 /// The global Flare client.
 ///
@@ -119,8 +120,15 @@ impl Client {
     }
 
     /// Queues a log record for sending. Returns right away.
-    pub fn send_log(&self, record: LogRecord) {
-        self.send(Message::Log(record));
+    ///
+    /// `target` is the `tracing` or `log` target that wrote the record, like
+    /// `my_app::billing`. It becomes the name of the record's instrumentation
+    /// scope, which Flare shows as the target of the log.
+    pub fn send_log<S: Into<Cow<'static, str>>>(&self, target: S, record: LogRecord) {
+        self.send(Message::Log(Log {
+            target: target.into(),
+            record,
+        }));
     }
 
     /// Queues all finished spans of one trace for sending. Returns right away.
@@ -190,9 +198,10 @@ impl Client {
         Some(id)
     }
 
-    /// Adds the current scope to a report, then runs the `before_send` hook and
-    /// the report listener. Returns `None` when the hook dropped the report.
+    /// Resolves the entry point of a report and adds the current scope to it, then
+    /// runs the `before_send` hook and the report listener. Returns `None` when the hook dropped the report.
     fn prepare_report(&self, mut report: Report) -> Option<Report> {
+        report.resolve_entry_point();
         report.attach(
             scope::current_scope(),
             self.application_path.clone(),
@@ -460,9 +469,9 @@ mod tests {
         let transport = FakeTransport::default();
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
-        client.send_log(log("two"));
-        client.send_log(log("three"));
+        client.send_log("shop", log("one"));
+        client.send_log("shop", log("two"));
+        client.send_log("shop", log("three"));
 
         assert!(client.flush(WAIT));
         let counts: Vec<usize> = transport.requests().iter().map(record_count).collect();
@@ -486,7 +495,7 @@ mod tests {
 
         client.set_framework("axum", None);
         client.set_framework("actix", Some("4.17.0".to_owned()));
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         assert_eq!(
@@ -506,7 +515,7 @@ mod tests {
             Client::start(config(&transport).framework("omega", Some("1.0.0".to_owned()))).unwrap();
 
         client.set_framework("axum", None);
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         assert_eq!(
@@ -523,7 +532,7 @@ mod tests {
             Client::start(config(&transport).application_path(repository.to_string_lossy()))
                 .unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         let _ = std::fs::remove_dir_all(&repository);
@@ -538,7 +547,7 @@ mod tests {
         let transport = FakeTransport::default();
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         let requests = transport.requests();
@@ -551,7 +560,7 @@ mod tests {
         let transport = FakeTransport::default();
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         let headers = &transport.requests()[0].headers;
@@ -573,7 +582,7 @@ mod tests {
         let client =
             Client::start(config(&transport).otlp_protocol(OtlpProtocol::default())).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
         client.send_trace(vec![span()]);
 
         assert!(client.flush(WAIT));
@@ -612,7 +621,7 @@ mod tests {
         let client = Client::start(config(&transport).batch_size(2)).unwrap();
 
         for body in ["one", "two", "three", "four"] {
-            client.send_log(log(body));
+            client.send_log("shop", log(body));
         }
 
         let requests = transport.wait_for_requests(2, WAIT);
@@ -626,7 +635,7 @@ mod tests {
         let client =
             Client::start(config(&transport).batch_interval(Duration::from_millis(20))).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert_eq!(transport.wait_for_requests(1, WAIT).len(), 1);
     }
@@ -653,7 +662,7 @@ mod tests {
             .fail_with("connection reset");
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         let requests = transport.requests();
@@ -673,7 +682,7 @@ mod tests {
         }
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         assert_eq!(transport.requests().len(), 4);
@@ -685,7 +694,7 @@ mod tests {
         transport.respond_with(Response::new(422));
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
         assert_eq!(transport.requests().len(), 1);
@@ -697,7 +706,7 @@ mod tests {
         transport.respond_with(Response::new(429).with_retry_after_header("60"));
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
         let _ = client.flush(Duration::from_millis(100));
 
         // The worker still answers while it waits to retry.
@@ -718,7 +727,7 @@ mod tests {
         transport.respond_with(Response::new(429).with_retry_after_header("60"));
         let client = Client::start(config(&transport)).unwrap();
 
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
         let started = Instant::now();
 
         assert!(!client.flush(Duration::from_secs(5)));
@@ -731,7 +740,7 @@ mod tests {
         transport.respond_with(Response::new(429).with_retry_after_header("60"));
         let client =
             Client::start(config(&transport).shutdown_timeout(Duration::from_secs(5))).unwrap();
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
         assert!(!client.flush(WAIT));
         let started = Instant::now();
 
@@ -775,9 +784,9 @@ mod tests {
         .unwrap();
 
         // The worker thread is stuck on the first log, and the second fills the queue.
-        client.send_log(log("one"));
+        client.send_log("shop", log("one"));
         transport.wait_for_requests(1, WAIT);
-        client.send_log(log("two"));
+        client.send_log("shop", log("two"));
 
         let opener = thread::spawn(move || {
             thread::sleep(Duration::from_millis(50));
@@ -810,7 +819,7 @@ mod tests {
         client.send_report(report());
         transport.wait_for_requests(1, WAIT);
         for index in 0..30 {
-            client.send_log(log(&index.to_string()));
+            client.send_log("shop", log(&index.to_string()));
         }
         client.send_report(report());
         open.store(true, Ordering::SeqCst);
@@ -838,7 +847,7 @@ mod tests {
         let transport = FakeTransport::default();
         let guard = init(config(&transport));
 
-        current().unwrap().send_log(log("one"));
+        current().unwrap().send_log("shop", log("one"));
         drop(guard);
 
         assert_eq!(transport.requests().len(), 1);

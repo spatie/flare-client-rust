@@ -17,6 +17,8 @@ use serde_json::Value;
 use flareapp_otlp::{AnyValue, KeyValue, LogRecord, Severity, Span, SpanId, SpanKind, TraceId};
 
 use crate::config::{Config, OtlpProtocol};
+use crate::entry_point::EntryPoint;
+use crate::scope::set_global_entry_point;
 use crate::transport::{Request, Response, Transport, TransportError};
 
 /// A fake transport for tests.
@@ -140,6 +142,28 @@ pub fn span() -> Span {
 pub fn serial() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Removes the entry point of the app-wide scope when dropped.
+#[derive(Debug)]
+#[must_use]
+pub struct GlobalEntryPoint;
+
+impl Drop for GlobalEntryPoint {
+    fn drop(&mut self) {
+        set_global_entry_point(None);
+    }
+}
+
+/// Sets the entry point of the app-wide scope, like `configure_scope` outside
+/// any `with_scope`. The returned guard removes it again.
+///
+/// The app-wide scope is shared by all tests, so hold [`serial`] or run inside
+/// [`run`] while the guard lives.
+#[must_use = "dropping the guard removes the entry point again"]
+pub fn global_entry_point(entry_point: EntryPoint) -> GlobalEntryPoint {
+    set_global_entry_point(Some(entry_point));
+    GlobalEntryPoint
 }
 
 /// Starts Flare with a [`FakeTransport`], runs `work`, flushes, stops Flare, and

@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use tracing::Span;
 use tracing::field::Empty;
 
-use flareapp_core::{EntryPoint, Scope};
+use flareapp_core::{Scope, web_entry_point};
 use flareapp_otlp::{AnyValue, ArrayValue};
 use flareapp_tracing::SpanExt;
 
@@ -97,17 +97,20 @@ impl RequestDetails {
     /// Returns the scope of the request: the request data as attributes, and a
     /// `web` entry point with the URL.
     ///
-    /// When both the route and the framework are known, the entry point also gets
-    /// the route as its handler, like `GET /users/{id}`, with the handler type
-    /// `<framework>_route`, like `axum_route`.
+    /// When both the route and the framework are known, the entry point gets the
+    /// route as its handler, like `GET /users/{id}`, with the handler type
+    /// `<framework>_route`, like `axum_route`. Otherwise Flare lists the request
+    /// under its method and path, like `GET /users/7`, as Flare's protocol does for
+    /// apps without a router.
     pub fn into_scope(self) -> Scope {
         let url = redact_url(&self.url);
-        let mut entry_point = EntryPoint::web(url.clone());
-        if let (Some(route), Some(framework)) = (&self.route, self.framework) {
-            entry_point = entry_point
-                .handler_identifier(format!("{} {route}", self.method))
-                .handler_type(format!("{framework}_route"));
-        }
+        let entry_point = web_entry_point(
+            &url,
+            Some(&self.method),
+            self.route.as_deref(),
+            Some(&self.path),
+            self.framework,
+        );
 
         let mut scope = Scope::default();
         scope.set_entry_point(entry_point);

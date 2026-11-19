@@ -48,11 +48,55 @@
 //!
 //! Queries only become spans inside a sent trace. sqlx doesn't say which database
 //! it talks to, so the spans have no `db.system.name`.
+//!
+//! # Entry points
+//!
+//! Flare files every error, log and trace under the work that started it: a web
+//! request, a job or a command. The layer reads this from your spans, with the
+//! OpenTelemetry conventions:
+//!
+//! - A span with `otel.kind = "server"` is a web request, listed under its
+//!   `http.request.method` and `http.route`, like `GET /users/{id}`. The Flare
+//!   tower and actix integrations create this span for you.
+//! - A span with `otel.kind = "consumer"` is a job, listed under the name of the
+//!   span. `messaging.destination.name` is the queue it came from.
+//! - A span with `flare.span_type = "command"` is a command, listed under the name
+//!   of the span, like a subcommand. Its trace is a command too.
+//! - A `server` span without `url.full` and `url.path`, like a gRPC span, is not a
+//!   web request. An outer span, the app-wide scope or the process
+//!   applies instead.
+//! - Outside these spans, the work is the command that started the process,
+//!   listed under the name of the executable.
+//!
+//! The closest of these spans wins, so a job inside a command is still a job.
+//!
+//! ```
+//! #[tracing::instrument(fields(flare.span_type = "command"))]
+//! fn import() {
+//!     // Logs and errors in here belong to the command `import`.
+//! }
+//!
+//! #[tracing::instrument(
+//!     parent = None,
+//!     skip_all,
+//!     fields(otel.kind = "consumer", messaging.destination.name = "orders"),
+//! )]
+//! async fn handle_order_message(order_id: u64) {
+//!     // Logs and errors in here belong to the job `handle_order_message`.
+//! }
+//! ```
+//!
+//! An entry point set on a nested scope with `with_scope` wins over the spans.
+//! The spans win over an entry point set on the app-wide scope with
+//! `configure_scope`.
 
+mod entry_spans;
 mod fields;
 mod propagation;
 mod spans;
 mod sqlx;
+
+use std::borrow::Cow;
 
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -62,6 +106,7 @@ use tracing_subscriber::registry::LookupSpan;
 use flareapp_core::{LogLine, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue};
 
+use crate::entry_spans::EntryFields;
 use crate::fields::{Fields, severity};
 pub use crate::propagation::{SpanExt, current_traceparent};
 use crate::spans::SpanData;
@@ -146,6 +191,13 @@ where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        // Also for spans that aren't traced: logs and reports need the entry point.
+        if let Some(fields) = EntryFields::read(attributes)
+            && let Some(span) = context.span(id)
+        {
+            entry_spans::store(&span, fields);
+        }
+
         if !self.traces(attributes.metadata()) {
             return;
         }
@@ -189,6 +241,9 @@ where
         let Some(span) = context.span(id) else {
             return;
         };
+
+        entry_spans::record(&span, values);
+
         if !span
             .extensions()
             .get::<SpanData>()
@@ -206,6 +261,20 @@ where
         }
     }
 
+    fn on_exit(&self, id: &Id, context: Context<'_, S>) {
+        let Some(span) = context.span(id) else {
+            return;
+        };
+        let mut extensions = span.extensions_mut();
+        if let Some(data) = extensions.get_mut::<SpanData>()
+            && data.is_local_root
+            && data.sampled
+            && let Some(entry_point) = flareapp_core::nested_entry_point()
+        {
+            data.nested_entry_point = Some(entry_point);
+        }
+    }
+
     fn on_close(&self, id: Id, context: Context<'_, S>) {
         let Some(span) = context.span(&id) else {
             return;
@@ -214,7 +283,17 @@ where
             return;
         };
 
-        data.finish();
+        // The nested scope of the request is usually gone by now, so the entry
+        // point it had while the span ran comes first.
+        let entry_point = (data.is_local_root && data.sampled).then(|| {
+            data.nested_entry_point
+                .take()
+                .or_else(flareapp_core::nested_entry_point)
+                .unwrap_or_else(|| {
+                    flareapp_core::resolve_entry_point(entry_spans::closest_entry_point(&span))
+                })
+        });
+        data.finish(entry_point);
 
         if data.is_local_root
             && data.sampled
@@ -234,8 +313,9 @@ where
             report: self.report_errors && level == Level::ERROR,
             breadcrumb: at_least(self.breadcrumbs),
         };
-        let span = context
-            .event_span(event)
+        let event_span = context.event_span(event);
+        let span = event_span
+            .as_ref()
             .and_then(|span| span.scope().find(|span| self.traces(span.metadata())));
 
         // A sqlx query becomes a span of its own, so it isn't also a span event.
@@ -261,6 +341,13 @@ where
         };
 
         let mut line = log_line(event);
+        // Breadcrumbs and span events don't carry an entry point. A nested scope
+        // wins over the spans, so then the walk up the spans is not needed.
+        if (targets.log || targets.report) && !flareapp_core::has_nested_entry_point() {
+            line.entry_point = event_span
+                .as_ref()
+                .and_then(entry_spans::closest_entry_point);
+        }
 
         // The span's lock is released at the end of this block, before the report
         // below runs code that locks the span again.
@@ -290,7 +377,7 @@ fn log_line(event: &Event<'_>) -> LogLine {
     let mut fields = Fields::default();
     event.record(&mut fields);
 
-    let mut target = metadata.target().to_owned();
+    let mut target = Cow::Borrowed(metadata.target());
     let mut file = metadata.file().map(str::to_owned);
     let mut line = metadata.line();
 
@@ -299,7 +386,9 @@ fn log_line(event: &Event<'_>) -> LogLine {
     if metadata.target() == "log" && metadata.name() == "log event" {
         fields.values.retain(|field| {
             match (field.key.as_ref(), &field.value) {
-                ("log.target", AnyValue::String(value)) => target.clone_from(value),
+                ("log.target", AnyValue::String(value)) => {
+                    target = Cow::Owned(value.clone());
+                }
                 ("log.file", AnyValue::String(value)) => file = Some(value.clone()),
                 ("log.line", AnyValue::Int(value)) => line = u32::try_from(*value).ok(),
                 ("log.module_path", _) => {}
@@ -309,16 +398,19 @@ fn log_line(event: &Event<'_>) -> LogLine {
         });
     }
 
-    fields.values.push(KeyValue::new("tracing.target", target));
+    fields
+        .values
+        .push(KeyValue::new("tracing.target", &*target));
 
-    LogLine {
-        message: fields.message.unwrap_or_default(),
-        severity: severity(*metadata.level()),
-        fields: fields.values,
-        file,
-        line,
-        trace: None,
-    }
+    let mut log_line = LogLine::new(
+        target,
+        fields.message.unwrap_or_default(),
+        severity(*metadata.level()),
+    );
+    log_line.fields = fields.values;
+    log_line.file = file;
+    log_line.line = line;
+    log_line
 }
 
 #[cfg(test)]

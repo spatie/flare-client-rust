@@ -38,7 +38,8 @@ use http::{HeaderMap, Request, Response};
 use pin_project_lite::pin_project;
 use tower_layer::Layer;
 use tower_service::Service;
-use tracing::Span;
+use tracing::instrument::Instrumented;
+use tracing::{Instrument, Span};
 
 use flareapp_core::{ScopeFutureExt, WithScope};
 use flareapp_web::RequestDetails;
@@ -99,7 +100,9 @@ where
         let future = span.in_scope(|| self.inner.call(request));
 
         ResponseFuture {
-            future: future.with_flare_scope(details.into_scope()),
+            future: future
+                .instrument(span.clone())
+                .with_flare_scope(details.into_scope()),
             span,
         }
     }
@@ -111,7 +114,7 @@ pin_project! {
     #[derive(Debug)]
     pub struct ResponseFuture<F> {
         #[pin]
-        future: WithScope<F>,
+        future: WithScope<Instrumented<F>>,
         span: Span,
     }
 }
@@ -124,7 +127,7 @@ where
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        let result = this.span.in_scope(|| this.future.poll(context));
+        let result = this.future.poll(context);
 
         match &result {
             Poll::Ready(Ok(response)) => {

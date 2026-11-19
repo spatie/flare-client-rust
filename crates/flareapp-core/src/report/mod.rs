@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io;
+use std::mem;
 use std::panic::Location;
 
 use serde_json::Value;
@@ -14,9 +15,22 @@ use serde_json::Value;
 use flareapp_otlp::now_unix_nanos;
 
 pub(crate) use self::encode::{encode_report, to_json};
+use crate::entry_point::{EntryPoint, current_span_entry_point, resolve_entry_point};
 use crate::level::Level;
 use crate::scope::Scope;
 use crate::source_path;
+
+/// Whether the code that made a report already looked for the entry point of its
+/// `tracing` span.
+///
+/// A log line looks it up when it is captured, and that lookup can find no span
+/// on purpose, like for an event with `parent: None`. So the report must not look
+/// at the current span again. A report from app code never looked.
+#[derive(Debug, Clone)]
+enum SpanLookup {
+    NotLooked,
+    Looked(Option<EntryPoint>),
+}
 
 /// The id of one report, a random UUID. Flare calls it the tracking UUID.
 ///
@@ -163,6 +177,13 @@ pub struct Report {
     context: BTreeMap<String, Value>,
     attributes: BTreeMap<String, Value>,
     scope: Scope,
+    /// What the code that made the report knows about the entry point of the
+    /// closest `tracing` span around it.
+    span_lookup: SpanLookup,
+    /// The entry point the report is filed under, set by
+    /// [`Report::resolve_entry_point`]. Without one, the report gets the command
+    /// line of the process.
+    pub(crate) entry_point: Option<EntryPoint>,
     application_path: Option<String>,
 }
 
@@ -191,6 +212,8 @@ impl Report {
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
+            span_lookup: SpanLookup::NotLooked,
+            entry_point: None,
             application_path: None,
         }
     }
@@ -289,13 +312,34 @@ impl Report {
         }
     }
 
+    /// Decides which entry point the report is filed under.
+    ///
+    /// It must run on the thread that made the report, because the nested scopes
+    /// and the `tracing` spans belong to that thread. The merged scope in
+    /// [`Report::attach`] can't tell a nested scope from the app-wide scope, and
+    /// the two rank differently.
+    pub(crate) fn resolve_entry_point(&mut self) {
+        let span = match mem::replace(&mut self.span_lookup, SpanLookup::NotLooked) {
+            SpanLookup::Looked(span) => span,
+            SpanLookup::NotLooked => current_span_entry_point(),
+        };
+        self.entry_point = Some(resolve_entry_point(span));
+    }
+
+    /// Records the entry point that the caller found for the closest `tracing`
+    /// span, or `None` when there is no such span. [`Report::resolve_entry_point`]
+    /// then doesn't look at the current span again.
+    pub(crate) fn set_span_entry_point(&mut self, entry_point: Option<EntryPoint>) {
+        self.span_lookup = SpanLookup::Looked(entry_point);
+    }
+
     /// Turns a captured stack trace into frames.
     pub(crate) fn resolve_frames(&mut self) {
-        self.frames =
-            match std::mem::replace(&mut self.frames, Frames::Resolved(StackTrace::default())) {
-                Frames::Unresolved(frames) => Frames::Resolved(frames.resolve(&self.location)),
-                resolved @ Frames::Resolved(_) => resolved,
-            };
+        self.frames = match mem::replace(&mut self.frames, Frames::Resolved(StackTrace::default()))
+        {
+            Frames::Unresolved(frames) => Frames::Resolved(frames.resolve(&self.location)),
+            resolved @ Frames::Resolved(_) => resolved,
+        };
     }
 
     /// Returns the frames. Without a stack trace, the place where the report was

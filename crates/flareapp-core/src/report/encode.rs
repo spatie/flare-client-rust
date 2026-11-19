@@ -229,7 +229,6 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
 
     // Flare requires an entry point, and only accepts `web`, `cli` or `queue`.
     let entry_point = report
-        .scope
         .entry_point
         .as_ref()
         .map_or_else(|| Cow::Owned(EntryPoint::current_process()), Cow::Borrowed);
@@ -299,6 +298,7 @@ mod tests {
     use super::*;
     use crate::report::{ResolveFrames, StackTrace};
     use crate::scope::{Breadcrumb, Glow, Scope, User};
+    use crate::test_support::{global_entry_point, serial};
 
     fn resource() -> Resource {
         Resource::new(vec![
@@ -338,6 +338,7 @@ mod tests {
         json["seenAtUnixNano"] = json!("[time]");
         json["trackingUuid"] = json!("[uuid]");
         json["attributes"]["flare.entry_point.value"] = json!("[command line]");
+        json["attributes"]["flare.entry_point.handler.identifier"] = json!("[executable]");
 
         insta::assert_json_snapshot!(json);
     }
@@ -450,16 +451,25 @@ mod tests {
     }
 
     #[test]
-    fn the_scope_sets_the_entry_point_and_attributes() {
+    fn the_scope_sets_the_attributes() {
         let mut scope = Scope::default();
-        scope.set_entry_point(
+        scope.set_attribute("http.request.method", "GET");
+        let mut report = report();
+        report.attach(scope, None, None);
+
+        let attributes = &encode(&report)["attributes"];
+
+        assert_eq!(attributes["http.request.method"], "GET");
+    }
+
+    #[test]
+    fn the_resolved_entry_point_is_encoded() {
+        let mut report = report();
+        report.entry_point = Some(
             EntryPoint::web("https://shop.test/users/7")
                 .handler_identifier("GET /users/{id}")
                 .handler_type("axum_route"),
         );
-        scope.set_attribute("http.request.method", "GET");
-        let mut report = report();
-        report.attach(scope, None, None);
 
         let attributes = &encode(&report)["attributes"];
 
@@ -474,7 +484,20 @@ mod tests {
         );
         assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
         assert!(attributes.get("flare.entry_point.handler.name").is_none());
-        assert_eq!(attributes["http.request.method"], "GET");
+    }
+
+    #[test]
+    fn a_span_entry_point_wins_over_the_global_scope_in_a_report() {
+        let _serial = serial();
+        let _global = global_entry_point(EntryPoint::cli("my-app worker"));
+        let mut report = report();
+        report.set_span_entry_point(Some(EntryPoint::queue("send-invoice")));
+        report.resolve_entry_point();
+
+        let attributes = &encode(&report)["attributes"];
+
+        assert_eq!(attributes["flare.entry_point.type"], "queue");
+        assert_eq!(attributes["flare.entry_point.value"], "send-invoice");
     }
 
     #[test]

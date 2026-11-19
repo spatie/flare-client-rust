@@ -70,6 +70,33 @@ impl Service<Request<()>> for ReportingHandler {
     }
 }
 
+/// A handler that sets the entry point of its request, like a GraphQL server
+/// that names the operation.
+#[derive(Debug, Clone)]
+struct EntryPointHandler;
+
+impl Service<Request<()>> for EntryPointHandler {
+    type Response = Response<()>;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response<()>, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _request: Request<()>) -> Self::Future {
+        Box::pin(async {
+            flareapp_core::configure_scope(|scope| {
+                scope.set_entry_point(
+                    flareapp_core::EntryPoint::web("http://shop.test/graphql")
+                        .handler_identifier("query GetUser"),
+                );
+            });
+            Ok(Response::builder().status(200).body(()).unwrap())
+        })
+    }
+}
+
 /// A handler that fails without a response.
 #[derive(Debug, Clone)]
 struct FailingHandler;
@@ -177,6 +204,16 @@ fn reports_get_the_url_as_web_entry_point() {
 }
 
 #[test]
+fn reports_without_a_route_are_listed_under_the_method_and_path() {
+    let attributes = report_attributes(200);
+
+    assert_eq!(
+        attributes["flare.entry_point.handler.identifier"],
+        "GET /users/7"
+    );
+}
+
+#[test]
 fn other_services_have_no_framework() {
     let attributes = report_attributes(200);
 
@@ -228,6 +265,30 @@ fn request_spans_get_the_url_as_web_entry_point() {
     assert_eq!(
         attribute(&span, "flare.entry_point.value"),
         Some(&json!({ "stringValue": "http://shop.test/users/7?tab=orders" }))
+    );
+}
+
+#[test]
+fn request_spans_get_the_entry_point_a_handler_sets_on_the_scope() {
+    let recorder = run(|| {
+        let mut service = layer().layer(EntryPointHandler);
+        block_on(service.call(request())).unwrap();
+    });
+
+    let span = &recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(
+        attribute(span, "flare.entry_point.handler.identifier"),
+        Some(&json!({ "stringValue": "query GetUser" }))
+    );
+}
+
+#[test]
+fn request_spans_without_a_route_are_listed_under_the_method_and_path() {
+    let span = request_span(200);
+
+    assert_eq!(
+        attribute(&span, "flare.entry_point.handler.identifier"),
+        Some(&json!({ "stringValue": "GET /users/7" }))
     );
 }
 

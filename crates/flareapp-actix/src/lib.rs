@@ -147,8 +147,8 @@ where
                 finish(&request_span, &result, report_server_errors);
                 result
             }
-            .with_flare_scope(details.into_scope())
-            .instrument(span),
+            .instrument(span)
+            .with_flare_scope(details.into_scope()),
         )
     }
 }

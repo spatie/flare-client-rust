@@ -45,7 +45,17 @@ expression: value
               "spanId": "051a2b3c4d5e6f70",
               "timeUnixNano": 1761645600000000000,
               "traceId": "5b8efaf69a4d3c2b1e0f6a7b8c9daebf"
-            },
+            }
+          ],
+          "scope": {
+            "attributes": [],
+            "droppedAttributesCount": 0,
+            "name": "shop::auth",
+            "version": "0.1.0"
+          }
+        },
+        {
+          "logRecords": [
             {
               "attributes": [],
               "body": {
@@ -63,7 +73,7 @@ expression: value
           "scope": {
             "attributes": [],
             "droppedAttributesCount": 0,
-            "name": "flareapp",
+            "name": "shop::checkout",
             "version": "0.1.0"
           }
         }

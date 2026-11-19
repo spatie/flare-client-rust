@@ -14,8 +14,8 @@ use opentelemetry_proto::tonic::trace::v1 as trace_proto;
 use prost::Message;
 
 use crate::{
-    AnyValue, Event, InstrumentationScope, KeyValue, Link, LogRecord, Resource, Span, SpanId,
-    TraceId,
+    AnyValue, Event, InstrumentationScope, KeyValue, Link, LogRecord, Resource, ScopeLogs, Span,
+    SpanId, TraceId,
 };
 
 /// Encodes spans as the protobuf body for `/v1/traces`. All spans share one
@@ -43,20 +43,24 @@ where
 }
 
 /// Encodes log records as the protobuf body for `/v1/logs`. All records share one
-/// resource and one scope.
-pub fn encode_logs_protobuf(
-    resource: &Resource,
-    scope: &InstrumentationScope,
-    records: &[LogRecord],
-) -> Vec<u8> {
+/// resource, and each [`ScopeLogs`] becomes one `scopeLogs` entry.
+pub fn encode_logs_protobuf(resource: &Resource, scope_logs: &[ScopeLogs<'_>]) -> Vec<u8> {
     ExportLogsServiceRequest {
         resource_logs: vec![logs_proto::ResourceLogs {
             resource: Some(resource_message(resource)),
-            scope_logs: vec![logs_proto::ScopeLogs {
-                scope: Some(scope_message(scope)),
-                log_records: records.iter().map(log_record_message).collect(),
-                schema_url: String::new(),
-            }],
+            scope_logs: scope_logs
+                .iter()
+                .map(|group| logs_proto::ScopeLogs {
+                    scope: Some(scope_message(&group.scope)),
+                    log_records: group
+                        .log_records
+                        .iter()
+                        .copied()
+                        .map(log_record_message)
+                        .collect(),
+                    schema_url: String::new(),
+                })
+                .collect(),
             schema_url: String::new(),
         }],
     }

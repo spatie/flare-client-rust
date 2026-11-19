@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tracing::span::Attributes;
 
-use flareapp_core::{LogLine, Report};
+use flareapp_core::{EntryPoint, LogLine, Report};
 use flareapp_otlp::{
     AnyValue, Event, KeyValue, KeyValueList, Span, SpanId, SpanKind, Status, StatusCode, TraceId,
     now_unix_nanos,
@@ -81,6 +81,9 @@ pub(crate) struct SpanData {
     /// The first span of the trace in this process. Closing it sends the trace.
     pub(crate) is_local_root: bool,
     pub(crate) trace: Arc<TraceBuffer>,
+    /// The entry point of the nested scope the span last exited from. Only a
+    /// sampled local root keeps it.
+    pub(crate) nested_entry_point: Option<EntryPoint>,
     /// The details that become the OTLP span. `None` when the span isn't sent.
     recording: Option<Recording>,
 }
@@ -110,6 +113,7 @@ impl SpanData {
             sampled: fastrand::f64() < sample_rate,
             is_local_root: true,
             trace,
+            nested_entry_point: None,
             recording: Some(Recording::new(trace_id, span_id, None, attributes)),
         }
     }
@@ -139,6 +143,7 @@ impl SpanData {
             sampled: parent.sampled,
             is_local_root: false,
             trace: Arc::clone(&parent.trace),
+            nested_entry_point: None,
             recording: records.then(|| {
                 Recording::new(parent.trace_id, span_id, Some(parent.span_id), attributes)
             }),
@@ -238,8 +243,9 @@ impl SpanData {
     }
 
     /// Turns the closed span into an OTLP span and puts it in the trace's buffer.
-    /// Does nothing when the span isn't sent.
-    pub(crate) fn finish(&mut self) {
+    /// Does nothing when the span isn't sent. A local root adds `entry_point` as
+    /// attributes, and other spans ignore it.
+    pub(crate) fn finish(&mut self, entry_point: Option<EntryPoint>) {
         if !self.sampled {
             return;
         }
@@ -247,7 +253,8 @@ impl SpanData {
             return;
         };
 
-        let mut span = recording.into_span(self.is_local_root);
+        let entry_point = entry_point.filter(|_| self.is_local_root);
+        let mut span = recording.into_span(self.is_local_root, entry_point.as_ref());
         // A remote parent can change these after the span started.
         span.trace_id = self.trace_id;
         span.parent_span_id = self.parent_span_id;
@@ -269,7 +276,7 @@ impl SpanData {
             span,
             status_is_explicit: false,
         };
-        let mut span = recording.into_span(false);
+        let mut span = recording.into_span(false, None);
         span.trace_id = self.trace_id;
         span.span_id = SpanId::random();
         span.parent_span_id = Some(self.span_id);
@@ -292,15 +299,22 @@ fn flags(parent_is_remote: bool) -> u32 {
 impl Recording {
     /// Adds the span type, and the entry point on a local root, and returns the
     /// OTLP span.
-    fn into_span(mut self, is_local_root: bool) -> Span {
+    fn into_span(mut self, is_local_root: bool, entry_point: Option<&EntryPoint>) -> Span {
         // A `flare.span_type` field wins over the mapped type.
         if !self.has_attribute("flare.span_type")
             && let Some(span_type) = self.mapped_span_type(is_local_root)
         {
             self.set_attribute("flare.span_type", span_type);
         }
-        if is_local_root {
-            self.add_entry_point();
+        if let Some(entry_point) = entry_point {
+            self.add_entry_point(entry_point);
+        }
+        // Flare groups commands on `process.command`: the name of the span, like
+        // `import`, as the PHP client sends the name of an Artisan command.
+        if self.string_attribute("flare.span_type") == Some("command")
+            && !self.has_attribute("process.command")
+        {
+            self.set_attribute("process.command", self.span.name.to_string());
         }
 
         self.span
@@ -460,35 +474,19 @@ impl Recording {
         }
     }
 
-    /// Adds the entry point to the root span of a trace: the URL for a request,
-    /// the command line otherwise. A span typed as `command` also gets the
-    /// `process.command` that Flare groups commands by.
-    fn add_entry_point(&mut self) {
-        let span_type = self.string_attribute("flare.span_type");
-        let is_request = span_type == Some("request");
-        let is_command = span_type == Some("command");
-
-        self.set_attribute(
-            "flare.entry_point.type",
-            if is_request { "web" } else { "cli" },
-        );
-
-        if !self.has_attribute("flare.entry_point.value") {
-            let value = match self.string_attribute("url.full") {
-                Some(url) if is_request => url.to_owned(),
-                _ => flareapp_core::command_line().to_owned(),
-            };
-            self.set_attribute("flare.entry_point.value", value);
-        }
-
-        if is_command && !self.has_attribute("process.command") {
-            let program = flareapp_core::command_args().first().cloned();
-            self.set_attribute("process.command", program.unwrap_or_default());
+    /// Adds the entry point to the root span of a trace. Entry point fields that
+    /// the span set itself win.
+    fn add_entry_point(&mut self, entry_point: &EntryPoint) {
+        for (key, value) in entry_point.attributes() {
+            if !self.has_attribute(key) {
+                self.set_attribute(key, value);
+            }
         }
     }
 }
 
-fn parse_kind(kind: &str) -> Option<SpanKind> {
+/// Parses an `otel.kind` value in any case, like `server` or `Consumer`.
+pub(crate) fn parse_kind(kind: &str) -> Option<SpanKind> {
     match kind.to_ascii_lowercase().as_str() {
         "internal" => Some(SpanKind::Internal),
         "server" => Some(SpanKind::Server),

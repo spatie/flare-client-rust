@@ -100,8 +100,20 @@ fn encoded_traces() -> Vec<u8> {
     encode_traces_json(&resource(), &scope(), &[span(), child_span()]).unwrap()
 }
 
+/// Puts the first log record in the scope `shop::auth` and the second in
+/// `shop::checkout`, so the request has two `scopeLogs` entries.
+fn scope_logs(records: &[LogRecord]) -> Vec<ScopeLogs<'_>> {
+    records
+        .iter()
+        .zip(["shop::auth", "shop::checkout"])
+        .map(|(record, target)| {
+            ScopeLogs::new(InstrumentationScope::new(target, "0.1.0"), vec![record])
+        })
+        .collect()
+}
+
 fn encoded_logs() -> Vec<u8> {
-    encode_logs_json(&resource(), &scope(), &log_records()).unwrap()
+    encode_logs_json(&resource(), &scope_logs(&log_records())).unwrap()
 }
 
 fn encoded_traces_protobuf() -> Vec<u8> {
@@ -109,7 +121,7 @@ fn encoded_traces_protobuf() -> Vec<u8> {
 }
 
 fn encoded_logs_protobuf() -> Vec<u8> {
-    encode_logs_protobuf(&resource(), &scope(), &log_records())
+    encode_logs_protobuf(&resource(), &scope_logs(&log_records()))
 }
 
 #[test]
@@ -260,7 +272,18 @@ mod spec {
     fn logs_are_valid_otlp() {
         let request: ExportLogsServiceRequest = serde_json::from_slice(&encoded_logs()).unwrap();
 
-        let records = &request.resource_logs[0].scope_logs[0].log_records;
+        let scope_logs = &request.resource_logs[0].scope_logs;
+        let scopes: Vec<_> = scope_logs
+            .iter()
+            .filter_map(|entry| entry.scope.as_ref())
+            .map(|scope| scope.name.as_str())
+            .collect();
+        assert_eq!(scopes, ["shop::auth", "shop::checkout"]);
+
+        let records: Vec<_> = scope_logs
+            .iter()
+            .flat_map(|entry| &entry.log_records)
+            .collect();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].severity_number, 9);
         assert_eq!(records[0].time_unix_nano, START);

@@ -10,6 +10,8 @@ expression: json
         "id": 7
       }
     },
+    "flare.entry_point.handler.identifier": "[executable]",
+    "flare.entry_point.handler.type": "rust_binary",
     "flare.entry_point.type": "cli",
     "flare.entry_point.value": "[command line]",
     "flare.language.name": "rust",
