@@ -327,6 +327,7 @@ fn panic_start(functions: &[StackFunction<'_>]) -> usize {
 /// Whether a function is part of the standard library code that starts a panic.
 fn starts_panic(name: &str) -> bool {
     let path = name.trim_start_matches(['<', '&']);
+
     PANIC_START_PREFIXES
         .iter()
         .any(|prefix| path.starts_with(prefix))

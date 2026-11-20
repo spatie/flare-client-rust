@@ -44,6 +44,7 @@ fn stack_trace_of_panic(work: fn()) -> Vec<Value> {
     );
 
     let report = &transport.bodies("/v1/errors")[0];
+
     report["stacktrace"].as_array().unwrap().clone()
 }
 
