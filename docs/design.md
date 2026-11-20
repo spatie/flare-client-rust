@@ -280,7 +280,7 @@ Feature `tracing`. One `tracing_subscriber::Layer` collects:
 
 - **Logs**: each event becomes a `LogRecord`.
   - `body` is the message. The other fields become attributes.
-  - Records get `code.file.path`, `code.line.number`, `code.function.name`, `thread.id` and `thread.name`.
+  - Records get `code.file.path`, `code.line.number` and `thread.name`. There is no `code.function.name`: `tracing` and `log` give the module, file and line of a call, but not the function. There is no `thread.id`: OpenTelemetry wants a number, and `ThreadId::as_u64` is nightly-only.
   - `traceId` and `spanId` come from the current span.
 - **Spans**: each span becomes an OTLP `Span`, with its parent, timings and fields as attributes.
 - **Breadcrumbs**: the last N events (default 100) stay in the current scope, so an error report carries the recent timeline.
