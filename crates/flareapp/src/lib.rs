@@ -72,6 +72,8 @@
 //!   span, and reports server errors. See the `flareapp::actix` module.
 //! - `reqwest`: continues traces in outgoing reqwest calls. See the
 //!   `flareapp::reqwest` module.
+//! - `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`: a sqlx pool whose query spans
+//!   name the database and show failed queries. See the `flareapp::sqlx` module.
 //! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module.
 
 mod main_error;
@@ -126,6 +128,17 @@ pub mod actix {
 #[cfg(feature = "reqwest")]
 pub mod reqwest {
     pub use flareapp_reqwest::TracePropagation;
+}
+
+/// Sends sqlx queries as query spans, with the database and the errors. See the
+/// `flareapp-sqlx` crate.
+#[cfg(any(
+    feature = "sqlx-postgres",
+    feature = "sqlx-mysql",
+    feature = "sqlx-sqlite"
+))]
+pub mod sqlx {
+    pub use flareapp_sqlx::{Pool, PoolConnection, TracedDatabase, Transaction};
 }
 
 /// Reports `anyhow` errors. See the `flareapp-anyhow` crate.

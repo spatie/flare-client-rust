@@ -11,9 +11,10 @@ use anyhow::Context;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::get;
+use flareapp::sqlx::Pool;
 use reqwest_middleware::ClientWithMiddleware;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::Sqlite;
 use sqlx::sqlite::SqlitePoolOptions;
 use tracing::Instrument;
 use tracing_subscriber::filter::LevelFilter;
@@ -84,12 +85,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 #[derive(Clone)]
 struct AppState {
     http: ClientWithMiddleware,
-    database: SqlitePool,
+    database: Pool<Sqlite>,
 }
 
 /// Creates an in-memory SQLite database with two users. One connection, because
 /// every SQLite connection to `:memory:` has a database of its own.
-async fn database() -> Result<SqlitePool, sqlx::Error> {
+async fn database() -> Result<Pool<Sqlite>, sqlx::Error> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -105,7 +106,7 @@ async fn database() -> Result<SqlitePool, sqlx::Error> {
     .execute(&pool)
     .await?;
 
-    Ok(pool)
+    Ok(Pool::from(pool))
 }
 
 /// An error type of this app, to show how Flare names exception classes.
@@ -222,7 +223,7 @@ async fn show_user(Path(id): Path<i64>, State(state): State<AppState>) -> String
 
 /// Loads one user and counts all users, with one query each.
 async fn load_user(
-    database: &SqlitePool,
+    database: &Pool<Sqlite>,
     id: i64,
 ) -> Result<(Option<(String, String)>, i64), sqlx::Error> {
     let user = sqlx::query_as("SELECT name, email FROM users WHERE id = $1")

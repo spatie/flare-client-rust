@@ -18,7 +18,7 @@ fn main() {
 }
 ```
 
-Turn on a feature for each integration that you use: `tracing`, `log`, `tower`, `axum`, `actix`, `reqwest` or `anyhow`.
+Turn on a feature for each integration that you use: `tracing`, `log`, `tower`, `axum`, `actix`, `reqwest`, `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite` or `anyhow`.
 
 ## Documentation
 

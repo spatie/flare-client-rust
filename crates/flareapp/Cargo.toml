@@ -24,6 +24,9 @@ tower = ["dep:flareapp-tower"]
 axum = ["tower", "flareapp-tower/axum"]
 actix = ["dep:flareapp-actix"]
 reqwest = ["tracing", "dep:flareapp-reqwest"]
+sqlx-postgres = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/postgres"]
+sqlx-mysql = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/mysql"]
+sqlx-sqlite = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/sqlite"]
 anyhow = ["dep:flareapp-anyhow", "dep:anyhow"]
 host-details = ["flareapp-core/host-details"]
 
@@ -37,6 +40,7 @@ flareapp-log = { workspace = true, optional = true }
 flareapp-macros = { workspace = true, optional = true }
 flareapp-panic = { workspace = true, optional = true }
 flareapp-reqwest = { workspace = true, optional = true }
+flareapp-sqlx = { workspace = true, optional = true }
 flareapp-tower = { workspace = true, optional = true }
 flareapp-tracing = { workspace = true, optional = true }
 serde_json.workspace = true
