@@ -22,7 +22,7 @@ Turn on a feature for each integration that you use: `tracing`, `log`, `tower`, 
 
 ## Documentation
 
-The crate documentation describes every feature and setting. To read it, run `cargo doc --open --all-features` in this repository. [`docs/design.md`](docs/design.md) describes the design.
+The documentation can be found [here](https://flareapp.io/docs/rust/getting-started/quick-start). If you rather read the crate documentation, you can read it by running `cargo doc --open --all-features` in this repository.
 
 ## Testing
 
