@@ -100,6 +100,49 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
 
+  database-tests:
+    name: Database tests
+    # The tests of `flareapp-sqlx` against real servers are ignored by default.
+    # Service containers only run on Linux runners. The health checks connect over
+    # TCP: while the images create the database, they run a server without one.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: flare
+          POSTGRES_PASSWORD: flare
+          POSTGRES_DB: shop
+        options: >-
+          --health-cmd "pg_isready -U flare -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+        ports:
+          - 5432:5432
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: flare
+          MYSQL_USER: flare
+          MYSQL_PASSWORD: flare
+          MYSQL_DATABASE: shop
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uflare -pflare"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+        ports:
+          - 3306:3306
+    env:
+      FLARE_TEST_POSTGRES_URL: postgres://flare:flare@127.0.0.1:5432/shop
+      FLARE_TEST_MYSQL_URL: mysql://flare:flare@127.0.0.1:3306/shop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p flareapp-sqlx --all-features --locked -- --ignored
+
   cli-tests:
     name: CLI tests (${{ matrix.os }})
     # The CLI tests build a small program and read its debug file, and host
