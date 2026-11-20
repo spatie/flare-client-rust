@@ -39,17 +39,23 @@ impl Middleware for TracePropagation {
         extensions: &mut Extensions,
         next: Next<'_>,
     ) -> reqwest_middleware::Result<Response> {
-        let method = request.method().as_str();
-        let host = request.url().host_str().unwrap_or_default();
+        let original_method = request.method().as_str();
+        let method = known_method(original_method);
+        let url = request.url();
+        // OpenTelemetry names client spans after the method, unless a URL template
+        // is known. The host or the path would make many span names.
         let span = tracing::info_span!(
             "http request",
-            otel.name = %format_args!("{method} {host}"),
+            otel.name = if method == OTHER { "HTTP" } else { method },
             otel.kind = "client",
             otel.status_code = Empty,
             http.request.method = method,
+            http.request.method_original = (method != original_method).then_some(original_method),
             http.response.status_code = Empty,
-            server.address = host,
-            url.full = %flareapp_web::redact_url(request.url().as_str()),
+            error.type = Empty,
+            server.address = url.host_str().unwrap_or_default(),
+            server.port = url.port_or_known_default(),
+            url.full = %flareapp_web::redact_url(url.as_str()),
         );
 
         // A caller that sets its own `traceparent` keeps it.
@@ -62,20 +68,58 @@ impl Middleware for TracePropagation {
 
         let result = next.run(request, extensions).instrument(span.clone()).await;
 
-        let failed = match &result {
+        let error_type = match &result {
             Ok(response) => {
                 let status = response.status();
                 span.record("http.response.status_code", status.as_u16());
                 // OpenTelemetry marks 4xx as an error on client spans, unlike on server spans.
-                status.is_client_error() || status.is_server_error()
+                (status.is_client_error() || status.is_server_error())
+                    .then(|| status.as_str().to_owned())
             }
-            Err(_) => true,
+            Err(error) => Some(error_type(error).to_owned()),
         };
-        if failed {
+        if let Some(error_type) = error_type {
             span.record("otel.status_code", "error");
+            span.record("error.type", error_type);
         }
 
         result
+    }
+}
+
+/// The value OpenTelemetry uses for a method or an error type it doesn't know.
+const OTHER: &str = "_OTHER";
+
+/// Returns the method as OpenTelemetry names it: one of the methods of RFC 9110
+/// and RFC 5789, or `_OTHER`. Custom methods would make many span names.
+fn known_method(method: &str) -> &str {
+    match method {
+        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" => {
+            method
+        }
+        _ => OTHER,
+    }
+}
+
+/// Returns a short name for why a call got no response, for `error.type`.
+fn error_type(error: &reqwest_middleware::Error) -> &'static str {
+    let reqwest_middleware::Error::Reqwest(error) = error else {
+        return OTHER;
+    };
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_redirect() {
+        "redirect"
+    } else if error.is_body() {
+        "body"
+    } else if error.is_decode() {
+        "decode"
+    } else if error.is_request() {
+        "request"
+    } else {
+        OTHER
     }
 }
 
@@ -170,8 +214,10 @@ mod tests {
 
     #[test]
     fn calls_get_an_http_client_span() {
+        let mut url = String::new();
         let spans = run(async {
-            let (url, server) = serve_once("200 OK");
+            let server;
+            (url, server) = serve_once("200 OK");
             client().get(&url).send().await.unwrap();
             server.join().unwrap();
         });
@@ -181,8 +227,18 @@ mod tests {
             .iter()
             .find(|span| span["name"] == "checkout")
             .unwrap();
-        assert_eq!(call["name"], "GET 127.0.0.1");
+        assert_eq!(call["name"], "GET");
         assert_eq!(call["parentSpanId"], root["spanId"]);
+        assert_eq!(
+            attribute(call, "server.address"),
+            Some(&json!({ "stringValue": "127.0.0.1" }))
+        );
+        let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
+        assert_eq!(
+            attribute(call, "server.port"),
+            Some(&json!({ "intValue": port }))
+        );
+        assert_eq!(attribute(call, "error.type"), None);
         assert_eq!(
             attribute(call, "flare.span_type"),
             Some(&json!({ "stringValue": "http_client" }))
@@ -261,7 +317,12 @@ mod tests {
             server.join().unwrap();
         });
 
-        assert_eq!(call_span(&spans)["status"]["code"], 2);
+        let call = call_span(&spans);
+        assert_eq!(call["status"]["code"], 2);
+        assert_eq!(
+            attribute(call, "error.type"),
+            Some(&json!({ "stringValue": "503" }))
+        );
     }
 
     #[test]
@@ -272,7 +333,33 @@ mod tests {
             server.join().unwrap();
         });
 
-        assert_eq!(call_span(&spans)["status"]["code"], 2);
+        let call = call_span(&spans);
+        assert_eq!(call["status"]["code"], 2);
+        assert_eq!(
+            attribute(call, "error.type"),
+            Some(&json!({ "stringValue": "404" }))
+        );
+    }
+
+    #[test]
+    fn unknown_methods_are_named_http() {
+        let spans = run(async {
+            let (url, server) = serve_once("200 OK");
+            let method = reqwest::Method::from_bytes(b"PURGE").unwrap();
+            client().request(method, &url).send().await.unwrap();
+            server.join().unwrap();
+        });
+
+        let call = call_span(&spans);
+        assert_eq!(call["name"], "HTTP");
+        assert_eq!(
+            attribute(call, "http.request.method"),
+            Some(&json!({ "stringValue": "_OTHER" }))
+        );
+        assert_eq!(
+            attribute(call, "http.request.method_original"),
+            Some(&json!({ "stringValue": "PURGE" }))
+        );
     }
 
     #[test]
@@ -297,6 +384,11 @@ mod tests {
             assert!(client().get(&url).send().await.is_err());
         });
 
-        assert_eq!(call_span(&spans)["status"]["code"], 2);
+        let call = call_span(&spans);
+        assert_eq!(call["status"]["code"], 2);
+        assert_eq!(
+            attribute(call, "error.type"),
+            Some(&json!({ "stringValue": "connect" }))
+        );
     }
 }
