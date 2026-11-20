@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-const MAX_WAIT: Duration = Duration::from_secs(60 * 60);
+const MAX_WAIT: Duration = Duration::from_hours(1);
 
 /// Returns `instant + duration`. A duration longer than one hour counts as one
 /// hour, so the sum can never overflow.

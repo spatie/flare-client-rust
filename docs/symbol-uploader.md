@@ -120,7 +120,7 @@ A source bundle is a zip file with the source files that one debug file refers t
 | `ureq` | HTTP, with the same TLS setup as the SDK (`rustls` and the OS trust store) |
 | `sha1_smol` | checksums |
 
-- `symbolic` 13.9.0 needs Rust 1.83, and the workspace MSRV is 1.88, so this fits.
+- `symbolic` 13.9.0 needs Rust 1.83, and the workspace MSRV is 1.94, so this fits.
 - Pin `symbolic` to the same major version as the backend service. Version 14 is in alpha.
 - `symbolic` is MIT. `symbolicator` and `sentry-cli` are FSL-1.1-MIT, so do not copy their code.
 

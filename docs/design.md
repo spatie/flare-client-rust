@@ -25,7 +25,7 @@ Non-goals for v1: metrics, profiling, `no_std`, WebAssembly.
 | HTTP | `ureq` 3 (blocking, rustls) on the worker thread, behind a `Transport` trait. Certificates are checked against the trust store of the operating system. | Small, no tokio. The trait lets tests swap in a fake transport. The OS trust store also trusts local development certificates and company proxies. |
 | Debug output | `tracing-subscriber`'s `fmt` format on stderr, like `2026-10-29T15:14:36.078094Z  WARN flareapp: queue full`. Events go straight to our own subscriber, never to the app's. | Looks the same as the logs of an app that uses `tracing`. The app's subscriber would send our messages to Flare through our own layer, which creates new messages forever. |
 | Packaging | **A workspace of small crates**, like Sentry. Users install only `flareapp` and turn on integrations with features. | The compiler enforces the boundaries between parts, each crate only pulls in the dependencies it needs, and crates build in parallel. See section 12. |
-| Edition and MSRV | Edition 2024, `rust-version = "1.88"`. | 1.88 is the MSRV of `backtrace` 0.3.77. Current stable is 1.99.1. |
+| Edition and MSRV | Edition 2024, `rust-version = "1.94"`. | 1.94 is the MSRV of `sqlx` 0.9, which `flareapp-sqlx` needs. One version for the whole workspace keeps CI simple. Current stable is 1.99.1. |
 
 ## 3. Rust ideas you will see, in PHP terms
 
@@ -500,7 +500,7 @@ Configured once in the root `Cargo.toml` as `[workspace.lints]`. Every crate, th
 ```toml
 [workspace.package]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.94"
 
 [workspace.lints.rust]
 missing_docs = "warn"
@@ -588,7 +588,7 @@ cargo test --workspace --all-features --locked
 
 # Every feature alone and every pair of features, per crate.
 cargo hack clippy --workspace --exclude actix-playground --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
-# Builds with Rust 1.88, the `rust-version` in Cargo.toml.
+# Builds with Rust 1.94, the `rust-version` in Cargo.toml.
 cargo hack check --workspace --exclude actix-playground --exclude axum-playground --rust-version --all-features --locked
 ```
 

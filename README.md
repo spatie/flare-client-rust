@@ -1,6 +1,6 @@
 # Send Rust errors, logs and traces to Flare
 
-This repository contains the Rust client for [Flare](https://flareapp.io). It sends errors, panics, logs and traces to Flare, and works with Rust 1.88 and newer.
+This repository contains the Rust client for [Flare](https://flareapp.io). It sends errors, panics, logs and traces to Flare, and works with Rust 1.94 and newer.
 
 ## Installation
 
