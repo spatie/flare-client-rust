@@ -153,6 +153,8 @@ pub(crate) fn absolute(workspace_root: Option<&str>, file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -220,6 +222,24 @@ mod tests {
             Path::new("crates/flareapp/src/lib.rs"),
             &[]
         ));
+    }
+
+    /// A crate missing from `FLARE_CRATES` counts as application code when an app
+    /// uses it through a path dependency.
+    #[test]
+    fn flare_crates_are_the_crates_of_this_workspace() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut names: Vec<String> = fs::read_dir(crates)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_str().unwrap().replace('-', "_"))
+            .collect();
+        names.sort_unstable();
+        let mut flare_crates = FLARE_CRATES.to_vec();
+        flare_crates.sort_unstable();
+
+        assert_eq!(names, flare_crates);
     }
 
     #[test]
