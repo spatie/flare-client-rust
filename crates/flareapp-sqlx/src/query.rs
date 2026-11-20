@@ -1,5 +1,10 @@
 //! The `query` span of one query: created before sqlx runs the query, filled in
 //! while it runs, and closed when its result is in.
+//!
+//! The span is never entered. The SQLite driver of sqlx gives a copy of the
+//! current span to its worker thread, and a query span that the worker holds
+//! closes late, on that thread. Without entering, the log event of sqlx comes in
+//! the parent span, so the span tells the layer which SQL it runs.
 
 use std::borrow::Cow;
 use std::pin::Pin;
@@ -9,8 +14,8 @@ use futures_core::future::BoxFuture;
 use futures_core::stream::{BoxStream, Stream};
 use sqlx::error::BoxDynError;
 use sqlx::{Database, Either, Execute, Executor, SqlStr};
+use tracing::Span;
 use tracing::field::Empty;
-use tracing::{Instrument, Span};
 
 use flareapp_tracing::SpanExt;
 
@@ -22,64 +27,81 @@ pub(crate) type QueryStream<'e, DB> = BoxStream<
     Result<Either<<DB as Database>::QueryResult, <DB as Database>::Row>, sqlx::Error>,
 >;
 
-/// Creates the span of a query. The SQL is added once sqlx reads it.
-fn query_span(database: &DatabaseAttributes) -> Span {
-    tracing::info_span!(
+/// Creates the span of a query that runs `sql`.
+fn query_span(database: &DatabaseAttributes, sql: &str) -> Span {
+    // Like Flare's PHP client, the span is named after its SQL. sqlx binds values
+    // as parameters, so the SQL has no values in it.
+    let span = tracing::info_span!(
         "query",
-        otel.name = Empty,
+        otel.name = sql,
         otel.kind = "client",
         db.system.name = database.system,
         db.namespace = database.namespace.as_deref(),
-        db.query.text = Empty,
+        db.query.text = sql,
         db.response.returned_rows = Empty,
         db.response.status_code = Empty,
         error.type = Empty,
         server.address = database.address.as_deref(),
         server.port = database.port,
-    )
+    );
+    flareapp_tracing::expect_sqlx_event(&span, sql);
+    span
 }
 
-/// A query that writes its SQL on the span when sqlx reads it. sqlx takes the
-/// SQL out of a query, so it can't be read before the query runs.
-struct ReadSql<E> {
-    query: E,
-    span: Span,
+/// A query taken apart before it runs, so its span has the SQL from the start,
+/// also when the query fails before sqlx reads it, like on a pool timeout.
+/// `sqlx-otel` does the same in its `RebuiltQuery`.
+struct SplitQuery<DB: Database> {
+    sql: SqlStr,
+    statement: Option<DB::Statement>,
+    /// `None` after sqlx took the arguments.
+    arguments: Option<Result<Option<DB::Arguments>, BoxDynError>>,
+    persistent: bool,
 }
 
-impl<E> ReadSql<E> {
-    fn new(query: E, span: &Span) -> Self {
+impl<DB: Database> SplitQuery<DB> {
+    fn new<'q, E: Execute<'q, DB>>(mut query: E) -> Self {
+        // The order of the sqlx drivers: `sql` takes the query, and a query of the
+        // `query!` macro is only persistent while it still has its arguments.
+        let statement = query.statement().cloned();
+        let arguments = query.take_arguments();
+        let persistent = query.persistent();
+        let sql = query.sql();
+
         Self {
-            query,
-            span: span.clone(),
+            sql,
+            statement,
+            arguments: Some(arguments),
+            persistent,
         }
+    }
+
+    /// Returns the SQL without the spaces around it, like the layer reads it from
+    /// the log event of sqlx.
+    fn text(&self) -> &str {
+        self.sql.as_str().trim()
     }
 }
 
-impl<'q, DB: Database, E: Execute<'q, DB>> Execute<'q, DB> for ReadSql<E> {
+impl<DB: Database> Execute<'_, DB> for SplitQuery<DB> {
     fn sql(self) -> SqlStr {
-        let sql = self.query.sql();
-        // Like Flare's PHP client, the span is named after its SQL. sqlx binds
-        // values as parameters, so the SQL has no values in it.
-        let text = sql.as_str().trim();
-        self.span.record("otel.name", text);
-        self.span.record("db.query.text", text);
-        sql
+        self.sql
     }
 
     fn statement(&self) -> Option<&DB::Statement> {
-        self.query.statement()
+        self.statement.as_ref()
     }
 
     fn take_arguments(&mut self) -> Result<Option<DB::Arguments>, BoxDynError> {
-        self.query.take_arguments()
+        self.arguments.take().unwrap_or(Ok(None))
     }
 
     fn persistent(&self) -> bool {
-        self.query.persistent()
+        self.persistent
     }
 }
 
-/// Runs `query` with `executor` inside a new query span, for
+/// Runs `query` with `executor` and a new query span, for
 /// `Executor::fetch_many`.
 pub(crate) fn fetch_many<'e, 'q, 'c, DB, X, E>(
     database: &DatabaseAttributes,
@@ -93,13 +115,13 @@ where
     'c: 'e,
     E: 'q + Execute<'q, DB>,
 {
-    let span = query_span(database);
-    let query = ReadSql::new(query, &span);
-    let stream = span.in_scope(|| executor.fetch_many(query));
+    let query = SplitQuery::new(query);
+    let span = query_span(database, query.text());
+    let stream = executor.fetch_many(query);
     traced_stream::<DB>(span, stream)
 }
 
-/// Runs `query` with `executor` inside a new query span, for
+/// Runs `query` with `executor` and a new query span, for
 /// `Executor::fetch_optional`.
 pub(crate) fn fetch_optional<'e, 'q, 'c, DB, X, E>(
     database: &DatabaseAttributes,
@@ -113,14 +135,14 @@ where
     'c: 'e,
     E: 'q + Execute<'q, DB>,
 {
-    let span = query_span(database);
-    let query = ReadSql::new(query, &span);
-    let future = span.in_scope(|| executor.fetch_optional(query));
+    let query = SplitQuery::new(query);
+    let span = query_span(database, query.text());
+    let future = executor.fetch_optional(query);
     traced_row::<DB>(span, future)
 }
 
-/// Runs the rows of a query inside its span. The span counts the rows, records
-/// an error, and closes when the stream is dropped.
+/// Counts the rows of a query and records its error. The span closes when the
+/// stream is dropped.
 fn traced_stream<'e, DB: Database>(span: Span, stream: QueryStream<'e, DB>) -> QueryStream<'e, DB> {
     Box::pin(TracedStream::<'e, DB> {
         stream,
@@ -140,7 +162,6 @@ impl<DB: Database> Stream for TracedStream<'_, DB> {
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = &mut *self;
-        let _entered = this.span.enter();
         let item = ready!(this.stream.as_mut().poll_next(context));
 
         match &item {
@@ -159,25 +180,22 @@ impl<DB: Database> Drop for TracedStream<'_, DB> {
     }
 }
 
-/// Runs a query that returns at most one row inside its span.
+/// Records the row or the error of a query that returns at most one row. The
+/// span closes when the query is done.
 fn traced_row<DB: Database>(
     span: Span,
     future: BoxFuture<'_, Result<Option<DB::Row>, sqlx::Error>>,
 ) -> BoxFuture<'_, Result<Option<DB::Row>, sqlx::Error>> {
-    let recorder = span.clone();
-    Box::pin(
-        async move {
-            let result = future.await;
-            match &result {
-                Ok(row) => {
-                    recorder.record("db.response.returned_rows", u64::from(row.is_some()));
-                }
-                Err(error) => record_error(&recorder, error),
+    Box::pin(async move {
+        let result = future.await;
+        match &result {
+            Ok(row) => {
+                span.record("db.response.returned_rows", u64::from(row.is_some()));
             }
-            result
+            Err(error) => record_error(&span, error),
         }
-        .instrument(span),
-    )
+        result
+    })
 }
 
 /// Marks the span as failed, following OpenTelemetry: `error.type` is the

@@ -41,14 +41,21 @@ impl Query {
         query.summary.is_some().then_some(query)
     }
 
+    /// Returns the SQL of the query. sqlx sends the whole SQL in `db.statement`,
+    /// with empty lines around it, or only the `summary` when that is the whole
+    /// SQL.
+    pub(crate) fn text(&self) -> &str {
+        self.statement
+            .as_deref()
+            .map(str::trim)
+            .filter(|statement| !statement.is_empty())
+            .or(self.summary.as_deref())
+            .unwrap_or_default()
+    }
+
     /// Returns the query as a finished OTLP span. The caller sets its ids.
     pub(crate) fn into_span(self) -> Span {
-        let text = self
-            .statement
-            .map(|statement| statement.trim().to_owned())
-            .filter(|statement| !statement.is_empty())
-            .or(self.summary)
-            .unwrap_or_default();
+        let text = self.text().to_owned();
 
         let end = now_unix_nanos();
         let elapsed = self

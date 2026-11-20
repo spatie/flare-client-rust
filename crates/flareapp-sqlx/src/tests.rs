@@ -17,6 +17,15 @@ where
     W: FnOnce(Pool<Sqlite>) -> F,
     F: Future<Output = ()>,
 {
+    run_with(SqlitePoolOptions::new(), work)
+}
+
+/// Like [`run`], with a pool made from `options`.
+fn run_with<F, W>(options: SqlitePoolOptions, work: W) -> Vec<Value>
+where
+    W: FnOnce(Pool<Sqlite>) -> F,
+    F: Future<Output = ()>,
+{
     let transport = test_support::run(
         |config| config.traces_sample_rate(1.0),
         || {
@@ -28,7 +37,7 @@ where
                     .unwrap();
                 runtime.block_on(async {
                     // Each connection has a database of its own in memory.
-                    let pool = SqlitePoolOptions::new()
+                    let pool = options
                         .max_connections(1)
                         .connect("sqlite::memory:")
                         .await
@@ -206,4 +215,22 @@ fn sqlite_spans_have_no_server() {
     assert_eq!(attribute(query, "db.namespace"), None);
     assert_eq!(attribute(query, "server.address"), None);
     assert_eq!(attribute(query, "server.port"), None);
+}
+
+#[test]
+fn queries_that_fail_before_they_run_have_their_sql() {
+    let options = SqlitePoolOptions::new().acquire_timeout(std::time::Duration::from_millis(50));
+    let spans = run_with(options, async |pool| {
+        let _busy = pool.acquire().await.unwrap();
+        let result = sqlx::query("SELECT 1").fetch_all(&pool).await;
+        assert!(
+            matches!(result, Err(sqlx::Error::PoolTimedOut)),
+            "{result:?}"
+        );
+    });
+
+    let query = span_named(&spans, "SELECT 1");
+    assert_eq!(attribute(query, "db.query.text"), Some(&text("SELECT 1")));
+    assert_eq!(query["status"]["code"], 2);
+    assert_eq!(attribute(query, "error.type"), Some(&text("PoolTimedOut")));
 }

@@ -134,6 +134,32 @@ pub fn current_traceparent() -> Option<String> {
     Span::current().traceparent()
 }
 
+/// Tells the layer that `span`, a query span of `flareapp-sqlx`, runs `sql`. The
+/// sqlx event of that query then makes no second span, and its log line belongs
+/// to `span`.
+///
+/// `flareapp-sqlx` doesn't enter its query span: the SQLite driver of sqlx gives
+/// a copy of the current span to its worker thread, and a query span that the
+/// worker holds closes late. So the event comes in the parent span, where the
+/// layer looks for the SQL. Not part of the public API.
+#[doc(hidden)]
+pub fn expect_sqlx_event(span: &Span, sql: &str) {
+    span.with_subscriber(|(id, dispatch)| {
+        let registry = dispatch.downcast_ref::<Registry>()?;
+        let span = registry.span(id)?;
+        let span_id = span.extensions().get::<SpanData>()?.span_id;
+        let parent = span
+            .scope()
+            .skip(1)
+            .find(|span| span.extensions().get::<SpanData>().is_some())?;
+        parent
+            .extensions_mut()
+            .get_mut::<SpanData>()?
+            .expect_query(sql.to_owned(), span_id);
+        Some(())
+    });
+}
+
 /// Adds a report to the current span. Registered with
 /// `flareapp_core::set_report_listener`.
 pub(crate) fn record_report(report: &Report) {

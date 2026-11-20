@@ -49,7 +49,7 @@
 //! Queries only become spans inside a sent trace. sqlx's events don't say which
 //! database a query runs on or whether it failed, so these spans have no
 //! `db.system.name` and no error status. The pool of `flareapp-sqlx` adds both.
-//! Inside its spans, the events of sqlx make no second span.
+//! The events of its queries make no second span.
 //!
 //! # Entry points
 //!
@@ -110,6 +110,8 @@ use flareapp_otlp::{AnyValue, KeyValue};
 
 use crate::entry_spans::EntryFields;
 use crate::fields::{Fields, severity};
+#[doc(hidden)]
+pub use crate::propagation::expect_sqlx_event;
 pub use crate::propagation::{SpanExt, current_traceparent};
 use crate::spans::SpanData;
 use crate::sqlx::Query;
@@ -321,16 +323,19 @@ where
             .and_then(|span| span.scope().find(|span| self.traces(span.metadata())));
 
         // A sqlx query becomes a span of its own, so it isn't also a span event.
-        // Inside a database span, like the one of `flareapp-sqlx`, the query has
-        // its span already.
+        // A query of `flareapp-sqlx`, or one inside a database span, has its span
+        // already.
         let is_query = metadata.target() == sqlx::QUERY_TARGET;
+        let mut query_span_id = None;
         if is_query
             && let Some(span) = &span
             && let Some(query) = Query::read(event)
-            && let Some(data) = span.extensions().get::<SpanData>()
-            && !data.is_database_span()
+            && let Some(data) = span.extensions_mut().get_mut::<SpanData>()
         {
-            data.add_finished_child(query.into_span());
+            query_span_id = data.take_expected_query(query.text());
+            if query_span_id.is_none() && !data.is_database_span() {
+                data.add_finished_child(query.into_span());
+            }
         }
 
         let span_event = !is_query && at_least(self.span_events);
@@ -361,7 +366,7 @@ where
         {
             line.trace = Some(TraceContext {
                 trace_id: data.trace_id,
-                span_id: data.span_id,
+                span_id: query_span_id.unwrap_or(data.span_id),
                 sampled: data.sampled,
             });
             if span_event {

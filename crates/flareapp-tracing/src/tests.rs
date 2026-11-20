@@ -1571,6 +1571,26 @@ fn sqlx_queries_inside_a_database_span_are_not_doubled() {
 }
 
 #[test]
+fn expected_sqlx_queries_are_not_doubled_and_log_to_their_span() {
+    let recorder = run_traced(1.0, layer().send_logs(Level::DEBUG), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let query = tracing::info_span!("query", db.system.name = "sqlite");
+        expect_sqlx_event(&query, "SELECT 1");
+        tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
+        // A second query with the same SQL was not expected.
+        tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
+        drop(query);
+    });
+
+    let spans = spans(&recorder);
+    let query = span_named(&spans, "query");
+    let records = log_records(&recorder);
+    assert_eq!(spans.len(), 3, "{spans:#?}");
+    assert_eq!(records[0]["spanId"], query["spanId"]);
+    assert_ne!(records[1]["spanId"], query["spanId"]);
+}
+
+#[test]
 fn sqlx_queries_outside_a_trace_send_nothing() {
     let recorder = run_traced(1.0, layer(), || {
         tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
