@@ -16,6 +16,7 @@ mysql = ["dep:sqlx-mysql"]
 sqlite = ["dep:sqlx-sqlite"]
 
 [dependencies]
+flareapp-core.workspace = true
 flareapp-tracing.workspace = true
 futures-core.workspace = true
 sqlx.workspace = true

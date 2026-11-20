@@ -6,7 +6,6 @@
 //! closes late, on that thread. Without entering, the log event of sqlx comes in
 //! the parent span, so the span tells the layer which SQL it runs.
 
-use std::borrow::Cow;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
@@ -17,6 +16,7 @@ use sqlx::{Database, Either, Execute, Executor, SqlStr};
 use tracing::Span;
 use tracing::field::Empty;
 
+use flareapp_core::erased_exception_class;
 use flareapp_tracing::SpanExt;
 
 use crate::database::DatabaseAttributes;
@@ -199,52 +199,26 @@ fn traced_row<DB: Database>(
 }
 
 /// Marks the span as failed, following OpenTelemetry: `error.type` is the
-/// database's error code, like the SQLSTATE `23505`, or the kind of error.
+/// database's error code, like the SQLSTATE `23505`, or the class of the error.
+///
+/// The class is the variant name of the sqlx error, like `Database` or
+/// `PoolTimedOut`. An error report of the same error gets the same class.
 fn record_error(span: &Span, error: &sqlx::Error) {
-    let kind = error_kind(error);
+    let class = erased_exception_class(error);
     let code = match error {
-        sqlx::Error::Database(error) => error.code().map(Cow::into_owned),
+        sqlx::Error::Database(database_error) => database_error.code(),
         _ => None,
     };
 
-    if let Some(code) = &code {
-        span.record("db.response.status_code", code.as_str());
+    if let Some(code) = code.as_deref() {
+        span.record("db.response.status_code", code);
     }
     span.record(
         "error.type",
-        code.as_deref().unwrap_or(kind.unwrap_or("_OTHER")),
+        code.as_deref().or(class.as_deref()).unwrap_or("_OTHER"),
     );
-    let exception_type = match kind {
-        Some(kind) => format!("sqlx::Error::{kind}"),
-        None => "sqlx::Error".to_owned(),
-    };
-    span.record_error(&exception_type, &error.to_string());
-}
-
-/// Returns the name of the variant of a sqlx error, like `PoolTimedOut`. `None`
-/// for a variant of a newer sqlx version.
-fn error_kind(error: &sqlx::Error) -> Option<&'static str> {
-    let kind = match error {
-        sqlx::Error::Configuration(_) => "Configuration",
-        sqlx::Error::InvalidArgument(_) => "InvalidArgument",
-        sqlx::Error::Database(_) => "Database",
-        sqlx::Error::Io(_) => "Io",
-        sqlx::Error::Tls(_) => "Tls",
-        sqlx::Error::Protocol(_) => "Protocol",
-        sqlx::Error::RowNotFound => "RowNotFound",
-        sqlx::Error::TypeNotFound { .. } => "TypeNotFound",
-        sqlx::Error::ColumnIndexOutOfBounds { .. } => "ColumnIndexOutOfBounds",
-        sqlx::Error::ColumnNotFound(_) => "ColumnNotFound",
-        sqlx::Error::ColumnDecode { .. } => "ColumnDecode",
-        sqlx::Error::Encode(_) => "Encode",
-        sqlx::Error::Decode(_) => "Decode",
-        sqlx::Error::AnyDriverError(_) => "AnyDriverError",
-        sqlx::Error::PoolTimedOut => "PoolTimedOut",
-        sqlx::Error::PoolClosed => "PoolClosed",
-        sqlx::Error::WorkerCrashed => "WorkerCrashed",
-        sqlx::Error::InvalidSavePointStatement => "InvalidSavePointStatement",
-        sqlx::Error::BeginFailed => "BeginFailed",
-        _ => return None,
-    };
-    Some(kind)
+    span.record_error(
+        class.as_deref().unwrap_or("sqlx::Error"),
+        &error.to_string(),
+    );
 }

@@ -726,7 +726,7 @@ fn spans_get_attributes_with_names_from_runtime() {
 fn recorded_errors_fail_the_span_and_add_an_exception_event() {
     let recorder = run_traced(1.0, layer(), || {
         let span = tracing::info_span!("query");
-        span.record_error("sqlx::Error::Database", "no such table: users");
+        span.record_error("Database", "no such table: users");
         drop(span.entered());
     });
 
@@ -735,7 +735,7 @@ fn recorded_errors_fail_the_span_and_add_an_exception_event() {
     assert_eq!(query["status"]["code"], 2);
     assert_eq!(query["status"]["message"], "no such table: users");
     let event = &query["events"][0];
-    assert_eq!(event["name"], "Exception - sqlx::Error::Database");
+    assert_eq!(event["name"], "Exception - Database");
     assert_eq!(
         attribute(event, "exception.message"),
         Some(&text("no such table: users"))

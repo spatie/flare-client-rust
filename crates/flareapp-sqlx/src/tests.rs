@@ -147,10 +147,7 @@ fn failed_queries_mark_the_span_as_failed() {
     );
 
     let event = &query["events"][0];
-    assert_eq!(
-        attribute(event, "exception.type"),
-        Some(&text("sqlx::Error::Database"))
-    );
+    assert_eq!(attribute(event, "exception.type"), Some(&text("Database")));
     let message = attribute(event, "exception.message").unwrap()["stringValue"]
         .as_str()
         .unwrap();

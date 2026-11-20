@@ -86,6 +86,6 @@ pub(crate) fn assert_failed_with(span: &Value, code: &str) {
     );
     assert_eq!(
         attribute(&span["events"][0], "exception.type"),
-        Some(&text("sqlx::Error::Database"))
+        Some(&text("Database"))
     );
 }
