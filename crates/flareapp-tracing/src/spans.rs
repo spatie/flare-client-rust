@@ -221,6 +221,35 @@ impl SpanData {
         }
     }
 
+    /// Adds an error that the span's code caught, like a failed database query,
+    /// as an `exception` span event, and marks the span as failed.
+    pub(crate) fn add_error(&mut self, exception_type: &str, message: &str) {
+        if !self.sampled {
+            return;
+        }
+        let Some(recording) = &mut self.recording else {
+            return;
+        };
+
+        recording.add_event(
+            format!("Exception - {exception_type}"),
+            vec![
+                KeyValue::new("flare.span_event_type", "exception"),
+                KeyValue::new("exception.type", exception_type.to_owned()),
+                KeyValue::new("exception.message", message.to_owned()),
+            ],
+        );
+        recording.mark_error(message);
+    }
+
+    /// Returns `true` when the span describes a database call, because it has
+    /// `db.system.name`.
+    pub(crate) fn is_database_span(&self) -> bool {
+        self.recording
+            .as_ref()
+            .is_some_and(|recording| recording.has_attribute("db.system.name"))
+    }
+
     /// Marks the span as failed, for example after an `error!` event.
     pub(crate) fn mark_error(&mut self, message: &str) {
         if let Some(recording) = &mut self.recording {

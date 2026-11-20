@@ -46,8 +46,10 @@
 //! - `log_statements(LevelFilter::Off)` on the sqlx connect options turns the
 //!   events off.
 //!
-//! Queries only become spans inside a sent trace. sqlx doesn't say which database
-//! it talks to, so the spans have no `db.system.name`.
+//! Queries only become spans inside a sent trace. sqlx's events don't say which
+//! database a query runs on or whether it failed, so these spans have no
+//! `db.system.name` and no error status. The pool of `flareapp-sqlx` adds both.
+//! Inside its spans, the events of sqlx make no second span.
 //!
 //! # Entry points
 //!
@@ -319,11 +321,14 @@ where
             .and_then(|span| span.scope().find(|span| self.traces(span.metadata())));
 
         // A sqlx query becomes a span of its own, so it isn't also a span event.
+        // Inside a database span, like the one of `flareapp-sqlx`, the query has
+        // its span already.
         let is_query = metadata.target() == sqlx::QUERY_TARGET;
         if is_query
             && let Some(span) = &span
             && let Some(query) = Query::read(event)
             && let Some(data) = span.extensions().get::<SpanData>()
+            && !data.is_database_span()
         {
             data.add_finished_child(query.into_span());
         }

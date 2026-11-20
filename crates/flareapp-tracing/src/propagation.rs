@@ -89,6 +89,14 @@ pub trait SpanExt {
     where
         K: Into<Cow<'static, str>>,
         V: Into<AnyValue>;
+
+    /// Marks the span as failed and adds an `exception` event with the error's
+    /// type and message. Flare shows the event on the span in the trace.
+    ///
+    /// Use it for an error that the code of the span caught, like a failed
+    /// database query. It sends no error report: use `flareapp::report_error` for
+    /// that. Does nothing when the span isn't sent.
+    fn record_error(&self, exception_type: &str, message: &str);
 }
 
 impl SpanExt for Span {
@@ -113,6 +121,10 @@ impl SpanExt for Span {
     {
         let attribute = KeyValue::new(key, value);
         with_span_data(self, |data| data.set_attribute(attribute));
+    }
+
+    fn record_error(&self, exception_type: &str, message: &str) {
+        with_span_data(self, |data| data.add_error(exception_type, message));
     }
 }
 

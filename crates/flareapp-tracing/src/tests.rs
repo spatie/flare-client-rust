@@ -722,6 +722,31 @@ fn spans_get_attributes_with_names_from_runtime() {
     assert_eq!(attribute(span, "order_id"), Some(&json!({ "intValue": 8 })));
 }
 
+#[test]
+fn recorded_errors_fail_the_span_and_add_an_exception_event() {
+    let recorder = run_traced(1.0, layer(), || {
+        let span = tracing::info_span!("query");
+        span.record_error("sqlx::Error::Database", "no such table: users");
+        drop(span.entered());
+    });
+
+    let spans = spans(&recorder);
+    let query = span_named(&spans, "query");
+    assert_eq!(query["status"]["code"], 2);
+    assert_eq!(query["status"]["message"], "no such table: users");
+    let event = &query["events"][0];
+    assert_eq!(event["name"], "Exception - sqlx::Error::Database");
+    assert_eq!(
+        attribute(event, "exception.message"),
+        Some(&text("no such table: users"))
+    );
+    assert_eq!(
+        attribute(event, "flare.span_event_type"),
+        Some(&text("exception"))
+    );
+    assert_eq!(recorder.bodies("/v1/errors").len(), 0);
+}
+
 /// Runs a `checkout` root span with a `query` and a `payment` child.
 fn checkout_trace() -> Vec<Value> {
     let recorder = run_traced(1.0, layer(), || {
@@ -1530,6 +1555,19 @@ fn slow_sqlx_queries_are_not_also_span_events() {
     let root = span_named(&spans, "checkout");
     assert_eq!(root["events"], json!([]));
     assert_eq!(spans.len(), 2);
+}
+
+#[test]
+fn sqlx_queries_inside_a_database_span_are_not_doubled() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let _query = tracing::info_span!("query", db.system.name = "sqlite").entered();
+        tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(span_named(&spans, "query")["events"], json!([]));
 }
 
 #[test]
