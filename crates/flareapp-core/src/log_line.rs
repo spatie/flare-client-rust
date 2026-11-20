@@ -523,6 +523,7 @@ mod tests {
     impl Error for QueryFailed {
         fn source(&self) -> Option<&(dyn Error + 'static)> {
             let Self::Database(violation) = self;
+
             Some(violation)
         }
     }
@@ -532,6 +533,7 @@ mod tests {
         line.error = Some(LoggedError::new(&QueryFailed::Database(
             ForeignKeyViolation,
         )));
+
         line
     }
 

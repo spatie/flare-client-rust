@@ -455,6 +455,7 @@ fn log_line(event: &Event<'_>, for_report: bool) -> LogLine {
     log_line.error = fields.error;
     log_line.file = file;
     log_line.line = line;
+
     log_line
 }
 
