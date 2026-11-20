@@ -280,7 +280,7 @@ Feature `tracing`. One `tracing_subscriber::Layer` collects:
 
 - **Logs**: each event becomes a `LogRecord`.
   - `body` is the message. The other fields become attributes.
-  - Records get `code.file.path`, `code.line.number`, `code.function.name`, `thread.id` and `thread.name`.
+  - Records get `code.file.path`, `code.line.number` and `thread.name`. There is no `code.function.name`: `tracing` and `log` give the module, file and line of a call, but not the function. There is no `thread.id`: OpenTelemetry wants a number, and `ThreadId::as_u64` is nightly-only.
   - `traceId` and `spanId` come from the current span.
 - **Spans**: each span becomes an OTLP `Span`, with its parent, timings and fields as attributes.
 - **Breadcrumbs**: the last N events (default 100) stay in the current scope, so an error report carries the recent timeline.
@@ -314,6 +314,7 @@ Tracing is off until `Config::traces_sample_rate(rate)` is set. The `flareapp-tr
 - **Special fields**, the same as `tracing-opentelemetry`: `otel.name`, `otel.kind`, `otel.status_code`, `otel.status_description`. An `error!` event inside a span sets its status to Error, unless the status was set explicitly.
 - **Span events**: events at INFO or above inside a sent span become `log` events (`log.message`, `log.level`, `log.context`). A report made inside a span adds an `exception` event (`exception.type`, `exception.message`, `exception.handled`, `exception.id`); a panic also sets the span's status to Error. `log` and `exception` are Flare's generic event types, so the trace viewer shows them as log and exception rows. Core calls the layer through `set_report_listener`; the layer finds the current span through the subscriber's `Registry`.
 - **Propagation**: W3C `traceparent`. `SpanExt::set_parent_from_traceparent` continues an incoming request's trace; `current_traceparent()` gives the header for an outgoing request. Outgoing flags are `01` or `00` only: the Level 2 random-id flag (`02`) would make Flare's PHP client read the trace as not sampled.
+- **Outgoing HTTP spans** (the reqwest middleware): kind `client`, named after the method only, like `GET`, as OpenTelemetry asks: the host or the path would make many span names. A method outside RFC 9110 and RFC 5789 becomes `_OTHER` in `http.request.method`, with the real one in `http.request.method_original`, and the span is named `HTTP`. The span gets `server.address`, `server.port` (the default port of the scheme when the URL has none), `url.full` and `http.response.status_code`. A 4xx or 5xx response, or a call without a response, sets the status to Error and `error.type`: the status code, like `503`, or the kind of failure, like `timeout` or `connect`.
 - **Span types** (`flare.span_type`): Flare's generic types. Flare's backend picks the same types for stock OpenTelemetry spans (flareapp.io PR #2969), and the layer uses the same rules, in the same order:
 
   | Type | Set when | Flare list |
