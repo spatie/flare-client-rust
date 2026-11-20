@@ -603,6 +603,15 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 - **Snapshot tests** (`insta`) of the encoded JSON: OTLP logs and traces, and Flare error reports.
 - **Spec check**: deserialize our JSON and decode our protobuf with `opentelemetry-proto`, so we know the output is valid OTLP. Both must give the same message.
 - **Integration test** against a local HTTP server, for retries, `Retry-After` and flush.
+- **Database tests** for `flareapp-sqlx` against real PostgreSQL and MySQL servers. They are ignored by default, so CI skips them. Start the servers on ports that other projects don't use, and run the tests with their URLs:
+
+  ```bash
+  docker run -d --name flare-client-rust-postgres -p 127.0.0.1:55432:5432 -e POSTGRES_USER=flare -e POSTGRES_PASSWORD=flare -e POSTGRES_DB=shop postgres:18-alpine
+  docker run -d --name flare-client-rust-mysql -p 127.0.0.1:53306:3306 -e MYSQL_ROOT_PASSWORD=flare -e MYSQL_USER=flare -e MYSQL_PASSWORD=flare -e MYSQL_DATABASE=shop mysql:8.4
+  FLARE_TEST_POSTGRES_URL=postgres://flare:flare@127.0.0.1:55432/shop \
+  FLARE_TEST_MYSQL_URL=mysql://flare:flare@127.0.0.1:53306/shop \
+  cargo test -p flareapp-sqlx --all-features -- --include-ignored
+  ```
 - **Docs**:
   - `///` on every public item, with examples that compile as tests.
   - `//!` crate docs.
