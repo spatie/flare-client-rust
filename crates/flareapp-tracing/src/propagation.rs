@@ -66,7 +66,10 @@ pub(crate) fn format_traceparent(trace_id: TraceId, span_id: SpanId, sampled: bo
 /// span.set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
 /// span.set_attribute("http.request.header.accept", "text/html");
 /// ```
-pub trait SpanExt {
+///
+/// Only `tracing::Span` implements this trait. The trait is sealed, so adding a
+/// method to it doesn't break code outside this crate.
+pub trait SpanExt: sealed::Sealed {
     /// Continues the trace of an incoming request: the span becomes a child of the
     /// span in the `traceparent` header, and the caller's sampling decision wins.
     ///
@@ -97,6 +100,13 @@ pub trait SpanExt {
     /// database query. It sends no error report: use `flareapp::report_error` for
     /// that. Does nothing when the span isn't sent.
     fn record_error(&self, exception_type: &str, message: &str);
+}
+
+pub(crate) mod sealed {
+    /// Stops code outside this crate from implementing [`SpanExt`](super::SpanExt).
+    pub trait Sealed {}
+
+    impl Sealed for tracing::Span {}
 }
 
 impl SpanExt for Span {
