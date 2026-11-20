@@ -65,6 +65,7 @@ pub struct Pool<DB: Database> {
 impl<DB: TracedDatabase> From<sqlx::Pool<DB>> for Pool<DB> {
     fn from(pool: sqlx::Pool<DB>) -> Self {
         let database = Arc::new(DB::attributes(&pool.connect_options()));
+
         Self { pool, database }
     }
 }
@@ -78,6 +79,7 @@ impl<DB: Database> Pool<DB> {
     /// before the acquire timeout of the pool.
     pub async fn acquire(&self) -> Result<PoolConnection<DB>, sqlx::Error> {
         let connection = self.pool.acquire().await?;
+
         Ok(PoolConnection {
             connection,
             database: Arc::clone(&self.database),
@@ -94,6 +96,7 @@ impl<DB: Database> Pool<DB> {
     /// database refuses to start the transaction.
     pub async fn begin(&self) -> Result<Transaction<DB>, sqlx::Error> {
         let transaction = self.pool.begin().await?;
+
         Ok(Transaction {
             transaction,
             database: Arc::clone(&self.database),

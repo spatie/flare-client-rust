@@ -26,6 +26,7 @@ const UNWRAPPED: &str = "SELECT id FROM users";
 /// subscriber.
 fn transport() -> &'static FakeTransport {
     static TRANSPORT: OnceLock<FakeTransport> = OnceLock::new();
+
     TRANSPORT.get_or_init(|| {
         test_support::run(
             |config| config.traces_sample_rate(1.0),

@@ -270,6 +270,7 @@ impl SpanData {
             .expected_queries
             .iter()
             .position(|(expected, _)| expected == sql)?;
+
         Some(self.expected_queries.remove(index).1)
     }
 

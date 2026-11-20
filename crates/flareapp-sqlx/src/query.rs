@@ -45,6 +45,7 @@ fn query_span(database: &DatabaseAttributes, sql: &str) -> Span {
         server.port = database.port,
     );
     flareapp_tracing::expect_sqlx_event(&span, sql);
+
     span
 }
 
@@ -118,6 +119,7 @@ where
     let query = SplitQuery::new(query);
     let span = query_span(database, query.text());
     let stream = executor.fetch_many(query);
+
     traced_stream::<DB>(span, stream)
 }
 
@@ -138,6 +140,7 @@ where
     let query = SplitQuery::new(query);
     let span = query_span(database, query.text());
     let future = executor.fetch_optional(query);
+
     traced_row::<DB>(span, future)
 }
 

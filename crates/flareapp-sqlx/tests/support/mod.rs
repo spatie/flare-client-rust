@@ -61,6 +61,7 @@ where
 pub(crate) fn only_span<'a>(spans: &'a [Value], name: &str) -> &'a Value {
     let named: Vec<&Value> = spans.iter().filter(|span| span["name"] == name).collect();
     assert_eq!(named.len(), 1, "spans named {name} in {spans:#?}");
+
     named[0]
 }
 
