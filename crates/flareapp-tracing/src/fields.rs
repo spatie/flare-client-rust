@@ -9,9 +9,9 @@ use tracing::field::{Field, Visit};
 use flareapp_core::LoggedError;
 use flareapp_otlp::{AnyValue, KeyValue, Severity};
 
-/// The field that holds the error an event logs, like
-/// `error!(error = &e as &dyn Error, "request failed")`. `#[instrument(err)]` uses
-/// it too.
+/// The name of the field that holds the error of an event, like
+/// `error!(error = &e as &dyn Error, "request failed")`. `#[instrument(err)]`
+/// uses this field too.
 pub(crate) const ERROR_FIELD: &str = "error";
 
 /// The fields of an event or a span: the `message` field, and all others as typed
