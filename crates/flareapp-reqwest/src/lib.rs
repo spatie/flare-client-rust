@@ -55,7 +55,7 @@ impl Middleware for TracePropagation {
             error.type = Empty,
             server.address = url.host_str().unwrap_or_default(),
             server.port = url.port_or_known_default(),
-            url.full = %flareapp_web::redact_url(url.as_str()),
+            url.full = flareapp_web::redact_url(url.as_str()),
         );
 
         // A caller that sets its own `traceparent` keeps it.
