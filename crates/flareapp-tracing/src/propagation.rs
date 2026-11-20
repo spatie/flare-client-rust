@@ -66,7 +66,10 @@ pub(crate) fn format_traceparent(trace_id: TraceId, span_id: SpanId, sampled: bo
 /// span.set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
 /// span.set_attribute("http.request.header.accept", "text/html");
 /// ```
-pub trait SpanExt {
+///
+/// Only `tracing::Span` implements this trait. The trait is sealed, so adding a
+/// method to it doesn't break code outside this crate.
+pub trait SpanExt: sealed::Sealed {
     /// Continues the trace of an incoming request: the span becomes a child of the
     /// span in the `traceparent` header, and the caller's sampling decision wins.
     ///
@@ -89,6 +92,21 @@ pub trait SpanExt {
     where
         K: Into<Cow<'static, str>>,
         V: Into<AnyValue>;
+
+    /// Marks the span as failed and adds an `exception` event with the error's
+    /// type and message. Flare shows the event on the span in the trace.
+    ///
+    /// Use it for an error that the code of the span caught, like a failed
+    /// database query. It sends no error report: use `flareapp::report_error` for
+    /// that. Does nothing when the span isn't sent.
+    fn record_error(&self, exception_type: &str, message: &str);
+}
+
+pub(crate) mod sealed {
+    /// Stops code outside this crate from implementing [`SpanExt`](super::SpanExt).
+    pub trait Sealed {}
+
+    impl Sealed for tracing::Span {}
 }
 
 impl SpanExt for Span {
@@ -114,12 +132,42 @@ impl SpanExt for Span {
         let attribute = KeyValue::new(key, value);
         with_span_data(self, |data| data.set_attribute(attribute));
     }
+
+    fn record_error(&self, exception_type: &str, message: &str) {
+        with_span_data(self, |data| data.add_error(exception_type, message));
+    }
 }
 
 /// Returns the `traceparent` header of the current span, for an outgoing request.
 /// `None` when there is no current span or tracing is off.
 pub fn current_traceparent() -> Option<String> {
     Span::current().traceparent()
+}
+
+/// Tells the layer that `span`, a query span of `flareapp-sqlx`, runs `sql`. The
+/// sqlx event of that query then makes no second span, and its log line belongs
+/// to `span`.
+///
+/// `flareapp-sqlx` doesn't enter its query span: the SQLite driver of sqlx gives
+/// a copy of the current span to its worker thread, and a query span that the
+/// worker holds closes late. So the event comes in the parent span, where the
+/// layer looks for the SQL. Not part of the public API.
+#[doc(hidden)]
+pub fn expect_sqlx_event(span: &Span, sql: &str) {
+    span.with_subscriber(|(id, dispatch)| {
+        let registry = dispatch.downcast_ref::<Registry>()?;
+        let span = registry.span(id)?;
+        let span_id = span.extensions().get::<SpanData>()?.span_id;
+        let parent = span
+            .scope()
+            .skip(1)
+            .find(|span| span.extensions().get::<SpanData>().is_some())?;
+        parent
+            .extensions_mut()
+            .get_mut::<SpanData>()?
+            .expect_query(sql.to_owned(), span_id);
+        Some(())
+    });
 }
 
 /// Adds a report to the current span. Registered with

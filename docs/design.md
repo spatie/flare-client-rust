@@ -25,7 +25,7 @@ Non-goals for v1: metrics, profiling, `no_std`, WebAssembly.
 | HTTP | `ureq` 3 (blocking, rustls) on the worker thread, behind a `Transport` trait. Certificates are checked against the trust store of the operating system. | Small, no tokio. The trait lets tests swap in a fake transport. The OS trust store also trusts local development certificates and company proxies. |
 | Debug output | `tracing-subscriber`'s `fmt` format on stderr, like `2026-10-29T15:14:36.078094Z  WARN flareapp: queue full`. Events go straight to our own subscriber, never to the app's. | Looks the same as the logs of an app that uses `tracing`. The app's subscriber would send our messages to Flare through our own layer, which creates new messages forever. |
 | Packaging | **A workspace of small crates**, like Sentry. Users install only `flareapp` and turn on integrations with features. | The compiler enforces the boundaries between parts, each crate only pulls in the dependencies it needs, and crates build in parallel. See section 12. |
-| Edition and MSRV | Edition 2024, `rust-version = "1.88"`. | 1.88 is the MSRV of `backtrace` 0.3.77. Current stable is 1.99.1. |
+| Edition and MSRV | Edition 2024, `rust-version = "1.94"`. | 1.94 is the MSRV of `sqlx` 0.9, which `flareapp-sqlx` needs. One version for the whole workspace keeps CI simple. Current stable is 1.99.1. |
 
 ## 3. Rust ideas you will see, in PHP terms
 
@@ -325,7 +325,8 @@ Tracing is off until `Config::traces_sample_rate(rate)` is set. The `flareapp-tr
   | `operation` | a root span of kind `internal` that matches nothing above | Operations |
 
   Other spans get no type, and Flare picks one: a child span with `code.module.name` becomes a `function`, and a root span of kind `consumer` becomes a `job`. Flare stores a type it doesn't know, like the old `rust_request`, as `unknown` and never lists it. A `flare.span_type` field always wins, for example `job` from a job integration. Root spans are operations unless they set `command` themselves, which also makes them the command entry point of their errors and logs. Flare lists them under Commands, grouped on `process.command`. The root span also gets the `flare.entry_point.*` attributes of its work (see the entry point row in the resource table). Every span typed `command` gets the `process.command` that Flare groups Commands on: the span name, like PHP sends the Artisan command name. Entry point fields the span sets itself win.
-- **sqlx queries**: sqlx creates no spans. It logs one DEBUG event per query, with the target `sqlx::query` and the fields `summary`, `db.statement`, `rows_returned`, `rows_affected` and `elapsed_secs` (the same in sqlx 0.7, 0.8 and 0.9). The layer turns each event into a finished `query` child span of the event's span: kind `client`, the SQL as the name (like Flare's PHP client) and as `db.query.text`, `db.response.returned_rows`, and a start time `elapsed_secs` before the event. The event doesn't become a span event, and doesn't fail the span. sqlx doesn't say which database it talks to, so there is no `db.system.name`. A filter on the whole subscriber that drops DEBUG events also drops the queries, so the docs show how to filter the log output only.
+- **sqlx queries**: sqlx creates no spans. It logs one DEBUG event per query, with the target `sqlx::query` and the fields `summary`, `db.statement`, `rows_returned`, `rows_affected` and `elapsed_secs` (the same in sqlx 0.7, 0.8 and 0.9). The layer turns each event into a finished `query` child span of the event's span: kind `client`, the SQL as the name (like Flare's PHP client) and as `db.query.text`, `db.response.returned_rows`, and a start time `elapsed_secs` before the event. The event doesn't become a span event, and doesn't fail the span. The event doesn't say which database the query runs on or whether it failed, so these spans have no `db.system.name` and no error status. A filter on the whole subscriber that drops DEBUG events also drops the queries, so the docs show how to filter the log output only. A slow query is the same event at WARN, with the message `slow statement: execution time exceeded alert threshold`. Like any WARN event, it is still a log record and a breadcrumb. Flare has no idea of a slow query: it ranks queries by their duration.
+- **The sqlx pool** (`flareapp-sqlx`): `flareapp_sqlx::Pool::from(pool)` wraps a sqlx 0.9 pool, like the `sqlx-otel` crate does. Queries on the pool, on its `acquire()` connections and in its `begin()` transactions get an INFO `query` span of kind `client`. The span gets `db.system.name` (`postgresql`, `mysql` or `sqlite`; Flare reads the SQL dialect from it, and treats queries without it as MySQL), and `db.namespace`, `server.address` and `server.port` from the connect options of the pool (SQLite has none). The SQL is the name and `db.query.text`. sqlx takes the SQL out of a query when it runs it, so the wrapper takes the query apart first, like the `RebuiltQuery` of `sqlx-otel`, and passes sqlx the parts. A query that fails before it runs, like on a pool timeout, still has its SQL. `db.response.returned_rows` counts the rows. A failed query gets the status Error, which is what Flare reads, `error.type` (the database's error code, like the SQLSTATE `23505`, or the sqlx error variant), `db.response.status_code` for database errors, and an `exception` event with the message, because Flare doesn't show the status message. The `exception.type` of that event is the variant name of the sqlx error, like `Database`, which is also the class that an error report of the same error gets from its `Debug` output. `SpanExt::record_error` adds that event without sending a report. The wrapper never enters its span. The SQLite driver gives a copy of the current span to its worker thread with each command, and a span closes when its last copy is dropped. An entered query span then sometimes closed late, on the worker thread, with a duration that is too long: 12 to 25 of 3200 queries in `tests/stress.rs`. Sentry has the same problem (getsentry/sentry-rust#1354). So the sqlx event of a wrapped query comes in the parent span. The wrapper tells the layer the SQL of its span (`expect_sqlx_event`, hidden), and the layer then makes no event span for a sqlx event with that SQL in the parent. It also links the log record of the event, like the slow-query warning, to the query span. The parent keeps at most 32 of these, because nothing takes them out when the app turns the sqlx events off. The layer also makes no event span for a sqlx event inside a span with `db.system.name`, like a database span that the app makes itself. Each database needs a feature (`postgres`, `mysql`, `sqlite`), because each driver keeps the database name in its own connect options. The features depend on the driver crates, like `sqlx-sqlite`, and not on `sqlx/sqlite`, so they don't change how the app links SQLite.
 - **Source**: every span gets `target`, `code.module.name`, `code.file.path` and `code.line.number`, the names that `tracing-opentelemetry` uses. Flare shows them in the trace viewer.
 - **Flags**: bit 0 is the sampled flag, bit 8 is always set, and bit 9 is set when the parent came from a `traceparent` header. Flare reads bit 9 to tell the first span of a service apart from a child span.
 
@@ -422,6 +423,7 @@ crates/
   flareapp-actix/       actix-web middleware                              (phase 7)
   flareapp-web/         request data and request span, shared by the
                         tower and actix middleware                        (phase 7)
+  flareapp-sqlx/        sqlx pool with query spans and failed queries     (phase 8)
 playgrounds/axum/       axum test app, publish = false
 playgrounds/actix/      actix-web and sqlx test app, publish = false
 ```
@@ -442,7 +444,7 @@ flareapp ──► flareapp-core ──► flareapp-otlp
 
 **Features of `flareapp`:**
 - default: `ureq`, `backtrace`, `panic`, `macros`, `dotenv`
-- optional: `tracing` (also turns sqlx queries into spans), `log`, `tower`, `axum` (`tower` plus the route name), `actix`, `reqwest`, `anyhow`, `host-details` (the host's IP address and the OS name and version)
+- optional: `tracing` (also turns sqlx queries into spans), `log`, `tower`, `axum` (`tower` plus the route name), `actix`, `reqwest`, `sqlx-postgres`, `sqlx-mysql` and `sqlx-sqlite` (the sqlx pool of `flareapp-sqlx`, with `tracing`), `anyhow`, `host-details` (the host's IP address and the OS name and version)
 - later: `gzip`
 
 ### Framework detection
@@ -487,7 +489,8 @@ The actix playground (phase 7) uses actix-web 4 and sqlx with an in-memory SQLit
 | Route | Triggers |
 |---|---|
 | `GET /` | nothing; a health check |
-| `GET /users/{id}` | two sqlx queries as query spans, the route, user and context on the scope; an unknown id reports a message |
+| `GET /users/{id}` | two sqlx queries as query spans with `db.system.name`, the route, user and context on the scope; an unknown id reports a message |
+| `GET /query-error` | a query on a missing table, a failed query span |
 | `GET /error` | a handler error that becomes a 500, reported by the middleware |
 | `GET /panic` | a panic inside a handler |
 
@@ -500,7 +503,7 @@ Configured once in the root `Cargo.toml` as `[workspace.lints]`. Every crate, th
 ```toml
 [workspace.package]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.94"
 
 [workspace.lints.rust]
 missing_docs = "warn"
@@ -588,7 +591,7 @@ cargo test --workspace --all-features --locked
 
 # Every feature alone and every pair of features, per crate.
 cargo hack clippy --workspace --exclude actix-playground --exclude axum-playground --feature-powerset --depth 2 --all-targets --locked
-# Builds with Rust 1.88, the `rust-version` in Cargo.toml.
+# Builds with Rust 1.94, the `rust-version` in Cargo.toml.
 cargo hack check --workspace --exclude actix-playground --exclude axum-playground --rust-version --all-features --locked
 ```
 
@@ -600,6 +603,15 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "�
 - **Snapshot tests** (`insta`) of the encoded JSON: OTLP logs and traces, and Flare error reports.
 - **Spec check**: deserialize our JSON and decode our protobuf with `opentelemetry-proto`, so we know the output is valid OTLP. Both must give the same message.
 - **Integration test** against a local HTTP server, for retries, `Retry-After` and flush.
+- **Database tests** for `flareapp-sqlx` against real PostgreSQL and MySQL servers. They are ignored by default, so `cargo test` skips them. CI runs them in the `Database tests` job, with both servers as service containers. To run them locally, start the servers on ports that other projects don't use, and run the tests with their URLs:
+
+  ```bash
+  docker run -d --name flare-client-rust-postgres -p 127.0.0.1:55432:5432 -e POSTGRES_USER=flare -e POSTGRES_PASSWORD=flare -e POSTGRES_DB=shop postgres:18-alpine
+  docker run -d --name flare-client-rust-mysql -p 127.0.0.1:53306:3306 -e MYSQL_ROOT_PASSWORD=flare -e MYSQL_USER=flare -e MYSQL_PASSWORD=flare -e MYSQL_DATABASE=shop mysql:8.4
+  FLARE_TEST_POSTGRES_URL=postgres://flare:flare@127.0.0.1:55432/shop \
+  FLARE_TEST_MYSQL_URL=mysql://flare:flare@127.0.0.1:53306/shop \
+  cargo test -p flareapp-sqlx --all-features -- --include-ignored
+  ```
 - **Docs**:
   - `///` on every public item, with examples that compile as tests.
   - `//!` crate docs.
@@ -615,7 +627,8 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "�
 5. **Integrations** (`flareapp-anyhow`, `flareapp-tower`, `flareapp-reqwest`): `anyhow`, tower/axum, `reqwest` propagation. Playground: switch to the tower layer, `/users/{id}`, `/outgoing`, `/anyhow`. **Done.** Decisions: the handler type is `axum_route`; reqwest support is its own crate on `reqwest-middleware`; `anyhow` reports send the whole context chain as the message. Axum is detected automatically. Request bodies are not captured yet.
 6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
 7. **actix and sqlx** (`flareapp-actix`, `flareapp-web`, `flareapp-tracing`): actix-web middleware, sqlx queries as spans. Playground: `playgrounds/actix`. **Done.** Decisions: the actix middleware reports handler errors that become a 5xx response, on by default (`report_server_errors(false)` turns it off), like Sentry's actix integration; their exception class comes from the `Debug` output, because `actix_web::Error` hides the type. The tower and actix middleware share `flareapp-web`, so the redaction list and attribute names live in one place. sqlx support reads sqlx's own query events, so it needs no sqlx dependency and works with sqlx 0.7 to 0.9; it is always on. `flareapp-actix` asks for actix-web 4.17 or newer: 4.17 is the last version that builds with Rust 1.88.
-8. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK.
+8. **sqlx pool** (`flareapp-sqlx`, `flareapp-tracing`): a wrapper around the sqlx 0.9 pool, so query spans name their database and show failed queries. Playground: the actix and axum playgrounds use it, and actix has `/query-error`. **Done.** Decisions: the wrapper needs a sqlx dependency, so the workspace MSRV is 1.94, the MSRV of sqlx 0.9; queries outside the wrapper still become spans from the log events of sqlx; query spans keep the SQL as their name, because Flare doesn't use the name.
+9. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK.
 
 ## 16. Open questions for the Flare backend
 

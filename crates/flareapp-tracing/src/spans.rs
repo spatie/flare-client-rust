@@ -26,6 +26,10 @@ const MAX_ATTRIBUTES: usize = 128;
 /// The most events a span keeps.
 const MAX_EVENTS: usize = 128;
 
+/// The most `flareapp-sqlx` queries a span remembers, see
+/// [`SpanData::expect_query`].
+const MAX_EXPECTED_QUERIES: usize = 32;
+
 /// Bit 0 of the OTLP span `flags`: the W3C flag that says the trace is sampled.
 const FLAG_SAMPLED: u32 = 0x01;
 
@@ -84,6 +88,9 @@ pub(crate) struct SpanData {
     /// The entry point of the nested scope the span last exited from. Only a
     /// sampled local root keeps it.
     pub(crate) nested_entry_point: Option<EntryPoint>,
+    /// Queries of `flareapp-sqlx` that run inside this span, with the id of their
+    /// query span. See [`SpanData::expect_query`].
+    expected_queries: Vec<(String, SpanId)>,
     /// The details that become the OTLP span. `None` when the span isn't sent.
     recording: Option<Recording>,
 }
@@ -114,6 +121,7 @@ impl SpanData {
             is_local_root: true,
             trace,
             nested_entry_point: None,
+            expected_queries: Vec::new(),
             recording: Some(Recording::new(trace_id, span_id, None, attributes)),
         }
     }
@@ -144,6 +152,7 @@ impl SpanData {
             is_local_root: false,
             trace: Arc::clone(&parent.trace),
             nested_entry_point: None,
+            expected_queries: Vec::new(),
             recording: records.then(|| {
                 Recording::new(parent.trace_id, span_id, Some(parent.span_id), attributes)
             }),
@@ -219,6 +228,58 @@ impl SpanData {
         if !report.handled() {
             recording.mark_error(report.message());
         }
+    }
+
+    /// Adds an error that the span's code caught, like a failed database query,
+    /// as an `exception` span event, and marks the span as failed.
+    pub(crate) fn add_error(&mut self, exception_type: &str, message: &str) {
+        if !self.sampled {
+            return;
+        }
+        let Some(recording) = &mut self.recording else {
+            return;
+        };
+
+        recording.add_event(
+            format!("Exception - {exception_type}"),
+            vec![
+                KeyValue::new("flare.span_event_type", "exception"),
+                KeyValue::new("exception.type", exception_type.to_owned()),
+                KeyValue::new("exception.message", message.to_owned()),
+            ],
+        );
+        recording.mark_error(message);
+    }
+
+    /// Remembers that the query span `span_id` of `flareapp-sqlx` runs `sql`
+    /// inside this span. The sqlx event of that query then makes no second span.
+    ///
+    /// Only the last 32 are kept: when the app turns the events of sqlx off,
+    /// nothing takes them out again.
+    pub(crate) fn expect_query(&mut self, sql: String, span_id: SpanId) {
+        if self.expected_queries.len() >= MAX_EXPECTED_QUERIES {
+            self.expected_queries.remove(0);
+        }
+        self.expected_queries.push((sql, span_id));
+    }
+
+    /// Takes out a query that [`SpanData::expect_query`] remembered, and returns
+    /// the id of its query span.
+    pub(crate) fn take_expected_query(&mut self, sql: &str) -> Option<SpanId> {
+        let index = self
+            .expected_queries
+            .iter()
+            .position(|(expected, _)| expected == sql)?;
+
+        Some(self.expected_queries.remove(index).1)
+    }
+
+    /// Returns `true` when the span describes a database call, because it has
+    /// `db.system.name`.
+    pub(crate) fn is_database_span(&self) -> bool {
+        self.recording
+            .as_ref()
+            .is_some_and(|recording| recording.has_attribute("db.system.name"))
     }
 
     /// Marks the span as failed, for example after an `error!` event.

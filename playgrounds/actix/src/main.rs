@@ -6,8 +6,9 @@ use std::error::Error;
 use std::fmt;
 
 use actix_web::{App, HttpResponse, HttpServer, ResponseError, web};
+use flareapp::sqlx::Pool;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::Sqlite;
 use sqlx::sqlite::SqlitePoolOptions;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
@@ -45,6 +46,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .app_data(web::Data::new(database.clone()))
             .route("/", web::get().to(|| async { "ok" }))
             .route("/users/{id}", web::get().to(show_user))
+            .route("/query-error", web::get().to(query_error))
             .route("/error", web::get().to(error))
             .route("/panic", web::get().to(panic))
     })
@@ -57,8 +59,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 /// Creates an in-memory SQLite database with two users. One connection, because
-/// every SQLite connection to `:memory:` has a database of its own.
-async fn database() -> Result<SqlitePool, sqlx::Error> {
+/// every SQLite connection to `:memory:` has a database of its own. The Flare pool
+/// adds the database and failed queries to the query spans.
+async fn database() -> Result<Pool<Sqlite>, sqlx::Error> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -74,7 +77,7 @@ async fn database() -> Result<SqlitePool, sqlx::Error> {
     .execute(&pool)
     .await?;
 
-    Ok(pool)
+    Ok(Pool::from(pool))
 }
 
 /// An error of this app. actix turns it into a 500 response, and the middleware
@@ -96,7 +99,7 @@ impl ResponseError for PaymentFailed {}
 /// The report of an unknown user shows the route `GET /users/{id}`.
 async fn show_user(
     id: web::Path<i64>,
-    database: web::Data<SqlitePool>,
+    database: web::Data<Pool<Sqlite>>,
 ) -> Result<HttpResponse, actix_web::Error> {
     let id = id.into_inner();
     let user: Option<(String, String)> =
@@ -137,4 +140,15 @@ async fn panic() -> &'static str {
         .unwrap_or_else(|| panic!("no orders to ship"));
     tracing::info!("shipping order {first}");
     "unreachable"
+}
+
+/// Runs a query on a table that doesn't exist. Its query span is marked as failed.
+async fn query_error(database: web::Data<Pool<Sqlite>>) -> HttpResponse {
+    match sqlx::query("SELECT * FROM orders")
+        .fetch_all(database.get_ref())
+        .await
+    {
+        Ok(_) => HttpResponse::Ok().body("the query worked"),
+        Err(error) => HttpResponse::Ok().body(format!("the query failed: {error}")),
+    }
 }
