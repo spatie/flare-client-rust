@@ -33,7 +33,10 @@ use debugid::DebugId;
 use findshlibs::{SharedLibrary, SharedLibraryId, TargetSharedLibrary};
 use uuid::Uuid;
 
-use flareapp_core::{Client, DebugImage, Frame, ResolveFrames, StackTrace};
+use flareapp_core::{
+    Client, DebugImage, Frame, ResolveFrames, StackTrace, crate_folder, is_application_file,
+    is_dependency,
+};
 
 /// The file or function of a frame when it isn't known.
 const UNKNOWN: &str = "<unknown>";
@@ -260,7 +263,7 @@ impl ResolveFrames for Backtrace {
 
         StackTrace {
             debug_images: debug_images(&addresses),
-            frames: with_location_on_top(frames, location_frame(location)),
+            frames: with_location_on_top(frames, self.frames.location_frame(location)),
         }
     }
 }
@@ -468,13 +471,14 @@ impl FrameBuilder {
             instruction_addr,
         }
     }
-}
 
-/// Marks the report location as application code, unless it is in a dependency.
-fn location_frame(location: &Frame) -> Frame {
-    Frame {
-        is_application_frame: !is_dependency(Path::new(&location.file)),
-        ..location.clone()
+    /// Marks the report location as application code, unless it is in a dependency
+    /// or in the Flare client.
+    fn location_frame(&self, location: &Frame) -> Frame {
+        Frame {
+            is_application_frame: is_application_file(Path::new(&location.file), &self.app_crates),
+            ..location.clone()
+        }
     }
 }
 
@@ -557,65 +561,6 @@ fn is_internal_file(file: &Path) -> bool {
             .is_some_and(|name| INTERNAL_CRATES.contains(&name.replace('-', "_").as_str()))
 }
 
-/// Whether `file` is in the standard library or in a dependency that Cargo
-/// downloaded. Cargo's folders are matched without `.cargo`, because Docker images
-/// put them in `/usr/local/cargo`:
-///
-/// - crates.io: `…/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/…`
-/// - git: `…/git/checkouts/axum-2b8ad3d5d0c2e5f1/a1b2c3d/…`
-/// - the standard library: `/rustc/<commit>/library/…`, or
-///   `…/lib/rustlib/src/rust/library/…` with the `rust-src` component
-///
-/// The whole shape must match, so an app folder like `crates/registry/src` stays
-/// app code.
-fn is_dependency(file: &Path) -> bool {
-    // Windows paths use `\`.
-    let file = file.to_string_lossy().replace('\\', "/");
-    let parts: Vec<&str> = file.split('/').collect();
-
-    parts.windows(4).any(|window| {
-        matches!(window, ["registry", "src", _, crate_folder] if split_version(crate_folder).is_some())
-    }) || parts.windows(2).any(|window| match window {
-        ["rustc", commit] => !commit.is_empty() && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        ["git", "checkouts"] | ["rustlib", "src"] => true,
-        _ => false,
-    })
-}
-
-/// The name of the crate folder that `file` is in, without the version, like
-/// `tokio` for `…/registry/src/index/tokio-1.54.1/src/runtime/park.rs`.
-fn crate_folder(file: &Path) -> Option<&str> {
-    let parts: Vec<&str> = file.iter().filter_map(OsStr::to_str).collect();
-    let src = parts.iter().rposition(|part| *part == "src")?;
-    let folder = *parts.get(src.checked_sub(1)?)?;
-
-    Some(split_version(folder).map_or(folder, |(name, _)| name))
-}
-
-/// Splits the folder of a downloaded crate into its name and version, like
-/// `md-5` and `0.10.6` for `md-5-0.10.6`. Returns `None` when the folder has no
-/// version.
-fn split_version(folder: &str) -> Option<(&str, &str)> {
-    folder.match_indices('-').find_map(|(index, _)| {
-        let version = folder.get(index + 1..)?;
-        is_version(version).then_some((folder.get(..index)?, version))
-    })
-}
-
-/// Whether `text` is a semver version, like `1.54.1` or `0.2.0-beta.1`.
-fn is_version(text: &str) -> bool {
-    let is_number = |part: Option<&str>| {
-        part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    };
-    let mut parts = text.split('.');
-
-    is_number(parts.next())
-        && is_number(parts.next())
-        && parts
-            .next()
-            .is_some_and(|patch| patch.starts_with(|c: char| c.is_ascii_digit()))
-}
-
 /// Returns the crate a function belongs to: the first part of its name.
 fn crate_name(name: &str) -> &str {
     let name = name.trim_start_matches(['<', '&']);
@@ -623,14 +568,12 @@ fn crate_name(name: &str) -> &str {
 }
 
 /// Decides whether a frame is your code. The file decides first: code in the
-/// standard library or in a dependency isn't, even when it runs a trait method for
-/// one of your types. Only a dependency that you marked with `Config::app_crate`
-/// is. Without a file, the crate name decides.
+/// standard library, in a dependency or in the Flare client isn't, even when it
+/// runs a trait method for one of your types. Only a dependency that you marked
+/// with `Config::app_crate` is. Without a file, the crate name decides.
 fn is_application_frame(name: &str, file: Option<&Path>, app_crates: &[String]) -> bool {
     if let Some(file) = file {
-        return !is_dependency(file)
-            || crate_folder(file)
-                .is_some_and(|folder| app_crates.contains(&folder.replace('-', "_")));
+        return is_application_file(file, app_crates);
     }
 
     app_crates
@@ -847,26 +790,6 @@ mod tests {
     }
 
     #[test]
-    fn the_crate_folder_of_a_dependency_has_no_version() {
-        let tokio =
-            Path::new("/home/me/.cargo/registry/src/index/tokio-1.54.1/src/runtime/park.rs");
-
-        assert_eq!(crate_folder(tokio), Some("tokio"));
-    }
-
-    #[test]
-    fn the_crate_folder_of_a_workspace_crate_is_its_folder() {
-        let file = Path::new("/app/crates/flareapp/src/lib.rs");
-
-        assert_eq!(crate_folder(file), Some("flareapp"));
-    }
-
-    #[test]
-    fn a_file_outside_a_src_folder_has_no_crate_folder() {
-        assert_eq!(crate_folder(Path::new("/app/main.rs")), None);
-    }
-
-    #[test]
     fn reporting_the_error_of_main_is_internal() {
         assert!(is_internal(
             "<&&flareapp::main_error::MainError<my_app::Failed> as \
@@ -978,17 +901,6 @@ mod tests {
             &["my_billing".to_owned()]
         ));
         assert!(!is_application_frame("charge", Some(billing), &[]));
-    }
-
-    #[test]
-    fn splits_crate_folders_at_the_version() {
-        assert_eq!(split_version("tokio-1.54.1"), Some(("tokio", "1.54.1")));
-        assert_eq!(split_version("md-5-0.10.6"), Some(("md-5", "0.10.6")));
-        assert_eq!(
-            split_version("flareapp-backtrace-0.2.0-beta.1"),
-            Some(("flareapp-backtrace", "0.2.0-beta.1"))
-        );
-        assert_eq!(split_version("users-2"), None);
     }
 
     #[test]
@@ -1258,6 +1170,32 @@ mod tests {
         }
     }
 
+    fn no_app_crates() -> FrameBuilder {
+        FrameBuilder { app_crates: vec![] }
+    }
+
+    #[test]
+    fn flare_crates_in_a_path_dependency_are_not_application_code() {
+        let tower = Path::new("/code/flare-client-rust/crates/flareapp-tower/src/lib.rs");
+
+        assert!(!is_application_frame(
+            "<flareapp_tower::RequestService<S> as tower_service::Service<R>>::call",
+            Some(tower),
+            &[]
+        ));
+    }
+
+    #[test]
+    fn a_report_location_in_a_flare_crate_is_not_application_code() {
+        let location = located_frame("crates/flareapp-actix/src/lib.rs", 5);
+
+        assert!(
+            !no_app_crates()
+                .location_frame(&location)
+                .is_application_frame
+        );
+    }
+
     #[test]
     fn a_report_location_in_a_dependency_is_not_application_code() {
         let location = located_frame(
@@ -1265,14 +1203,22 @@ mod tests {
             5,
         );
 
-        assert!(!location_frame(&location).is_application_frame);
+        assert!(
+            !no_app_crates()
+                .location_frame(&location)
+                .is_application_frame
+        );
     }
 
     #[test]
     fn a_report_location_in_the_app_is_application_code() {
         let location = located_frame("/app/src/main.rs", 5);
 
-        assert!(location_frame(&location).is_application_frame);
+        assert!(
+            no_app_crates()
+                .location_frame(&location)
+                .is_application_frame
+        );
     }
 
     #[test]

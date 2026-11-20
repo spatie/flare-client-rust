@@ -10,6 +10,7 @@ use std::error::Error;
 use std::iter;
 use std::mem;
 use std::panic::Location;
+use std::path::Path;
 use std::thread;
 
 use serde_json::{Value, json};
@@ -21,6 +22,7 @@ use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::report::{FALLBACK_EXCEPTION_CLASS, Frame, Report, erased_exception_class, to_json};
 use crate::scope::{add_log_breadcrumb, scope_entry_points};
+use crate::source_path::is_application_file;
 
 /// The trace and span a log line belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,8 +122,9 @@ pub struct LogLine {
     /// The entry point of the closest `tracing` span around the line that
     /// describes one, like the `server` span of a request.
     pub entry_point: Option<EntryPoint>,
-    /// The error the line logs, like the `error` field of a `tracing` event. With
-    /// an error, [`LogLine::to_report`] reports the error instead of the message.
+    /// The error the line logs, like the `error` field of a `tracing` event. When
+    /// the line is sent as an error report, the report shows this error instead of
+    /// the message.
     pub error: Option<LoggedError>,
 }
 
@@ -162,7 +165,7 @@ impl LogLine {
             client.send_log(mem::take(&mut self.target), record);
         }
         if targets.report {
-            client.send_report(self.to_report());
+            client.send_report(self.to_report(client.app_crates()));
         }
         if targets.breadcrumb {
             self.record_breadcrumb();
@@ -229,7 +232,10 @@ impl LogLine {
     /// of the error into the `error` context. Flare drops causes without frames,
     /// and Rust causes have none. A line without an error is reported like
     /// [`Report::from_message`].
-    pub fn to_report(&self) -> Report {
+    ///
+    /// `app_crates` are the dependencies that count as application code, like
+    /// [`Client::app_crates`].
+    pub(crate) fn to_report(&self, app_crates: &[String]) -> Report {
         let mut context = self.context();
         let mut report = match &self.error {
             Some(error) => {
@@ -256,7 +262,10 @@ impl LogLine {
             column_number: None,
             method: None,
             class: None,
-            is_application_frame: self.file.is_some(),
+            is_application_frame: self
+                .file
+                .as_deref()
+                .is_some_and(|file| is_application_file(Path::new(file), app_crates)),
             instruction_addr: None,
         });
 
@@ -301,12 +310,13 @@ mod tests {
 
     /// Turns the line into an error report, and returns the JSON Flare would get.
     fn report_json(line: &LogLine) -> Value {
-        let mut report = line.to_report();
+        let mut report = line.to_report(&[]);
         report.resolve_entry_point();
         report.resolve_frames();
         let resource = Resource::new(Vec::new());
 
         let body = encode_report(&report, &resource).unwrap();
+
         serde_json::from_slice(&body).unwrap()
     }
 
@@ -582,6 +592,27 @@ mod tests {
         let json = report_json(&line);
 
         assert_eq!(json["attributes"]["context.custom"]["error"], Value::Null);
+    }
+
+    /// Like the panic message that `tracing-panic` logs from its own file.
+    #[test]
+    fn reports_of_lines_from_a_dependency_have_no_application_frame() {
+        let mut line = line();
+        line.file = Some(
+            "/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-panic-0.1.2/src/lib.rs"
+                .to_owned(),
+        );
+
+        let json = report_json(&line);
+
+        assert_eq!(json["stacktrace"][0]["isApplicationFrame"], false);
+    }
+
+    #[test]
+    fn reports_of_lines_from_the_app_have_an_application_frame() {
+        let json = report_json(&line());
+
+        assert_eq!(json["stacktrace"][0]["isApplicationFrame"], true);
     }
 
     #[test]
