@@ -50,6 +50,22 @@ const INTERNAL_PREFIXES: &[&str] = &[
     "__rustc::",
 ];
 
+/// Function name prefixes of standard library frames that start a panic and call
+/// the panic hook. They always sit right on top of the code that panicked.
+///
+/// `std::panicking::catch_unwind` is not one of them: it sits below the app code.
+const PANIC_START_PREFIXES: &[&str] = &[
+    "core::panicking::",
+    "std::panicking::begin_panic",
+    "std::panicking::panic_handler",
+    "std::panicking::panic_with_hook",
+    "std::panicking::rust_panic_with_hook",
+    "std::panic::panic_any",
+    "std::sys::backtrace::__rust_end_short_backtrace",
+    "rust_begin_unwind",
+    "__rustc::rust_begin_unwind",
+];
+
 /// Crates that capture the stack trace or report errors. Their frames are removed
 /// from the top of the stack, also when their function names have no module path.
 ///
@@ -70,6 +86,8 @@ const INTERNAL_CRATES: &[&str] = &[
 pub struct Backtrace {
     inner: backtrace::Backtrace,
     frames: FrameBuilder,
+    /// Whether the stack trace was captured in a panic hook. See [`capture_panic`].
+    in_panic_hook: bool,
 }
 
 /// A stack trace in the text format of Rust's standard library, read on the worker
@@ -97,6 +115,21 @@ pub fn capture(client: &Client) -> Backtrace {
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
         frames: FrameBuilder::new(client),
+        in_panic_hook: false,
+    }
+}
+
+/// Captures the stack trace of the current thread in a panic hook.
+///
+/// The stack trace starts at the code that panicked. Everything above it goes: the
+/// panic machinery of the standard library, and the panic hooks. This includes the
+/// hooks that wrap the Flare hook, like the ones of `color-eyre` or of the app
+/// itself. Flare groups errors by their first application frame, so a hook on top
+/// would put every panic in one group.
+pub fn capture_panic(client: &Client) -> Backtrace {
+    Backtrace {
+        in_panic_hook: true,
+        ..capture(client)
     }
 }
 
@@ -185,13 +218,20 @@ impl ResolveFrames for Backtrace {
     fn resolve(mut self: Box<Self>, location: &Frame) -> StackTrace {
         self.inner.resolve();
 
-        let frames: Vec<Frame> = self
+        let mut functions: Vec<StackFunction<'_>> = self
             .inner
             .frames()
             .iter()
             // The stack can end with an empty address. No code lives there.
             .filter(|frame| !frame.ip().is_null())
             .flat_map(|frame| functions_at(frame.ip() as usize, frame.symbols()))
+            .collect();
+        if self.in_panic_hook {
+            functions.drain(..panic_start(&functions));
+        }
+
+        let mut frames: Vec<Frame> = functions
+            .into_iter()
             .skip_while(|function| is_internal(&function.name, function.file))
             .map(|function| {
                 self.frames.frame(
@@ -203,6 +243,15 @@ impl ResolveFrames for Backtrace {
                 )
             })
             .collect();
+        // Helpers like `Option::unwrap` sit between the panic machinery and the line
+        // that called them, which is the panic location.
+        if self.in_panic_hook
+            && let Some(index) = frames
+                .iter()
+                .position(|frame| is_same_place(frame, location))
+        {
+            frames.drain(..index);
+        }
 
         let addresses: Vec<usize> = frames
             .iter()
@@ -263,6 +312,25 @@ fn functions_at(address: usize, symbols: &[BacktraceSymbol]) -> Vec<StackFunctio
             .map(|symbol| StackFunction::new(symbol, None))
             .collect(),
     }
+}
+
+/// Returns the index of the first function below the panic machinery: the code that
+/// panicked. Returns `0` when the stack has no function of the panic machinery,
+/// like the stack of a stripped binary without names.
+fn panic_start(functions: &[StackFunction<'_>]) -> usize {
+    functions
+        .iter()
+        .rposition(|function| starts_panic(&function.name))
+        .map_or(0, |index| index + 1)
+}
+
+/// Whether a function is part of the standard library code that starts a panic.
+fn starts_panic(name: &str) -> bool {
+    let path = name.trim_start_matches(['<', '&']);
+
+    PANIC_START_PREFIXES
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
 }
 
 impl ResolveFrames for TextBacktrace {
@@ -661,6 +729,56 @@ mod tests {
             "<alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call",
             None
         ));
+    }
+
+    fn function(name: &str) -> StackFunction<'_> {
+        StackFunction {
+            name: name.to_owned(),
+            file: None,
+            line: None,
+            column: None,
+            address: None,
+        }
+    }
+
+    /// The stack of a panic in `my_app::checkout`, with a panic hook of the app that
+    /// wraps the Flare hook.
+    #[test]
+    fn panics_start_below_the_panic_machinery() {
+        let functions = [
+            "flareapp_panic::install::{closure#0}",
+            "<alloc::boxed::Box<dyn core::ops::function::Fn<(&std::panic::PanicHookInfo,)>> as core::ops::function::Fn<(&std::panic::PanicHookInfo,)>>::call",
+            "my_app::telemetry::install::{closure#0}",
+            "std::panicking::panic_with_hook",
+            "std::panicking::panic_handler::{closure#0}",
+            "std::sys::backtrace::__rust_end_short_backtrace::<std::panicking::panic_handler::{closure#0}, !>",
+            "__rustc::rust_begin_unwind",
+            "core::panicking::panic_fmt",
+            "my_app::checkout",
+            "std::panicking::catch_unwind::do_call::<my_app::main::{closure#0}>",
+        ]
+        .map(function);
+
+        assert_eq!(functions[panic_start(&functions)].name, "my_app::checkout");
+    }
+
+    #[test]
+    fn panics_of_panic_any_start_below_it() {
+        let functions = [
+            "std::panicking::begin_panic::<u8>",
+            "std::panic::panic_any::<u8>",
+            "my_app::checkout",
+        ]
+        .map(function);
+
+        assert_eq!(panic_start(&functions), 2);
+    }
+
+    #[test]
+    fn stacks_without_panic_machinery_start_at_the_top() {
+        let functions = ["<unknown>", "<unknown>"].map(function);
+
+        assert_eq!(panic_start(&functions), 0);
     }
 
     #[test]
@@ -1115,6 +1233,7 @@ mod tests {
             frames: FrameBuilder {
                 app_crates: vec!["flareapp_backtrace".to_owned()],
             },
+            in_panic_hook: false,
         });
 
         let frames = backtrace.resolve(&located_frame("src/lib.rs", 1)).frames;
