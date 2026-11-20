@@ -316,6 +316,7 @@ mod tests {
         let resource = Resource::new(Vec::new());
 
         let body = encode_report(&report, &resource).unwrap();
+
         serde_json::from_slice(&body).unwrap()
     }
 
