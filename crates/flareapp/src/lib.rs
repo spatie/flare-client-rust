@@ -239,6 +239,7 @@ where
     report.set_frames(flareapp_backtrace::capture(&client));
 
     configure(&mut report);
+
     client.send_report(report)
 }
 

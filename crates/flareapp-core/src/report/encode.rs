@@ -125,6 +125,7 @@ pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json:
 
     // The timeline is the last thing to go. Flare still needs the `events` list.
     payload.events.clear();
+
     serde_json::to_vec(&payload)
 }
 
@@ -166,6 +167,7 @@ fn events(report: &Report) -> Vec<EventPayload> {
         .chain(report.scope.breadcrumbs.iter().map(breadcrumb_event))
         .collect();
     events.sort_by_key(|event| event.start_time_unix_nano);
+
     events
 }
 
@@ -324,6 +326,7 @@ mod tests {
         scope.set_user(User::new("42").email("a@b.c").name("Ada"));
         scope.set_context("order", json!({ "id": 7 }));
         report.attach(scope, Some("/app".to_owned()), None);
+
         report
     }
 

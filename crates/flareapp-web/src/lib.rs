@@ -200,6 +200,7 @@ impl RequestDetails {
 /// `::ffff:192.0.2.1`, is sent as IPv4.
 pub fn client_address(ip: IpAddr) -> Option<String> {
     let client = flareapp_core::current()?;
+
     (!client.censors_client_ips()).then(|| ip.to_canonical().to_string())
 }
 

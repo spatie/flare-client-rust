@@ -125,6 +125,7 @@ impl Config {
                 "the .env file has an error, Flare ignored the rest of it: {error}"
             );
         }
+
         config
     }
 
@@ -161,6 +162,7 @@ impl Config {
     /// Logs and traces need the private API key of your project.
     pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
         self.api_key = Some(api_key.into().trim().to_owned());
+
         self
     }
 
@@ -173,6 +175,7 @@ impl Config {
         let mut endpoint = endpoint.into();
         endpoint.truncate(endpoint.trim_end_matches('/').len());
         self.endpoint = endpoint;
+
         self
     }
 
@@ -183,6 +186,7 @@ impl Config {
     /// server that only accepts OTLP/JSON. Error reports are always sent as JSON.
     pub fn otlp_protocol(mut self, protocol: OtlpProtocol) -> Self {
         self.otlp_protocol = protocol;
+
         self
     }
 
@@ -191,12 +195,14 @@ impl Config {
     /// Without a name, Flare receives `unknown_service:<name of the executable>`.
     pub fn service_name<S: Into<String>>(mut self, name: S) -> Self {
         self.service_name = Some(name.into());
+
         self
     }
 
     /// Sets the version of your application, sent as `service.version`.
     pub fn service_version<S: Into<String>>(mut self, version: S) -> Self {
         self.service_version = Some(version.into());
+
         self
     }
 
@@ -214,12 +220,14 @@ impl Config {
         let hash = hash.into();
         let hash = hash.trim();
         self.git_hash = (!hash.is_empty()).then(|| hash.to_owned());
+
         self
     }
 
     /// Sets the environment your application runs in, like `production` or `staging`.
     pub fn environment<S: Into<String>>(mut self, environment: S) -> Self {
         self.environment = Some(environment.into());
+
         self
     }
 
@@ -227,6 +235,7 @@ impl Config {
     /// while you set up Flare.
     pub fn debug(mut self, debug: bool) -> Self {
         self.debug = debug;
+
         self
     }
 
@@ -236,6 +245,7 @@ impl Config {
     /// [`Config::transport`] uses its own timeouts.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+
         self
     }
 
@@ -243,6 +253,7 @@ impl Config {
     /// when it is dropped. The default is 2 seconds.
     pub fn shutdown_timeout(mut self, timeout: Duration) -> Self {
         self.shutdown_timeout = timeout;
+
         self
     }
 
@@ -255,6 +266,7 @@ impl Config {
     /// they wait to be sent. When that limit is reached, the oldest record is dropped.
     pub fn queue_capacity(mut self, capacity: usize) -> Self {
         self.queue_capacity = capacity.max(1);
+
         self
     }
 
@@ -265,6 +277,7 @@ impl Config {
     /// than this number. Error reports are always sent one per request.
     pub fn batch_size(mut self, size: usize) -> Self {
         self.batch_size = size.max(1);
+
         self
     }
 
@@ -272,6 +285,7 @@ impl Config {
     /// together in one request. The default is 5 seconds.
     pub fn batch_interval(mut self, interval: Duration) -> Self {
         self.batch_interval = interval;
+
         self
     }
 
@@ -281,6 +295,7 @@ impl Config {
     /// tests. See [`Transport`].
     pub fn transport<T: Transport>(mut self, transport: T) -> Self {
         self.transport = Some(Arc::new(transport));
+
         self
     }
 
@@ -298,6 +313,7 @@ impl Config {
         F: Fn(&mut Report) -> bool + Send + Sync + 'static,
     {
         self.before_send = Some(Arc::new(hook));
+
         self
     }
 
@@ -305,6 +321,7 @@ impl Config {
     /// underscores, like `my_app`. `flareapp::config!` adds your own crate.
     pub fn app_crate<S: Into<String>>(mut self, name: S) -> Self {
         self.app_crates.push(name.into());
+
         self
     }
 
@@ -312,6 +329,7 @@ impl Config {
     /// paths. `flareapp::config!` sets it to the folder of your `Cargo.toml`.
     pub fn application_path<S: Into<String>>(mut self, path: S) -> Self {
         self.application_path = Some(path.into());
+
         self
     }
 
@@ -324,6 +342,7 @@ impl Config {
     /// to the new prefix.
     pub fn workspace_root<S: Into<String>>(mut self, path: S) -> Self {
         self.workspace_root = Some(path.into());
+
         self
     }
 
@@ -332,6 +351,7 @@ impl Config {
     /// integrations set this; use a lowercase name.
     pub fn framework<N: Into<String>>(mut self, name: N, version: Option<String>) -> Self {
         self.framework = Some((name.into(), version));
+
         self
     }
 
@@ -346,6 +366,7 @@ impl Config {
         } else {
             rate.clamp(0.0, 1.0)
         };
+
         self
     }
 
@@ -354,6 +375,7 @@ impl Config {
     /// client.
     pub fn censor_client_ips(mut self, censor: bool) -> Self {
         self.censor_client_ips = censor;
+
         self
     }
 
@@ -369,12 +391,14 @@ impl Config {
         if self.transport.is_none() {
             self.transport = Some(Arc::new(make(self.timeout)));
         }
+
         self
     }
 
     #[cfg(test)]
     pub(crate) fn retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
+
         self
     }
 
@@ -412,6 +436,7 @@ impl Config {
                 ),
             }
         }
+
         self
     }
 

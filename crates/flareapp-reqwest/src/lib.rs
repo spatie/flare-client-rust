@@ -106,6 +106,7 @@ fn error_type(error: &reqwest_middleware::Error) -> &'static str {
     let reqwest_middleware::Error::Reqwest(error) = error else {
         return OTHER;
     };
+
     if error.is_timeout() {
         "timeout"
     } else if error.is_connect() {
@@ -193,6 +194,7 @@ mod tests {
         );
 
         let body = &transport.bodies("/v1/traces")[0];
+
         body["resourceSpans"][0]["scopeSpans"][0]["spans"]
             .as_array()
             .unwrap()

@@ -26,6 +26,7 @@ use flareapp::{Level, User};
 fn flare_config() -> flareapp::Config {
     // `.env` is optional: the variables may also come from the shell.
     let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
+
     flareapp::config!()
 }
 
@@ -144,6 +145,7 @@ async fn panic() -> &'static str {
         .copied()
         .unwrap_or_else(|| panic!("no orders to ship"));
     tracing::info!("shipping order {first}");
+
     "unreachable"
 }
 
@@ -172,12 +174,14 @@ async fn log() -> &'static str {
 async fn slow() -> &'static str {
     let order = load_order(7).await;
     save_order(order).await;
+
     "done"
 }
 
 #[tracing::instrument]
 async fn load_order(order_id: u32) -> u32 {
     tokio::time::sleep(Duration::from_millis(30)).await;
+
     order_id
 }
 
@@ -218,6 +222,7 @@ async fn show_user(Path(id): Path<i64>, State(state): State<AppState>) -> String
 
     let error = PaymentFailed { order_id: 7 };
     let report = flareapp::report_error(&error);
+
     format!("reported {error}, id: {}", display_id(report))
 }
 

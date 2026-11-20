@@ -29,6 +29,7 @@ pub(crate) fn source_folder(config: &Config) -> Option<PathBuf> {
     }
 
     let folder = PathBuf::from(config.application_path.as_deref()?);
+
     folder.is_dir().then_some(folder)
 }
 
@@ -95,6 +96,7 @@ fn run(folder: &Path, args: &[&str], deadline: Instant) -> Option<String> {
     let mut output = String::new();
     child.stdout.take()?.read_to_string(&mut output).ok()?;
     let output = output.trim();
+
     (status.success() && !output.is_empty()).then(|| output.to_owned())
 }
 

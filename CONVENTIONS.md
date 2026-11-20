@@ -1,6 +1,6 @@
 # Conventions
 
-How we write documentation, comments and imports in this project. The goal: a developer who is new to this codebase, and maybe new to Rust, understands the code from reading it.
+How we write documentation, comments, imports and return values in this project. The goal: a developer who is new to this codebase, and maybe new to Rust, understands the code from reading it.
 
 ## Doc comments (`///` and `//!`)
 
@@ -90,6 +90,20 @@ use crate::config::Config;
 ```
 
 `cargo fmt` sorts the imports inside each group, but it doesn't make the groups on stable Rust. Check them yourself.
+
+## Return values
+
+Put a blank line before the return value at the end of a function: its last expression, without `return`. This applies to every function that returns a value and has more than one statement, also a short one:
+
+```rust
+pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
+    self.api_key = Some(api_key.into().trim().to_owned());
+
+    self
+}
+```
+
+A function that returns nothing needs no blank line, also when it ends with an `if` block. `cargo fmt` and clippy don't check this rule, so check it yourself.
 
 ## Words we use
 

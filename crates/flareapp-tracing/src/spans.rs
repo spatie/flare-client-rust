@@ -300,6 +300,7 @@ impl SpanData {
         self.parent_span_id = Some(parent.span_id);
         self.parent_is_remote = true;
         self.sampled = parent.sampled;
+
         true
     }
 
@@ -350,6 +351,7 @@ impl SpanData {
 /// Returns the OTLP span `flags` of a sampled span.
 fn flags(parent_is_remote: bool) -> u32 {
     let flags = FLAG_SAMPLED | FLAG_HAS_IS_REMOTE;
+
     if parent_is_remote {
         flags | FLAG_IS_REMOTE
     } else {

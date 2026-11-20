@@ -41,6 +41,7 @@ impl FakeTransport {
     /// Queues a response. Queued responses answer requests in order.
     pub fn respond_with(&self, response: Response) -> &Self {
         self.state.lock().unwrap().responses.push_back(Ok(response));
+
         self
     }
 
@@ -51,6 +52,7 @@ impl FakeTransport {
             .unwrap()
             .responses
             .push_back(Err(error.to_owned()));
+
         self
     }
 
@@ -78,6 +80,7 @@ impl FakeTransport {
     /// passed. Returns the requests received so far.
     pub fn wait_for_requests(&self, count: usize, timeout: Duration) -> Vec<Request> {
         let deadline = Instant::now() + timeout;
+
         loop {
             let requests = self.requests();
             if requests.len() >= count || Instant::now() > deadline {
@@ -141,6 +144,7 @@ pub fn span() -> Span {
 /// client, so a test that starts Flare holds this lock until it is done.
 pub fn serial() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
+
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -163,6 +167,7 @@ impl Drop for GlobalEntryPoint {
 #[must_use = "dropping the guard removes the entry point again"]
 pub fn global_entry_point(entry_point: EntryPoint) -> GlobalEntryPoint {
     set_global_entry_point(Some(entry_point));
+
     GlobalEntryPoint
 }
 
@@ -191,5 +196,6 @@ pub fn run_with<W: FnOnce()>(config: Config, work: W) -> FakeTransport {
 
     crate::flush(Duration::from_secs(2));
     drop(flare);
+
     transport
 }

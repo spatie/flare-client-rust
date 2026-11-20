@@ -212,6 +212,7 @@ fn client_address<B>(request: &Request<B>) -> Option<String> {
     let axum::extract::ConnectInfo(address) = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?;
+
     flareapp_web::client_address(address.ip())
 }
 

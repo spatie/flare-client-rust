@@ -75,6 +75,7 @@ impl Middleware {
     /// where the middleware got the error, not where the handler made it.
     pub fn report_server_errors(mut self, report_server_errors: bool) -> Self {
         self.report_server_errors = report_server_errors;
+
         self
     }
 }

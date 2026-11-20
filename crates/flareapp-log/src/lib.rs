@@ -82,6 +82,7 @@ impl Logger {
     /// Passes every record on to `logger` too, like `env_logger`.
     pub fn forward_to<L: Log + 'static>(mut self, logger: L) -> Self {
         self.destination = Some(Box::new(logger));
+
         self
     }
 
@@ -89,6 +90,7 @@ impl Logger {
     /// default, because logs use your Flare log quota.
     pub fn send_logs(mut self, level: Level) -> Self {
         self.send_logs = Some(level);
+
         self
     }
 
@@ -96,6 +98,7 @@ impl Logger {
     /// The default is INFO. `None` turns breadcrumbs off.
     pub fn breadcrumbs(mut self, level: Option<Level>) -> Self {
         self.breadcrumbs = level;
+
         self
     }
 
@@ -104,6 +107,7 @@ impl Logger {
     /// error quota.
     pub fn report_errors(mut self, report_errors: bool) -> Self {
         self.report_errors = report_errors;
+
         self
     }
 
@@ -120,6 +124,7 @@ impl Logger {
         let max_level = self.max_level();
         log::set_boxed_logger(Box::new(self))?;
         log::set_max_level(max_level);
+
         Ok(())
     }
 

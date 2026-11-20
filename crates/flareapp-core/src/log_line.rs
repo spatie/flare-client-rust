@@ -305,6 +305,7 @@ mod tests {
         line.fields = vec![KeyValue::new("order_id", 7_i64)];
         line.file = Some("src/checkout.rs".to_owned());
         line.line = Some(42);
+
         line
     }
 

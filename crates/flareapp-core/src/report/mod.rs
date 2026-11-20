@@ -45,6 +45,7 @@ impl ReportId {
         // Set the version (4) and the variant bits that make this a valid UUID v4.
         id = (id & !(0xf << 76)) | (0x4 << 76);
         id = (id & !(0x3 << 62)) | (0x2 << 62);
+
         Self(id)
     }
 }
@@ -52,6 +53,7 @@ impl ReportId {
 impl fmt::Display for ReportId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let id = self.0;
+
         write!(
             f,
             "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
@@ -233,6 +235,7 @@ impl Report {
         let mut report = Self::new("Log", message, location);
         report.level = Some(level);
         report.is_log = true;
+
         report
     }
 
@@ -574,6 +577,7 @@ mod tests {
             is_application_frame,
             instruction_addr: None,
         });
+
         report
     }
 

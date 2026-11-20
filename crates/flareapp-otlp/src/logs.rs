@@ -84,6 +84,7 @@ pub struct LogRecord {
 fn serialize_string_value<S: Serializer>(value: &str, serializer: S) -> Result<S::Ok, S::Error> {
     let mut map = serializer.serialize_map(Some(1))?;
     map.serialize_entry("stringValue", value)?;
+
     map.end()
 }
 

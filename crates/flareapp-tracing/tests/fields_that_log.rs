@@ -17,6 +17,7 @@ struct LogsWhenShown;
 impl fmt::Display for LogsWhenShown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         tracing::warn!("shown");
+
         f.write_str("value")
     }
 }

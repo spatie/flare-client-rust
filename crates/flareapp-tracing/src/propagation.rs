@@ -53,6 +53,7 @@ pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
 /// Flare's PHP client read the trace as not sampled.
 pub(crate) fn format_traceparent(trace_id: TraceId, span_id: SpanId, sampled: bool) -> String {
     let flags = if sampled { "01" } else { "00" };
+
     format!("00-{trace_id}-{span_id}-{flags}")
 }
 

@@ -54,6 +54,7 @@ fn host_ip() -> Option<IpAddr> {
         Ipv4Addr::UNSPECIFIED.into(),
         Ipv4Addr::new(192, 0, 2, 1).into(),
     );
+
     ipv4.or_else(|| {
         source_address(
             Ipv6Addr::UNSPECIFIED.into(),
@@ -71,6 +72,7 @@ fn source_address(bind: IpAddr, target: IpAddr) -> Option<IpAddr> {
     let socket = UdpSocket::bind(SocketAddr::new(bind, 0)).ok()?;
     socket.connect(SocketAddr::new(target, 9)).ok()?;
     let ip = socket.local_addr().ok()?.ip();
+
     is_usable(ip).then_some(ip)
 }
 
@@ -142,6 +144,7 @@ fn os_release_value(contents: &str, key: &str) -> Option<String> {
             character => unescaped.push(character),
         }
     }
+
     Some(unescaped)
 }
 
@@ -185,6 +188,7 @@ fn plist_string(plist: &str, key: &str) -> Option<String> {
     let (_, after_key) = plist.split_once(&format!("<key>{key}</key>"))?;
     let value = after_key.trim_start().strip_prefix("<string>")?;
     let (value, _) = value.split_once("</string>")?;
+
     Some(value.to_owned())
 }
 

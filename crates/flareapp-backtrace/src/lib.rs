@@ -505,6 +505,7 @@ fn is_internal(name: &str, file: Option<&Path>) -> bool {
     // `<&&flareapp::main_error::MainError<E> as …>::report`, so ignore the leading
     // `<` and `&`.
     let path = name.trim_start_matches(['<', '&']);
+
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
         || INTERNAL_CRATES.contains(&crate_name(name))
         || file.is_some_and(is_internal_file)
@@ -564,6 +565,7 @@ fn is_internal_file(file: &Path) -> bool {
 /// Returns the crate a function belongs to: the first part of its name.
 fn crate_name(name: &str) -> &str {
     let name = name.trim_start_matches(['<', '&']);
+
     name.split("::").next().unwrap_or(name)
 }
 
