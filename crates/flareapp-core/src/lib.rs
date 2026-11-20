@@ -39,7 +39,7 @@ pub use entry_point::{
     SpanEntryPoint, current_span_entry_point, resolve_entry_point, web_entry_point,
 };
 pub use level::Level;
-pub use log_line::{LogLine, Targets, TraceContext};
+pub use log_line::{LogLine, LoggedError, Targets, TraceContext};
 #[doc(hidden)]
 pub use process::executable_name;
 pub use process::{command_args, command_line};

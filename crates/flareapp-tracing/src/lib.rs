@@ -23,7 +23,8 @@
 //!   the span the query runs in. See [sqlx queries](#sqlx-queries).
 //!
 //! Sending logs uses your Flare log quota, so you turn it on with
-//! [`FlareLayer::send_logs`].
+//! [`FlareLayer::send_logs`]. Error reports from `error!` events use your error
+//! quota, so you turn them on with [`FlareLayer::report_errors`].
 //!
 //! Applications that use `tracing` also get the log lines of dependencies that use
 //! the `log` crate: `.init()` of `tracing-subscriber` turns them into `tracing`
@@ -31,6 +32,34 @@
 //!
 //! The layer needs a subscriber built on `tracing_subscriber::registry()`, which is
 //! what `tracing_subscriber::fmt()` uses too.
+//!
+//! # Error reports
+//!
+//! With [`FlareLayer::report_errors`], every `error!` event becomes an error
+//! report. Pass the error itself in the `error` field, as a `&dyn Error`:
+//!
+//! ```
+//! # let error = std::io::Error::other("disk full");
+//! tracing::error!(error = &error as &dyn std::error::Error, "request failed");
+//! ```
+//!
+//! The report is then a report of that error:
+//!
+//! - **Exception class**: the name at the start of its `Debug` output, like
+//!   `RowNotFound` or `reqwest::Error`. A `&dyn Error` has no type name. A
+//!   `std::io::Error` gets its type name.
+//! - **Message**: its `Display` output.
+//! - **Context**: the event's message and fields under `log`, and the causes of
+//!   the error, from `Error::source`, under `error`.
+//!
+//! Flare groups errors by their class and the first frame of your code. A shared
+//! error handler logs every error on the same line, so the class is what keeps
+//! different errors apart.
+//!
+//! An event without an `error` field, or with only its text, like
+//! `error = %error`, is reported like `flareapp::report_message`: with the class
+//! `Log`, and grouped by its message. An event without a message, like the one of
+//! `#[instrument(err)]`, uses the text of its `error` field as the message.
 //!
 //! # sqlx queries
 //!
@@ -181,9 +210,8 @@ impl FlareLayer {
         *metadata.level() <= self.spans
     }
 
-    /// Also sends `error!` events as error reports, like
-    /// `flareapp::report_message`. Off by default, because reports use your Flare
-    /// error quota.
+    /// Also sends `error!` events as error reports. Off by default, because reports
+    /// use your Flare error quota. See [error reports](crate#error-reports).
     pub fn report_errors(mut self, report_errors: bool) -> Self {
         self.report_errors = report_errors;
         self
@@ -350,7 +378,7 @@ where
             return;
         };
 
-        let mut line = log_line(event);
+        let mut line = log_line(event, targets.report);
         // Breadcrumbs and span events don't carry an entry point. A nested scope
         // wins over the spans, so then the walk up the spans is not needed.
         if (targets.log || targets.report) && !flareapp_core::has_nested_entry_point() {
@@ -381,10 +409,15 @@ where
     }
 }
 
-/// Builds the log line of an event, without its trace context.
-fn log_line(event: &Event<'_>) -> LogLine {
+/// Builds the log line of an event, without its trace context. With `for_report`,
+/// the line also gets a copy of the error in the `error` field.
+fn log_line(event: &Event<'_>, for_report: bool) -> LogLine {
     let metadata = event.metadata();
-    let mut fields = Fields::default();
+    let mut fields = if for_report {
+        Fields::with_error()
+    } else {
+        Fields::default()
+    };
     event.record(&mut fields);
 
     let mut target = Cow::Borrowed(metadata.target());
@@ -412,12 +445,14 @@ fn log_line(event: &Event<'_>) -> LogLine {
         .values
         .push(KeyValue::new("tracing.target", &*target));
 
-    let mut log_line = LogLine::new(
-        target,
-        fields.message.unwrap_or_default(),
-        severity(*metadata.level()),
-    );
+    // `#[instrument(err)]` logs only the error, without a message.
+    let message = match fields.message.take() {
+        Some(message) => message,
+        None => fields.error_text().unwrap_or_default().to_owned(),
+    };
+    let mut log_line = LogLine::new(target, message, severity(*metadata.level()));
     log_line.fields = fields.values;
+    log_line.error = fields.error;
     log_line.file = file;
     log_line.line = line;
     log_line
