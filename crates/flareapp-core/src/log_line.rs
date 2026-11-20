@@ -122,8 +122,9 @@ pub struct LogLine {
     /// The entry point of the closest `tracing` span around the line that
     /// describes one, like the `server` span of a request.
     pub entry_point: Option<EntryPoint>,
-    /// The error the line logs, like the `error` field of a `tracing` event. With
-    /// an error, [`LogLine::to_report`] reports the error instead of the message.
+    /// The error the line logs, like the `error` field of a `tracing` event. When
+    /// the line is sent as an error report, the report shows this error instead of
+    /// the message.
     pub error: Option<LoggedError>,
 }
 
@@ -234,7 +235,7 @@ impl LogLine {
     ///
     /// `app_crates` are the dependencies that count as application code, like
     /// [`Client::app_crates`].
-    pub fn to_report(&self, app_crates: &[String]) -> Report {
+    pub(crate) fn to_report(&self, app_crates: &[String]) -> Report {
         let mut context = self.context();
         let mut report = match &self.error {
             Some(error) => {
