@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 /// `env::args()` would panic on them, and Flare must never crash the app.
 pub fn command_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+
     ARGS.get_or_init(|| {
         env::args_os()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -24,6 +25,7 @@ pub fn command_args() -> &'static [String] {
 /// Used by the Flare integrations. Not part of the public API.
 pub fn executable_name() -> Option<&'static str> {
     static NAME: OnceLock<Option<String>> = OnceLock::new();
+
     NAME.get_or_init(|| {
         let executable = env::current_exe().ok()?;
         let name = executable.file_name()?;
@@ -35,5 +37,6 @@ pub fn executable_name() -> Option<&'static str> {
 /// Returns the command line of this process: the arguments joined by spaces.
 pub fn command_line() -> &'static str {
     static LINE: OnceLock<String> = OnceLock::new();
+
     LINE.get_or_init(|| command_args().join(" "))
 }

@@ -60,6 +60,7 @@ pub fn report_with<F: FnOnce(&mut Report)>(
     }
 
     configure(&mut report);
+
     client.send_report(report)
 }
 

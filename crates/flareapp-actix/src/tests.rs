@@ -46,6 +46,7 @@ impl ResponseError for PaymentFailed {}
 async fn show_user() -> HttpResponse {
     let client = flareapp_core::current().unwrap();
     client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
+
     HttpResponse::Ok().finish()
 }
 
@@ -69,6 +70,7 @@ where
     C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
 {
     let path = path.to_owned();
+
     run(configure, || async move {
         let app = actix_test::init_service(
             App::new()

@@ -66,6 +66,7 @@ fn platform_arguments() -> &'static [&'static str] {
 fn split_debug_file(binary: &Path) -> PathBuf {
     let mut bundle = binary.as_os_str().to_owned();
     bundle.push(".dSYM");
+
     PathBuf::from(bundle).join("Contents/Resources/DWARF/fixture")
 }
 
@@ -84,6 +85,7 @@ fn split_debug_file(binary: &Path) -> PathBuf {
     run(Command::new("objcopy")
         .arg(format!("--add-gnu-debuglink={}", debug_file.display()))
         .arg(binary));
+
     debug_file
 }
 

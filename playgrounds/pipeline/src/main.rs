@@ -109,6 +109,7 @@ fn create_invoice(customer: Customer) -> Result<f64, InvoiceError> {
     thread::sleep(Duration::from_millis(15));
     let rate = tax_rate(customer.country)?;
     send_email(customer);
+
     Ok(customer.amount * (1.0 + rate))
 }
 

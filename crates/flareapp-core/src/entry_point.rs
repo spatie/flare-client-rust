@@ -124,18 +124,21 @@ impl EntryPoint {
     /// command name, or a job name.
     pub fn handler_identifier<S: Into<String>>(mut self, identifier: S) -> Self {
         self.handler_identifier = Some(identifier.into());
+
         self
     }
 
     /// Sets the code that handles the work, like a controller or a job type.
     pub fn handler_name<S: Into<String>>(mut self, name: S) -> Self {
         self.handler_name = Some(name.into());
+
         self
     }
 
     /// Sets the kind of handler, prefixed with the framework, like `axum_route`.
     pub fn handler_type<S: Into<String>>(mut self, handler_type: S) -> Self {
         self.handler_type = Some(handler_type.into());
+
         self
     }
 
@@ -168,6 +171,7 @@ impl EntryPoint {
                 .into_iter()
                 .filter_map(|(key, value)| value.map(|value| (key, value))),
         );
+
         attributes
     }
 
@@ -201,6 +205,7 @@ impl EntryPoint {
         if self.handler_identifier.is_some() {
             return Some(COMMAND_HANDLER_TYPE.to_owned());
         }
+
         executable_name().map(|_| BINARY_HANDLER_TYPE.to_owned())
     }
 }
@@ -231,6 +236,7 @@ pub fn web_entry_point(
     };
 
     let entry_point = EntryPoint::web(url).handler_identifier(identifier);
+
     match (route, framework) {
         (Some(_), Some(framework)) => entry_point.handler_type(format!("{framework}_route")),
         _ => entry_point,
@@ -291,6 +297,7 @@ pub fn current_span_entry_point() -> Option<EntryPoint> {
 /// The Flare integrations use this function. It is not part of the public API.
 pub fn resolve_entry_point(span: Option<EntryPoint>) -> EntryPoint {
     let scope = scope_entry_points();
+
     EntryPoint::pick(scope.nested, span.map(Cow::Owned), scope.global).into_owned()
 }
 

@@ -213,6 +213,7 @@ mod tests {
     /// An exporter that sends JSON, so tests can read the body.
     fn json_exporter() -> Exporter {
         let config = Config::new().otlp_protocol(OtlpProtocol::HttpJson);
+
         Exporter::new(&config, Arc::new(FakeTransport::default()), "key")
     }
 

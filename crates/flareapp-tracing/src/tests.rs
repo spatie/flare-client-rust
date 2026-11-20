@@ -734,6 +734,7 @@ fn checkout_trace() -> Vec<Value> {
     });
 
     assert_eq!(recorder.bodies("/v1/traces").len(), 1);
+
     spans(&recorder)
 }
 
@@ -883,6 +884,7 @@ fn otel_request_span() -> Value {
     });
 
     let spans = spans(&recorder);
+
     span_named(&spans, "GET /orders/{id}").clone()
 }
 
@@ -954,6 +956,7 @@ fn request_traces_use_the_url_as_entry_point() {
 /// Runs `work` with tracing on, and returns the first span Flare got.
 fn server_root_span<W: FnOnce()>(work: W) -> Value {
     let recorder = run_traced(1.0, layer(), work);
+
     spans(&recorder)[0].clone()
 }
 

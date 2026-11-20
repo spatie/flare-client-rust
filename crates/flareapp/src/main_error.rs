@@ -165,6 +165,7 @@ mod tests {
         #[crate::main(crate = "crate", config = test_config)]
         fn main() -> Result<(), Box<dyn Error>> {
             Err(std::io::Error::other("disk full"))?;
+
             Ok(())
         }
 
@@ -217,6 +218,7 @@ mod tests {
         #[crate::main(crate = "crate", config = test_config)]
         fn main() -> Result<(), Box<dyn Error>> {
             Err(std::io::Error::other("disk full"))?;
+
             Ok(())
         }
 

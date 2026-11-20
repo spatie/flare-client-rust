@@ -114,6 +114,7 @@ mod tests {
     impl Buffer {
         fn text(&self) -> String {
             let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+
             String::from_utf8_lossy(&bytes).into_owned()
         }
     }
@@ -122,6 +123,7 @@ mod tests {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let mut buffer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             buffer.extend_from_slice(bytes);
+
             Ok(bytes.len())
         }
 

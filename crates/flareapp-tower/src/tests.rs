@@ -13,6 +13,7 @@ use super::*;
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = Context::from_waker(Waker::noop());
+
     loop {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
             return output;
@@ -58,6 +59,7 @@ impl Service<Request<()>> for ReportingHandler {
 
     fn call(&mut self, _request: Request<()>) -> Self::Future {
         let status = self.status;
+
         Box::pin(async move {
             let client = flareapp_core::current().unwrap();
             client.send_report(Report::new(

@@ -91,6 +91,7 @@ impl Options {
                 "unknown argument `{name}`, expected one of: {ARGUMENTS}"
             )));
         }
+
         Ok(())
     }
 }

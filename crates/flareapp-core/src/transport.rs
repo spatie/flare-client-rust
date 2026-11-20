@@ -73,12 +73,14 @@ impl Response {
     /// ignored.
     pub fn with_retry_after_header(mut self, value: &str) -> Self {
         self.retry_after = parse_retry_after(value);
+
         self
     }
 
     /// Sets the response body.
     pub fn with_body<S: Into<String>>(mut self, body: S) -> Self {
         self.body = body.into();
+
         self
     }
 }

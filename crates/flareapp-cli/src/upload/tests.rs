@@ -25,6 +25,7 @@ impl FakeApi {
             status,
             body: body.to_string(),
         }));
+
         self
     }
 
@@ -32,17 +33,20 @@ impl FakeApi {
     fn fail(self, error: &str) -> Self {
         let error = ureq::Error::Io(io::Error::other(error.to_owned()));
         self.answers.borrow_mut().push_back(Err(error.into()));
+
         self
     }
 
     /// Fails the next request with an error that a retry doesn't fix.
     fn fail_for_good(self, error: ureq::Error) -> Self {
         self.answers.borrow_mut().push_back(Err(error.into()));
+
         self
     }
 
     fn answer_put(self, status: u16) -> Self {
         self.put_answers.borrow_mut().push_back(Ok(status));
+
         self
     }
 
@@ -59,6 +63,7 @@ impl Api for FakeApi {
     fn post(&self, path: &str, body: &[u8]) -> anyhow::Result<HttpResponse> {
         let body = serde_json::from_slice(body).unwrap();
         self.posts.borrow_mut().push((path.to_owned(), body));
+
         self.answers
             .borrow_mut()
             .pop_front()
@@ -69,6 +74,7 @@ impl Api for FakeApi {
         self.puts
             .borrow_mut()
             .push((url.to_owned(), path.to_owned(), size));
+
         self.put_answers
             .borrow_mut()
             .pop_front()
@@ -144,6 +150,7 @@ fn missing_with(compression: &Value) -> Value {
 fn run(api: &FakeApi, files: &[UploadFile]) -> (anyhow::Result<Outcome>, String) {
     let mut out = Vec::new();
     let result = upload(api, files, &mut out);
+
     (result, String::from_utf8(out).unwrap())
 }
 

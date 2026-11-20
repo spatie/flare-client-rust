@@ -38,6 +38,7 @@ impl Query {
     pub(crate) fn read(event: &Event<'_>) -> Option<Self> {
         let mut query = Self::default();
         event.record(&mut query);
+
         query.summary.is_some().then_some(query)
     }
 

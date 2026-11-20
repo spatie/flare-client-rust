@@ -172,6 +172,7 @@ impl Client {
         let report = self.prepare_report(report)?;
         let id = report.id();
         self.send(Message::Report(Box::new(report)));
+
         Some(id)
     }
 
@@ -195,6 +196,7 @@ impl Client {
         }
 
         self.flush_until(deadline);
+
         Some(id)
     }
 
@@ -481,6 +483,7 @@ mod tests {
     /// Returns the resource attribute `key` of the first request, as JSON.
     fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
         let body = json(&transport.requests()[0]);
+
         body["resourceLogs"][0]["resource"]["attributes"]
             .as_array()?
             .iter()
@@ -763,6 +766,7 @@ mod tests {
             while !self.open.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(1));
             }
+
             response
         }
     }

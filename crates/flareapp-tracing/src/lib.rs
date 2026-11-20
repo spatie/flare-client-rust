@@ -142,6 +142,7 @@ impl FlareLayer {
     /// default, because logs use your Flare log quota.
     pub fn send_logs(mut self, level: Level) -> Self {
         self.send_logs = Some(level);
+
         self
     }
 
@@ -149,6 +150,7 @@ impl FlareLayer {
     /// The default is INFO. `None` turns breadcrumbs off.
     pub fn breadcrumbs(mut self, level: Option<Level>) -> Self {
         self.breadcrumbs = level;
+
         self
     }
 
@@ -156,6 +158,7 @@ impl FlareLayer {
     /// `log` span events. The default is INFO. `None` turns them off.
     pub fn span_events(mut self, level: Option<Level>) -> Self {
         self.span_events = level;
+
         self
     }
 
@@ -169,6 +172,7 @@ impl FlareLayer {
     /// trace.
     pub fn spans(mut self, level: Level) -> Self {
         self.spans = level;
+
         self
     }
 
@@ -182,6 +186,7 @@ impl FlareLayer {
     /// error quota.
     pub fn report_errors(mut self, report_errors: bool) -> Self {
         self.report_errors = report_errors;
+
         self
     }
 }
@@ -410,6 +415,7 @@ fn log_line(event: &Event<'_>) -> LogLine {
     log_line.fields = fields.values;
     log_line.file = file;
     log_line.line = line;
+
     log_line
 }
 

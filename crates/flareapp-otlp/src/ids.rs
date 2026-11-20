@@ -75,6 +75,7 @@ pub fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
     for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
         *byte = (nibble(*high)? << 4) | nibble(*low)?;
     }
+
     Some(bytes)
 }
 

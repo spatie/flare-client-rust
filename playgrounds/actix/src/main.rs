@@ -18,6 +18,7 @@ use flareapp::User;
 fn flare_config() -> flareapp::Config {
     // `.env` is optional: the variables may also come from the shell.
     let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
+
     flareapp::config!()
 }
 
@@ -119,6 +120,7 @@ async fn show_user(
         scope.set_user(User::new(id.to_string()).email(email).name(name.clone()));
         scope.set_context("users", json!({ "count": count }));
     });
+
     Ok(HttpResponse::Ok().body(format!("{name}, one of {count} users")))
 }
 
@@ -136,5 +138,6 @@ async fn panic() -> &'static str {
         .copied()
         .unwrap_or_else(|| panic!("no orders to ship"));
     tracing::info!("shipping order {first}");
+
     "unreachable"
 }

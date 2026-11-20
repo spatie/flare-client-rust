@@ -50,6 +50,7 @@ impl DotenvFile {
                 }
             }
         }
+
         file
     }
 

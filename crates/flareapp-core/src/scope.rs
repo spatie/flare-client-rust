@@ -65,18 +65,21 @@ impl User {
     /// Sets the email address.
     pub fn email<S: Into<String>>(mut self, email: S) -> Self {
         self.email = Some(email.into());
+
         self
     }
 
     /// Sets the full name.
     pub fn name<S: Into<String>>(mut self, name: S) -> Self {
         self.name = Some(name.into());
+
         self
     }
 
     /// Adds an extra detail about the user, like their plan.
     pub fn attribute<K: Into<String>, V: Into<Value>>(mut self, key: K, value: V) -> Self {
         self.attributes.insert(key.into(), value.into());
+
         self
     }
 }
@@ -280,6 +283,7 @@ where
     with_scope_stack(|stack| stack.push(scope));
 
     let _pop = PopScopeOnDrop;
+
     work()
 }
 
@@ -359,6 +363,7 @@ impl<F: Future> Future for WithScope<F> {
         // scope is put on the current thread for each poll, and taken back after.
         with_scope_stack(|stack| stack.push(this.scope.take().unwrap_or_default()));
         let _restore = RestoreScopeOnDrop { scope: this.scope };
+
         this.future.poll(context)
     }
 }
@@ -408,6 +413,7 @@ pub(crate) fn current_scope() -> Scope {
             scope.merge(nested);
         }
     });
+
     scope
 }
 
@@ -621,6 +627,7 @@ mod tests {
     fn block_on<F: Future>(future: F) -> F::Output {
         let mut future = std::pin::pin!(future);
         let mut context = TaskContext::from_waker(std::task::Waker::noop());
+
         loop {
             if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
                 return output;

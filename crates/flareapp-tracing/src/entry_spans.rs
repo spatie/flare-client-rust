@@ -62,6 +62,7 @@ impl EntryFields {
             ..Self::default()
         };
         attributes.record(&mut fields);
+
         Some(fields)
     }
 
