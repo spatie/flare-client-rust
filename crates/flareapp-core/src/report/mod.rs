@@ -362,8 +362,8 @@ impl Report {
 
 /// Returns the exception class for an error: its Rust type name.
 ///
-/// A `dyn Error` has no type name at runtime. Then we use the first word of its
-/// `Debug` output, like [`erased_exception_class`] does.
+/// A `dyn Error` has no type name at runtime. Then we use the name at the start
+/// of its `Debug` output, like [`erased_exception_class`] does.
 fn exception_class<E: Error + ?Sized>(error: &E) -> String {
     let type_name = type_name::<E>();
 
@@ -383,9 +383,10 @@ pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 /// in a `Box<dyn Error>` or the root cause of an `anyhow::Error`.
 ///
 /// Rust has no type name for these at runtime. `std::io::Error` is common enough to
-/// recognize. Other errors get the first word of their `Debug` output, which is
-/// the struct or enum variant name for derived `Debug`. Returns `None` when that
-/// output doesn't start with a name, like a quoted message.
+/// recognize. Other errors get the name at the start of their `Debug` output: the
+/// struct or enum variant name for derived `Debug`, or a path like `reqwest::Error`
+/// that some crates print. Returns `None` when that output doesn't start with a
+/// name, like a quoted message.
 pub fn erased_exception_class(error: &(dyn Error + 'static)) -> Option<String> {
     if error.is::<io::Error>() {
         return Some(type_name::<io::Error>().to_owned());
@@ -394,12 +395,22 @@ pub fn erased_exception_class(error: &(dyn Error + 'static)) -> Option<String> {
     debug_name(&format!("{error:?}")).map(str::to_owned)
 }
 
-/// Returns the first word of a `Debug` output, when it has one.
+/// Returns the name at the start of a `Debug` output, when it has one: a word like
+/// `RowNotFound`, or a path like `reqwest::Error`, which some crates print in their
+/// own `Debug` output.
 fn debug_name(debug: &str) -> Option<&str> {
+    let is_name_character = |character: char| character.is_alphanumeric() || character == '_';
+
+    let mut rest = debug.trim_start_matches(is_name_character);
+    while let Some(after) = rest.strip_prefix("::")
+        && after.starts_with(is_name_character)
+    {
+        rest = after.trim_start_matches(is_name_character);
+    }
+
     debug
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .next()
-        .filter(|word| !word.is_empty())
+        .get(..debug.len() - rest.len())
+        .filter(|name| name.starts_with(is_name_character))
 }
 
 #[cfg(test)]
@@ -471,6 +482,50 @@ mod tests {
         let class = erased_exception_class(error.as_ref());
 
         assert_eq!(class.as_deref(), Some("OrderFailed"));
+    }
+
+    /// Like `reqwest::Error`, whose `Debug` output starts with its path.
+    #[test]
+    fn hidden_errors_keep_the_path_their_debug_output_starts_with() {
+        struct RequestFailed;
+
+        impl fmt::Debug for RequestFailed {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct("reqwest::Error")
+                    .field("kind", &"Request")
+                    .finish()
+            }
+        }
+
+        impl fmt::Display for RequestFailed {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("error sending request")
+            }
+        }
+
+        impl Error for RequestFailed {}
+
+        assert_eq!(
+            erased_exception_class(&RequestFailed).as_deref(),
+            Some("reqwest::Error")
+        );
+    }
+
+    #[test]
+    fn debug_names_end_where_the_name_ends() {
+        assert_eq!(
+            debug_name("Database(SqliteError { code: 1 })"),
+            Some("Database")
+        );
+        assert_eq!(debug_name("Error: boom"), Some("Error"));
+        assert_eq!(debug_name("my_app::Error::"), Some("my_app::Error"));
+    }
+
+    #[test]
+    fn debug_output_that_starts_without_a_name_has_no_debug_name() {
+        assert_eq!(debug_name("\"plain message\""), None);
+        assert_eq!(debug_name("::Error"), None);
+        assert_eq!(debug_name(""), None);
     }
 
     #[test]

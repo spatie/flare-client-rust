@@ -69,9 +69,9 @@ impl Middleware {
     /// Reports the error of a handler when it becomes a 5xx response. On by
     /// default.
     ///
-    /// The report has the request data. Its exception class is the struct or enum
-    /// variant name of the error, from its `Debug` output, because
-    /// `actix_web::Error` hides the type of the error inside. The stack trace shows
+    /// The report has the request data. Its exception class is the name at the
+    /// start of the error's `Debug` output, like a struct or enum variant name,
+    /// because `actix_web::Error` hides the type of the error inside. The stack trace shows
     /// where the middleware got the error, not where the handler made it.
     pub fn report_server_errors(mut self, report_server_errors: bool) -> Self {
         self.report_server_errors = report_server_errors;
