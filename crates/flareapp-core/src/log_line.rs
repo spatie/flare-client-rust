@@ -6,18 +6,20 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::error::Error;
+use std::iter;
 use std::mem;
 use std::panic::Location;
 use std::thread;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use flareapp_otlp::{KeyValue, LogRecord, Severity, SpanId, TraceId};
 
 use crate::client::Client;
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
-use crate::report::{Frame, Report, to_json};
+use crate::report::{FALLBACK_EXCEPTION_CLASS, Frame, Report, erased_exception_class, to_json};
 use crate::scope::{add_log_breadcrumb, scope_entry_points};
 
 /// The trace and span a log line belongs to.
@@ -49,6 +51,52 @@ impl Targets {
     }
 }
 
+/// An error that a log line carries, like the `error` field of a `tracing` event.
+///
+/// A logging integration only borrows the error while it reads the line, so the
+/// line keeps a copy of what an error report needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedError {
+    /// The exception class. A `&dyn Error` has no type name, so this is the name
+    /// that [`erased_exception_class`] reads from the `Debug` output, like
+    /// `RowNotFound` or `reqwest::Error`.
+    class: String,
+    /// The `Display` output of the error.
+    message: String,
+    /// The class and message of each error in the [`Error::source`] chain, the
+    /// direct cause first.
+    sources: Vec<(String, String)>,
+}
+
+impl LoggedError {
+    /// Copies the class, the message and the causes of `error`.
+    pub fn new(error: &(dyn Error + 'static)) -> Self {
+        let sources = iter::successors(error.source(), |&source| source.source())
+            .map(|source| (logged_class(source), source.to_string()))
+            .collect();
+
+        Self {
+            class: logged_class(error),
+            message: error.to_string(),
+            sources,
+        }
+    }
+
+    /// Returns the causes as JSON, for the context of a report.
+    fn sources_json(&self) -> Value {
+        self.sources
+            .iter()
+            .map(|(class, message)| json!({ "class": class, "message": message }))
+            .collect()
+    }
+}
+
+/// Returns the exception class of an error behind a `&dyn Error`, or a fallback
+/// when its `Debug` output has no name.
+fn logged_class(error: &(dyn Error + 'static)) -> String {
+    erased_exception_class(error).unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned())
+}
+
 /// A log line, in the shape every logging integration can produce.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -72,6 +120,9 @@ pub struct LogLine {
     /// The entry point of the closest `tracing` span around the line that
     /// describes one, like the `server` span of a request.
     pub entry_point: Option<EntryPoint>,
+    /// The error the line logs, like the `error` field of a `tracing` event. With
+    /// an error, [`LogLine::to_report`] reports the error instead of the message.
+    pub error: Option<LoggedError>,
 }
 
 impl LogLine {
@@ -91,6 +142,7 @@ impl LogLine {
             line: None,
             trace: None,
             entry_point: None,
+            error: None,
         }
     }
 
@@ -169,12 +221,33 @@ impl LogLine {
         add_log_breadcrumb(self.message, level, context);
     }
 
-    /// Turns the line into an error report, like [`Report::from_message`]. The
-    /// fields go into the report's context under `log`, and the source location
-    /// becomes its only frame.
+    /// Turns the line into an error report. The fields go into the report's context
+    /// under `log`, and the source location becomes its only frame.
+    ///
+    /// A line with an [`error`](LogLine::error) reports that error: its class and
+    /// message. The message of the line goes into the `log` context, and the causes
+    /// of the error into the `error` context. Flare drops causes without frames,
+    /// and Rust causes have none. A line without an error is reported like
+    /// [`Report::from_message`].
     pub fn to_report(&self) -> Report {
-        let mut report =
-            Report::from_message(self.message.clone(), self.level(), Location::caller());
+        let mut context = self.context();
+        let mut report = match &self.error {
+            Some(error) => {
+                if !self.message.is_empty() && self.message != error.message {
+                    context.insert("message".to_owned(), Value::from(self.message.clone()));
+                }
+                let mut report = Report::new(
+                    error.class.clone(),
+                    error.message.clone(),
+                    Location::caller(),
+                );
+                if !error.sources.is_empty() {
+                    report.set_context("error", json!({ "sources": error.sources_json() }));
+                }
+                report
+            }
+            None => Report::from_message(self.message.clone(), self.level(), Location::caller()),
+        };
 
         // Flare needs at least one frame, also when the source file is unknown.
         report.set_location(Frame {
@@ -187,8 +260,8 @@ impl LogLine {
             instruction_addr: None,
         });
 
-        if !self.fields.is_empty() {
-            report.set_context("log", Value::Object(self.context().into_iter().collect()));
+        if !context.is_empty() {
+            report.set_context("log", Value::Object(context.into_iter().collect()));
         }
         report.set_span_entry_point(self.entry_point.clone());
 
@@ -205,7 +278,7 @@ impl LogLine {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::fmt;
 
     use tracing_subscriber::Registry;
     use tracing_subscriber::registry::LookupSpan;
@@ -423,6 +496,92 @@ mod tests {
             json["attributes"]["context.custom"]["log"],
             json!({ "order_id": 7 })
         );
+    }
+
+    #[derive(Debug)]
+    struct ForeignKeyViolation;
+
+    impl fmt::Display for ForeignKeyViolation {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("insert violates foreign key constraint")
+        }
+    }
+
+    impl Error for ForeignKeyViolation {}
+
+    #[derive(Debug)]
+    enum QueryFailed {
+        Database(ForeignKeyViolation),
+    }
+
+    impl fmt::Display for QueryFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("error returned from database")
+        }
+    }
+
+    impl Error for QueryFailed {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            let Self::Database(violation) = self;
+
+            Some(violation)
+        }
+    }
+
+    fn line_with_error() -> LogLine {
+        let mut line = line();
+        line.error = Some(LoggedError::new(&QueryFailed::Database(
+            ForeignKeyViolation,
+        )));
+
+        line
+    }
+
+    #[test]
+    fn reports_of_lines_with_an_error_report_the_error() {
+        let json = report_json(&line_with_error());
+
+        assert_eq!(
+            (&json["exceptionClass"], &json["message"], &json["level"]),
+            (
+                &json!("Database"),
+                &json!("error returned from database"),
+                &Value::Null
+            )
+        );
+    }
+
+    #[test]
+    fn reports_of_lines_with_an_error_keep_the_message_as_context() {
+        let json = report_json(&line_with_error());
+
+        assert_eq!(
+            json["attributes"]["context.custom"]["log"],
+            json!({ "message": "payment declined", "order_id": 7 })
+        );
+    }
+
+    #[test]
+    fn reports_of_lines_with_an_error_list_its_causes_as_context() {
+        let json = report_json(&line_with_error());
+
+        assert_eq!(
+            json["attributes"]["context.custom"]["error"],
+            json!({ "sources": [{
+                "class": "ForeignKeyViolation",
+                "message": "insert violates foreign key constraint",
+            }] })
+        );
+    }
+
+    #[test]
+    fn reports_of_lines_with_an_error_without_causes_have_no_error_context() {
+        let mut line = line();
+        line.error = Some(LoggedError::new(&ForeignKeyViolation));
+
+        let json = report_json(&line);
+
+        assert_eq!(json["attributes"]["context.custom"]["error"], Value::Null);
     }
 
     #[test]

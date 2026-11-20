@@ -96,7 +96,7 @@ OTLP/JSON rules we must follow (strict mode):
 }
 ```
 
-- **No `previous`.** Rust error causes (`source()`) have no stack frames of their own, and the backend drops `previous` entries without frames. We don't send causes.
+- **No `previous`.** Rust error causes (`source()`) have no stack frames of their own, and the backend drops `previous` entries without frames. So we don't send causes as `previous`. Reports from `tracing` error events list them in the context instead (section 7).
 - `applicationPath` is the app's `CARGO_MANIFEST_DIR`, set by `config!()`. Flare uses it to shorten file paths.
 - `events` holds the timeline: glows (`glow`) and recent logs (`log`). These are Flare's generic event types, the same that spans use (section 8).
 - `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
@@ -251,7 +251,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 **`Result` errors**:
 - `report_error<E: Error + 'static>(&E)` uses `type_name::<E>()` for `exception.type`.
 - The type name comes from the compiler and can change between Rust versions: `io::Error` is `std::io::error::Error` before Rust 1.99 and `core::io::error::Error` from 1.99. Flare groups errors by class, so a Rust upgrade can start new groups for some errors.
-- For `Box<dyn Error>`, the type isn't known at runtime. We then use the first word of the error's `Debug` output, which is the struct or enum variant name for derived `Debug`.
+- For `Box<dyn Error>`, the type isn't known at runtime. We then use the name at the start of the error's `Debug` output: the struct or enum variant name for derived `Debug`, or a path like `reqwest::Error` that some crates print in their own `Debug`.
 - It returns `Option<ReportId>`: the tracking UUID, so an app can show "error id: …". `None` when Flare is disabled or `before_send` dropped the report.
 
 **`anyhow`** (feature `anyhow`): uses the backtrace that `anyhow` captured when the error was created, which is better than one captured at report time. A stripped binary is the exception. That backtrace is only text, with no files and no addresses, so the stack trace is captured at report time instead, and Flare can resolve it.
@@ -285,7 +285,7 @@ Feature `tracing`. One `tracing_subscriber::Layer` collects:
   - `traceId` and `spanId` come from the current span.
 - **Spans**: each span becomes an OTLP `Span`, with its parent, timings and fields as attributes.
 - **Breadcrumbs**: the last N events (default 100) stay in the current scope, so an error report carries the recent timeline.
-- **Errors (optional)**: an `error!` event that has an `error` field can also be reported as an exception.
+- **Errors (optional)**: with `report_errors(true)`, `error!` events are reported too. An event whose `error` field holds a `&dyn Error` is reported as that error: the class is the name at the start of its `Debug` output (a `&dyn Error` has no type name), the message is its `Display` output, and the context holds the event's message and fields under `log` and the `source()` chain under `error`. A shared error handler logs all errors on one line, so without this every error would land in one Flare group. Other `error!` events are reported like `report_message`, with class `Log`. An event without a message, like the one of `#[instrument(err)]`, uses the text of its `error` field as the message.
 
 We support the same special fields as `tracing-opentelemetry`, so existing instrumentation works as-is: `otel.name`, `otel.kind`, `otel.status_code`, `otel.status_description`.
 

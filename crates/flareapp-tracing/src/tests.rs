@@ -670,6 +670,121 @@ fn error_event_reports_have_the_fields_of_the_event() {
     );
 }
 
+#[derive(Debug)]
+struct ConnectionRefused;
+
+impl std::fmt::Display for ConnectionRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("connection refused")
+    }
+}
+
+impl std::error::Error for ConnectionRefused {}
+
+#[derive(Debug)]
+struct UpstreamFailed(ConnectionRefused);
+
+impl std::fmt::Display for UpstreamFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("upstream call failed")
+    }
+}
+
+impl std::error::Error for UpstreamFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Logs an `error!` event with an `error` field, like a shared error handler of
+/// a web app, and returns the report Flare got.
+fn error_field_report() -> Value {
+    let recorder = run(layer().report_errors(true), || {
+        let error = UpstreamFailed(ConnectionRefused);
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            order_id = 7,
+            "request failed"
+        );
+    });
+
+    recorder.bodies("/v1/errors").remove(0)
+}
+
+#[test]
+fn error_events_with_an_error_field_report_the_error() {
+    let report = error_field_report();
+
+    assert_eq!(
+        (&report["exceptionClass"], &report["message"]),
+        (&json!("UpstreamFailed"), &json!("upstream call failed"))
+    );
+}
+
+#[test]
+fn error_events_with_an_error_field_are_not_logs() {
+    let report = error_field_report();
+
+    assert_eq!(
+        (&report["isLog"], &report["level"]),
+        (&Value::Null, &Value::Null)
+    );
+}
+
+#[test]
+fn error_events_with_an_error_field_keep_the_log_message_as_context() {
+    let report = error_field_report();
+
+    let log = &report["attributes"]["context.custom"]["log"];
+    assert_eq!(
+        (&log["message"], &log["order_id"]),
+        (&json!("request failed"), &json!(7))
+    );
+}
+
+#[test]
+fn error_events_with_an_error_field_list_the_causes() {
+    let report = error_field_report();
+
+    assert_eq!(
+        report["attributes"]["context.custom"]["error"]["sources"],
+        json!([{ "class": "ConnectionRefused", "message": "connection refused" }])
+    );
+}
+
+#[test]
+fn error_fields_with_text_stay_log_reports() {
+    let recorder = run(layer().report_errors(true), || {
+        tracing::error!(error = %ConnectionRefused, "request failed");
+    });
+
+    let report = &recorder.bodies("/v1/errors")[0];
+    assert_eq!(
+        (&report["exceptionClass"], &report["message"]),
+        (&json!("Log"), &json!("request failed"))
+    );
+}
+
+#[tracing::instrument(err)]
+fn call_upstream() -> Result<(), ConnectionRefused> {
+    Err(ConnectionRefused)
+}
+
+/// `#[instrument(err)]` logs the `Display` text of the error, without a message.
+#[test]
+fn instrumented_errors_use_the_error_as_the_message() {
+    let recorder = run(layer().report_errors(true).send_logs(Level::ERROR), || {
+        let _ = call_upstream();
+    });
+
+    let report = &recorder.bodies("/v1/errors")[0];
+    assert_eq!(report["message"], "connection refused");
+    assert_eq!(
+        log_records(&recorder)[0]["body"],
+        text("connection refused")
+    );
+}
+
 fn spans(recorder: &FakeTransport) -> Vec<Value> {
     recorder
         .bodies("/v1/traces")
