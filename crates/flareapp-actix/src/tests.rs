@@ -9,8 +9,9 @@ use flareapp_core::test_support::{self, FakeTransport};
 
 use super::*;
 
-/// Starts Flare with a recording transport and a tracing subscriber with the Flare
-/// layer, and runs `work` on an actix runtime. `configure` adds more settings.
+/// Starts the Flare client with a recording transport and a tracing subscriber
+/// with the Flare layer, and runs `work` on an actix runtime. `configure` adds
+/// more settings.
 fn run<C, W, F>(configure: C, work: W) -> FakeTransport
 where
     C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,

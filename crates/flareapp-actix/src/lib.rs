@@ -1,4 +1,4 @@
-//! actix-web middleware for Flare.
+//! Adds Flare to actix-web apps with one middleware.
 //!
 //! ```no_run
 //! use actix_web::{App, HttpServer, web};
@@ -24,18 +24,18 @@
 //!   does the resource, so Flare shows the framework with every error, log and
 //!   trace.
 //! - **Reports server errors**: when a handler returns an error that becomes a 5xx
-//!   response, the error is reported. Turn this off with
+//!   response, the middleware reports the error. Turn this off with
 //!   [`Middleware::report_server_errors`].
-//! - **Starts a `request` root span** when tracing is on. It continues the trace
-//!   of an incoming `traceparent` header, records the response status, and marks
-//!   the span as failed on a 5xx response.
+//! - **Starts a `request` root span** when tracing is on. The span continues the
+//!   trace of an incoming `traceparent` header, records the response status, and
+//!   is marked as failed on a 5xx response.
 //!
-//! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
-//! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
+//! The middleware redacts sensitive headers: `Authorization`, `Cookie`,
+//! `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
 //!
-//! The IP address of the client is sent as `client.address`. It is the address
-//! of the connection, so behind a proxy it is the address of the proxy. Turn it
-//! off with `Config::censor_client_ips`.
+//! The middleware sends the IP address of the connection as `client.address`.
+//! Behind a proxy, this is the address of the proxy. Turn this off with
+//! `Config::censor_client_ips`.
 
 use std::error::Error as StdError;
 use std::future::{Future, Ready, ready};
@@ -49,7 +49,7 @@ use tracing::{Instrument, Span};
 use flareapp_core::{Report, ScopeFutureExt};
 use flareapp_web::RequestDetails;
 
-/// Creates the Flare middleware. Add it to your app with `App::wrap`.
+/// Creates the Flare middleware. Add the middleware to your app with `App::wrap`.
 pub fn middleware() -> Middleware {
     Middleware {
         report_server_errors: true,
@@ -65,13 +65,15 @@ pub struct Middleware {
 }
 
 impl Middleware {
-    /// Reports the error of a handler when it becomes a 5xx response. On by
-    /// default.
+    /// Turns the reports of server errors on or off. The default is on.
     ///
-    /// The report has the request data. Its exception class is the name at the
-    /// start of the error's `Debug` output, like a struct or enum variant name,
-    /// because `actix_web::Error` hides the type of the error inside. The stack trace shows
-    /// where the middleware got the error, not where the handler made it.
+    /// When this setting is on, the middleware reports each handler error that
+    /// becomes a 5xx response. The report has the request data.
+    ///
+    /// `actix_web::Error` hides the type of the error inside, so the exception
+    /// class is the name at the start of the `Debug` output of the error, like a
+    /// struct or enum variant name. The stack trace shows where the middleware got
+    /// the error, not where the handler created the error.
     pub fn report_server_errors(mut self, report_server_errors: bool) -> Self {
         self.report_server_errors = report_server_errors;
 
@@ -110,14 +112,14 @@ where
 }
 
 /// An actix service that runs each request with its own Flare scope and root span.
-/// The [`Middleware`] creates it.
+/// [`Middleware`] creates this service.
 #[derive(Debug)]
 pub struct MiddlewareService<S> {
     service: S,
     report_server_errors: bool,
 }
 
-/// The response of a [`MiddlewareService`].
+/// The future that [`MiddlewareService`] returns.
 pub type ResponseFuture<B> = Pin<Box<dyn Future<Output = Result<ServiceResponse<B>, Error>>>>;
 
 impl<S, B> Service<ServiceRequest> for MiddlewareService<S>
@@ -152,10 +154,11 @@ where
     }
 }
 
-/// Reads the parts of a request that Flare sends.
+/// Reads the parts of a request that the Flare client sends.
 fn request_details(request: &ServiceRequest) -> RequestDetails {
     // actix reads the scheme and host from the URL, the `Forwarded` and
-    // `X-Forwarded-*` headers, or the `Host` header.
+    // `X-Forwarded-*` headers, or the `Host` header. `connection_info` returns a
+    // `Ref` into the request, so the block copies both values and drops the `Ref`.
     let (scheme, host) = {
         let info = request.connection_info();
         (info.scheme().to_owned(), info.host().to_owned())
@@ -213,8 +216,9 @@ fn report(error: &Error) {
         return;
     };
 
-    // As a `dyn Error`, the report takes its exception class from the `Debug`
-    // output, which `actix_web::Error` passes on from the error inside.
+    // `Report::from_error` takes the class of a `dyn Error` from its `Debug`
+    // output. `actix_web::Error` prints the `Debug` output of the error inside, so
+    // the class is the error type of the handler, like `PaymentFailed`.
     let error: &(dyn StdError + 'static) = error;
     let mut report = Report::from_error(error, Location::caller());
     report.set_frames(flareapp_backtrace::capture(&client));
