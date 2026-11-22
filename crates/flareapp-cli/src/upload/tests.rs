@@ -200,7 +200,12 @@ fn offers_the_compressed_copy_only_when_it_is_smaller() {
     let files = &prepared.files;
     let copy = files[0].zstd.as_ref().unwrap();
     assert!(copy.path.ends_with("0.zst"), "{}", copy.path.display());
-    assert!(copy.size < files[0].size);
+    assert!(
+        copy.size < files[0].size,
+        "the copy has {} bytes and the file {}",
+        copy.size,
+        files[0].size
+    );
     assert_eq!(files[1].zstd, None);
 }
 
@@ -345,14 +350,15 @@ fn uploads_the_file_itself_when_flare_does_not_ask_for_the_compressed_copy() {
 
         let (result, _) = run(&api, &[compressed_file("target/release/app")]);
 
-        assert_eq!(result.unwrap(), Outcome::Done);
+        assert!(matches!(result, Ok(Outcome::Done)), "{answer}: {result:?}");
         assert_eq!(
             *api.puts.borrow(),
             [(
                 "https://storage.test/1".to_owned(),
                 PathBuf::from("target/release/app"),
                 363
-            )]
+            )],
+            "{answer}"
         );
     }
 }
@@ -381,7 +387,7 @@ fn a_request_for_a_compressed_copy_that_was_not_offered_fails() {
         result.unwrap_err().to_string(),
         "Flare asked for a copy of app compressed with zstd, but the tool did not offer one"
     );
-    assert!(api.puts.borrow().is_empty());
+    assert!(api.puts.borrow().is_empty(), "{:?}", api.puts.borrow());
 }
 
 #[test]
@@ -394,7 +400,7 @@ fn a_request_for_an_unknown_algorithm_fails() {
         result.unwrap_err().to_string(),
         "Flare asked for a copy of app compressed with brotli, but the tool did not offer one"
     );
-    assert!(api.puts.borrow().is_empty());
+    assert!(api.puts.borrow().is_empty(), "{:?}", api.puts.borrow());
 }
 
 #[test]
@@ -407,7 +413,7 @@ fn skips_files_that_flare_has() {
     let (result, output) = run(&api, &[file("target/release/app")]);
 
     assert_eq!(result.unwrap(), Outcome::Done);
-    assert!(api.puts.borrow().is_empty());
+    assert!(api.puts.borrow().is_empty(), "{:?}", api.puts.borrow());
     assert_eq!(output, "already on Flare  target/release/app\n");
 }
 
@@ -531,7 +537,8 @@ fn a_request_that_can_never_work_fails_without_retries() {
 
     let (result, _) = run(&api, &[file("app")]);
 
-    assert!(result.is_err());
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "cannot send the request to Flare");
     assert_eq!(api.posted_paths().len(), 1);
 }
 
