@@ -292,13 +292,16 @@ impl RequestDetails {
             span.set_parent_from_traceparent(traceparent);
         }
 
-        for (name, value) in &self.headers.0 {
-            // OpenTelemetry stores each header as a list of values. `redact_headers`
-            // already joined repeated headers, so the list has one value.
-            let values = AnyValue::Array(ArrayValue {
-                values: vec![AnyValue::from(value.as_str())],
-            });
-            span.set_attribute(format!("http.request.header.{name}"), values);
+        if span.is_recorded() {
+            for (name, value) in &self.headers.0 {
+                // OpenTelemetry stores each header as a list of values.
+                // `redact_headers` already joined repeated headers, so the list
+                // has one value.
+                let values = AnyValue::Array(ArrayValue {
+                    values: vec![AnyValue::from(value.as_str())],
+                });
+                span.set_attribute(format!("http.request.header.{name}"), values);
+            }
         }
 
         span
