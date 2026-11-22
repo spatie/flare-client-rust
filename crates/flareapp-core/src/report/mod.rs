@@ -30,7 +30,11 @@ use crate::source_path;
 /// again. A report that app code makes has not searched yet.
 #[derive(Debug, Clone)]
 enum SpanLookup {
+    /// No code searched the spans yet. [`Report::resolve_entry_point`] searches
+    /// the spans around the current code.
     NotSearched,
+    /// A logging integration searched the spans around a log line. `None` means
+    /// that no span around the line has an entry point.
     Searched(Option<EntryPoint>),
 }
 
@@ -156,15 +160,19 @@ pub struct StackTrace {
     pub debug_images: Vec<DebugImage>,
 }
 
-/// Turns a captured stack trace into frames. The worker thread calls it, so the
-/// slow part of capturing a stack trace doesn't happen in your code.
+/// A captured stack trace that is not resolved yet.
 ///
-/// The `flareapp-backtrace` crate implements it.
+/// Resolving finds the function, file and line of each address in the stack
+/// trace, and that is slow. So the worker thread resolves the stack trace, and
+/// your code does not wait for it.
+///
+/// The `flareapp-backtrace` crate implements this trait.
 pub trait ResolveFrames: Send + fmt::Debug {
-    /// Returns the stack trace.
+    /// Resolves the stack trace and returns its frames.
     ///
-    /// `location` is the place where the report was made. An implementation can
-    /// put it on top when the stack trace lost it.
+    /// `location` is the place where the report was made. When the stack trace
+    /// does not include `location`, an implementation can add `location` as the
+    /// first frame.
     fn resolve(self: Box<Self>, location: &Frame) -> StackTrace;
 }
 
@@ -200,7 +208,29 @@ impl Report {
     /// Creates a report with an exception class and a message.
     ///
     /// `location` is the place where the report was made, like
-    /// `std::panic::Location::caller()`.
+    /// `std::panic::Location::caller()`. Without a stack trace, this place is the
+    /// only frame of the report.
+    ///
+    /// # Examples
+    ///
+    /// `Location::caller()` returns the place that called the current function.
+    /// Mark a helper function that creates reports with `#[track_caller]`. Then
+    /// `Location::caller()` returns the place that called the helper, and not a
+    /// place inside the helper:
+    ///
+    /// ```
+    /// use std::panic::Location;
+    ///
+    /// use flareapp_core::Report;
+    ///
+    /// #[track_caller]
+    /// fn payment_failed() -> Report {
+    ///     Report::new("my_app::PaymentFailed", "payment failed", Location::caller())
+    /// }
+    ///
+    /// // The location of this report is this line, not the line in the helper.
+    /// let report = payment_failed();
+    /// ```
     pub fn new<C, M>(exception_class: C, message: M, location: &Location<'_>) -> Self
     where
         C: Into<String>,
@@ -298,8 +328,8 @@ impl Report {
 
     /// Adds the scope and the application path, just before the report is queued.
     ///
-    /// Also joins the report location with the workspace root, so it has the same
-    /// path as the frames from the debug info.
+    /// Also joins the report location with the workspace root, so the location has
+    /// the same path as the frames from the debug info.
     pub(crate) fn attach(
         &mut self,
         scope: Scope,
@@ -314,12 +344,14 @@ impl Report {
         }
     }
 
-    /// Decides which entry point the report is filed under.
+    /// Decides which entry point the report is filed under, in the order of the
+    /// [`EntryPoint`] docs.
     ///
-    /// It must run on the thread that made the report, because the nested scopes
-    /// and the `tracing` spans belong to that thread. The merged scope in
-    /// [`Report::attach`] can't tell a nested scope from the app-wide scope, and
-    /// the two rank differently.
+    /// Call this function on the thread that made the report, because the nested
+    /// scopes and the `tracing` spans belong to that thread. The merged scope from
+    /// [`Report::attach`] does not work here. A nested scope comes before the
+    /// spans and the app-wide scope comes after them, but the merged scope mixes
+    /// the two.
     pub(crate) fn resolve_entry_point(&mut self) {
         let span = match mem::replace(&mut self.span_lookup, SpanLookup::NotSearched) {
             SpanLookup::Searched(span) => span,
@@ -328,9 +360,9 @@ impl Report {
         self.entry_point = Some(resolve_entry_point(span));
     }
 
-    /// Records the entry point that the caller found for the closest `tracing`
-    /// span, or `None` when there is no such span. [`Report::resolve_entry_point`]
-    /// then does not search the current span again.
+    /// Records the entry point that a logging integration found in the spans
+    /// around a log line. `None` means that no span around the line has an entry
+    /// point. [`Report::resolve_entry_point`] then does not search the spans again.
     pub(crate) fn set_span_entry_point(&mut self, entry_point: Option<EntryPoint>) {
         self.span_lookup = SpanLookup::Searched(entry_point);
     }
@@ -383,8 +415,9 @@ pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
 /// Returns the exception class for an error: its Rust type name.
 ///
-/// A `dyn Error` has no type name at runtime. Then we use the name at the start
-/// of its `Debug` output, like [`erased_exception_class`] does.
+/// A `dyn Error` has no type name at runtime. In that case, this function uses
+/// the name at the start of the `Debug` output, like [`erased_exception_class`]
+/// does.
 fn exception_class<E: Error + ?Sized>(error: &E) -> String {
     let type_name = type_name::<E>();
 
