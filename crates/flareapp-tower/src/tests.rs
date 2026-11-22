@@ -177,6 +177,45 @@ fn reports_get_the_request_data() {
     assert_eq!(attributes["user_agent.original"], "curl/8.0");
 }
 
+/// Returns the URL that the middleware reads from a request to `/users/7` with
+/// `headers`.
+fn url_with_headers(headers: &[(&str, &str)]) -> String {
+    let mut request = Request::builder().uri("/users/7");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+
+    request_details(&request.body(()).unwrap(), None).url
+}
+
+#[test]
+fn the_url_has_the_host_and_scheme_of_the_forwarded_header() {
+    let url = url_with_headers(&[
+        ("host", "app.internal:8080"),
+        ("forwarded", "for=192.0.2.60;proto=https;host=shop.test"),
+    ]);
+
+    assert_eq!(url, "https://shop.test/users/7");
+}
+
+#[test]
+fn the_first_entry_of_the_forwarded_header_wins() {
+    let url = url_with_headers(&[("forwarded", "host=\"shop.test\", host=proxy.internal")]);
+
+    assert_eq!(url, "http://shop.test/users/7");
+}
+
+#[test]
+fn the_url_has_the_host_and_scheme_of_the_x_forwarded_headers() {
+    let url = url_with_headers(&[
+        ("host", "app.internal:8080"),
+        ("x-forwarded-host", "shop.test"),
+        ("x-forwarded-proto", "https, http"),
+    ]);
+
+    assert_eq!(url, "https://shop.test/users/7");
+}
+
 #[test]
 fn reports_get_the_request_headers() {
     let attributes = report_attributes(200);
