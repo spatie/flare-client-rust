@@ -217,6 +217,18 @@ fn the_url_has_the_host_and_scheme_of_the_x_forwarded_headers() {
 }
 
 #[test]
+fn the_url_has_a_slash_when_the_path_is_empty() {
+    let request = Request::builder()
+        .uri("http://shop.test?tab=orders")
+        .body(())
+        .unwrap();
+
+    let url = request_details(&request, None).url;
+
+    assert_eq!(url, "http://shop.test/?tab=orders");
+}
+
+#[test]
 fn reports_get_the_request_headers() {
     let attributes = report_attributes(200);
 

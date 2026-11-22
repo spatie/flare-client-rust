@@ -158,12 +158,13 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         .or_else(|| first_value(headers, "x-forwarded-proto"))
         .or_else(|| uri.scheme_str().map(str::to_owned))
         .unwrap_or_else(|| "http".to_owned());
-    let path_and_query = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), ToString::to_string);
-    let url = match &host {
-        Some(host) => format!("{scheme}://{host}{path_and_query}"),
-        None => path_and_query,
+    // `PathAndQuery` prints an empty path as `/`, like `http://shop.test/?tab=1`.
+    // Its `as_str` does not.
+    let url = match (&host, uri.path_and_query()) {
+        (Some(host), Some(path_and_query)) => format!("{scheme}://{host}{path_and_query}"),
+        (Some(host), None) => format!("{scheme}://{host}{}", uri.path()),
+        (None, Some(path_and_query)) => path_and_query.to_string(),
+        (None, None) => uri.path().to_owned(),
     };
 
     let mut details = RequestDetails {
