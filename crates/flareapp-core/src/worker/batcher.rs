@@ -212,11 +212,6 @@ impl<T> Batcher<T> {
         !dropped
     }
 
-    #[cfg(test)]
-    pub(super) fn is_empty(&self) -> bool {
-        self.records.is_empty()
-    }
-
     /// Starts a flush: the records that wait now are sent right away.
     pub(super) fn flush(&mut self) {
         self.flushing = self.records.len();
@@ -313,7 +308,7 @@ impl<T> Batcher<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{log as record, secs};
+    use crate::test_support::{log as record, secs, span};
 
     /// Returns an info log of the target `shop`, with `body` as its message.
     fn log(body: &str) -> Log {
@@ -408,11 +403,10 @@ mod tests {
     fn waits_between_trace_requests() {
         let now = Instant::now();
         let mut batcher = Batcher::<Trace>::new(&config().batch_size(1));
-        batcher.last_sent = Some(now);
-        batcher.oldest = Some(now);
-        batcher
-            .records
-            .push_back(Trace(vec![crate::test_support::span()]));
+        batcher.push(Trace(vec![span()]), now);
+        batcher.remove(1, now);
+
+        batcher.push(Trace(vec![span()]), now);
 
         assert_eq!(batcher.next_send_at(), Some(now + Trace::MIN_INTERVAL));
     }
@@ -451,13 +445,12 @@ mod tests {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
-        batcher.schedule_retry(now, None);
+        batcher.schedule_retry(now, Some(secs(60)));
 
         batcher.remove(1, now);
+        batcher.push(log("two"), now);
 
-        assert!(batcher.is_empty());
-        assert!(batcher.retry.is_none());
-        assert_eq!(batcher.next_send_at(), None);
+        assert_eq!(batcher.next_send_at(), Some(now + secs(5)));
     }
 
     #[test]
