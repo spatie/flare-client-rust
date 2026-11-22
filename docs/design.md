@@ -542,6 +542,8 @@ allow_attributes_without_reason = "warn"
 undocumented_unsafe_blocks = "warn"
 map_err_ignore = "warn"
 impl_trait_in_params = "warn"
+redundant_clone = "warn"
+needless_collect = "warn"
 ```
 
 Why these:
@@ -555,7 +557,7 @@ Why these:
 - **`allow_attributes` + reason**: use `#[expect(lint, reason = "…")]` instead of `#[allow]`. `#[expect]` warns when it is no longer needed, so stale suppressions don't pile up.
 - **`missing_docs`, `missing_debug_implementations`, `unreachable_pub`**: used by tokio, tracing and opentelemetry-rust.
 - **Not used**:
-  - `nursery`: unfinished lints, and some conflict with `unreachable_pub`.
+  - `nursery`: unfinished lints, and some conflict with `unreachable_pub`. We only turn on two of them: `redundant_clone` and `needless_collect` find a copy or a list that the code does not need.
   - the full `restriction` group: the Clippy book advises against turning it on as a whole.
 
 `clippy.toml`:
