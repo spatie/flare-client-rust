@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Poll};
 
 use pin_project_lite::pin_project;
@@ -248,31 +248,40 @@ impl Scope {
 /// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
-    // `configure` changes a scope taken out of the stack, or a copy of the app-wide
-    // scope, so no borrow or lock is held while it runs. Changes that other code
-    // makes in the meantime, like new glows, are kept.
-    if let Some(mut innermost) = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten()
-    {
-        configure(&mut innermost);
-        with_scope_stack(|stack| {
-            if let Some(slot) = stack.last_mut() {
-                let added_meanwhile = mem::replace(slot, innermost);
-                slot.merge(&added_meanwhile);
-            }
-        });
-        return;
-    }
+    let innermost = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten();
 
-    let before = GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .settings();
+    match innermost {
+        Some(scope) => configure_nested_scope(scope, configure),
+        None => configure_app_scope(configure),
+    }
+}
+
+/// Runs `configure` on `innermost`, the innermost nested scope that
+/// [`configure_scope`] took out of the stack, and puts the scope back.
+///
+/// The stack is not borrowed while `configure` runs, so `configure` can call
+/// Flare. What that code adds to the scope in the meantime, like a glow or a
+/// nested `configure_scope` call, is kept.
+fn configure_nested_scope<F: FnOnce(&mut Scope)>(mut innermost: Scope, configure: F) {
+    configure(&mut innermost);
+    with_scope_stack(|stack| {
+        if let Some(slot) = stack.last_mut() {
+            let added_meanwhile = mem::replace(slot, innermost);
+            slot.merge(&added_meanwhile);
+        }
+    });
+}
+
+/// Runs `configure` on a copy of the settings of the app-wide scope, and then
+/// applies the changes to the app-wide scope.
+///
+/// No lock is held while `configure` runs, so `configure` can call Flare. Changes
+/// that other code makes in the meantime, also on other threads, are kept.
+fn configure_app_scope<F: FnOnce(&mut Scope)>(configure: F) {
+    let before = read_app_scope().settings();
     let mut after = before.clone();
     configure(&mut after);
-    GLOBAL
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .apply_changes(&before, after);
+    write_app_scope().apply_changes(&before, after);
 }
 
 /// Applies the changes between `before` and `after` to `target`. Removes the keys
@@ -367,7 +376,7 @@ fn add_to_current_scope<F: FnOnce(&mut Scope)>(add: F) {
     });
 
     if let Some(add) = add {
-        add(&mut GLOBAL.write().unwrap_or_else(PoisonError::into_inner));
+        add(&mut write_app_scope());
     }
 }
 
@@ -434,10 +443,7 @@ impl<F: Future> ScopeFutureExt for F {}
 /// Returns the scope a report on this thread gets: the app-wide scope with the
 /// scopes of this thread on top.
 pub(crate) fn current_scope() -> Scope {
-    let mut scope = GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let mut scope = read_app_scope().clone();
     with_scope_stack(|stack| {
         for nested in stack.iter() {
             scope.merge(nested);
@@ -463,25 +469,18 @@ pub(crate) struct ScopeEntryPoints {
 /// This clones only the entry points, not the whole scope like [`current_scope`],
 /// so it is cheap enough for every log line.
 pub(crate) fn scope_entry_points() -> ScopeEntryPoints {
-    let nested = with_scope_stack(|stack| {
-        stack
-            .iter()
-            .rev()
-            .find_map(|scope| scope.entry_point.clone())
-    })
-    .flatten();
+    let nested = nested_entry_point();
+    if nested.is_some() {
+        return ScopeEntryPoints {
+            nested,
+            global: None,
+        };
+    }
 
-    let global = if nested.is_none() {
-        GLOBAL
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry_point
-            .clone()
-    } else {
-        None
-    };
-
-    ScopeEntryPoints { nested, global }
+    ScopeEntryPoints {
+        nested: None,
+        global: read_app_scope().entry_point.clone(),
+    }
 }
 
 /// Returns whether a nested scope has an entry point, without cloning it.
@@ -515,10 +514,21 @@ pub fn nested_entry_point() -> Option<EntryPoint> {
 /// Sets the entry point of the app-wide scope, for tests.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_global_entry_point(entry_point: Option<EntryPoint>) {
-    GLOBAL
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry_point = entry_point;
+    write_app_scope().entry_point = entry_point;
+}
+
+/// Locks the app-wide scope for reading.
+///
+/// A panic in another thread poisons the lock. The scope inside stays valid, so
+/// Flare keeps using it.
+fn read_app_scope() -> RwLockReadGuard<'static, Scope> {
+    GLOBAL.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Locks the app-wide scope for writing. A poisoned lock is fine here, for the
+/// same reason as in [`read_app_scope`].
+fn write_app_scope() -> RwLockWriteGuard<'static, Scope> {
+    GLOBAL.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `f` with the scope stack of this thread. Returns `None` when the thread is

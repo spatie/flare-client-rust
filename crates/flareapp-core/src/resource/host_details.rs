@@ -11,6 +11,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use flareapp_otlp::KeyValue;
 
+/// The port of the discard service (RFC 863), which throws away all data that it
+/// receives. [`source_address`] sends no data, so any port works. This port shows
+/// that no data goes out.
+const DISCARD_PORT: u16 = 9;
+
 /// The operating system, as the `os.*` attributes describe it. Each field is
 /// `None` when it can't be found.
 #[derive(Debug, Default, PartialEq)]
@@ -70,7 +75,7 @@ fn host_ip() -> Option<IpAddr> {
 /// which no real host has, so the OS picks the default route.
 fn source_address(bind: IpAddr, target: IpAddr) -> Option<IpAddr> {
     let socket = UdpSocket::bind(SocketAddr::new(bind, 0)).ok()?;
-    socket.connect(SocketAddr::new(target, 9)).ok()?;
+    socket.connect(SocketAddr::new(target, DISCARD_PORT)).ok()?;
     let ip = socket.local_addr().ok()?.ip();
 
     is_usable(ip).then_some(ip)
@@ -124,20 +129,28 @@ fn os_release_value(contents: &str, key: &str) -> Option<String> {
         .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))?
         .trim();
 
-    let quoted = value
+    Some(unquote(value).map_or_else(|| value.to_owned(), unescape))
+}
+
+/// Returns `value` without its double or single quotes, or `None` when `value`
+/// is not in quotes.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn unquote(value: &str) -> Option<&str> {
+    value
         .strip_prefix('"')
         .and_then(|value| value.strip_suffix('"'))
         .or_else(|| {
             value
                 .strip_prefix('\'')
                 .and_then(|value| value.strip_suffix('\''))
-        });
-    let Some(quoted) = quoted else {
-        return Some(value.to_owned());
-    };
+        })
+}
 
-    let mut unescaped = String::with_capacity(quoted.len());
-    let mut chars = quoted.chars();
+/// Removes each backslash and keeps the character after it, like a shell does.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn unescape(value: &str) -> String {
+    let mut unescaped = String::with_capacity(value.len());
+    let mut chars = value.chars();
     while let Some(character) = chars.next() {
         match character {
             '\\' => unescaped.extend(chars.next()),
@@ -145,7 +158,7 @@ fn os_release_value(contents: &str, key: &str) -> Option<String> {
         }
     }
 
-    Some(unescaped)
+    unescaped
 }
 
 /// Reads the OS from `SystemVersion.plist`, where macOS keeps its name and

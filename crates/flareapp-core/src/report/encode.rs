@@ -16,7 +16,7 @@ use flareapp_otlp::{AnyValue, Resource};
 use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report, ResolvedReport};
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
-use crate::scope::{Breadcrumb, Glow};
+use crate::scope::{Breadcrumb, Glow, User};
 
 /// Flare rejects error bodies above 550,000 bytes, so we stay a bit below that.
 const MAX_REPORT_BYTES: usize = 512 * 1024;
@@ -96,7 +96,7 @@ impl ResolvedReport {
     pub(crate) fn encode(&self, resource: &Resource) -> serde_json::Result<Vec<u8>> {
         let report = &self.report;
         let mut payload = ReportPayload {
-            exception_class: exception_class(&report.exception_class),
+            exception_class: exception_class_or_fallback(&report.exception_class),
             message: Cow::Borrowed(&report.message),
             seen_at_unix_nano: report.seen_at_unix_nano,
             stacktrace: self.frames().iter().map(frame_payload).collect(),
@@ -105,7 +105,7 @@ impl ResolvedReport {
             handled: report.handled,
             tracking_uuid: report.id.to_string(),
             level: report.level.map(Level::as_str),
-            is_log: report.is_log,
+            is_log: report.level.is_some(),
             application_path: report.application_path.as_deref(),
             debug_images: self
                 .debug_images()
@@ -216,7 +216,7 @@ fn glow_event(glow: &Glow) -> EventPayload {
 
 /// Returns the exception class, or [`FALLBACK_EXCEPTION_CLASS`] when it is empty.
 /// [`Report::new`] and [`Report::set_exception_class`] accept any string.
-fn exception_class(class: &str) -> &str {
+fn exception_class_or_fallback(class: &str) -> &str {
     if class.trim().is_empty() {
         FALLBACK_EXCEPTION_CLASS
     } else {
@@ -245,19 +245,7 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     attributes.extend(report.scope.attributes.clone());
 
     if let Some(user) = &report.scope.user {
-        attributes.insert("user.id".to_owned(), Value::from(user.id.as_str()));
-        if let Some(email) = &user.email {
-            attributes.insert("user.email".to_owned(), Value::from(email.as_str()));
-        }
-        if let Some(name) = &user.name {
-            attributes.insert("user.full_name".to_owned(), Value::from(name.as_str()));
-        }
-        if !user.attributes.is_empty() {
-            attributes.insert(
-                "user.attributes".to_owned(),
-                to_object(user.attributes.clone()),
-            );
-        }
+        insert_user_attributes(&mut attributes, user);
     }
 
     let mut context = report.scope.context.clone();
@@ -269,6 +257,23 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     attributes.extend(report.attributes.clone());
 
     attributes
+}
+
+/// Adds the `user.*` attributes of `user` to `attributes`.
+fn insert_user_attributes(attributes: &mut Map<String, Value>, user: &User) {
+    attributes.insert("user.id".to_owned(), Value::from(user.id.as_str()));
+    if let Some(email) = &user.email {
+        attributes.insert("user.email".to_owned(), Value::from(email.as_str()));
+    }
+    if let Some(name) = &user.name {
+        attributes.insert("user.full_name".to_owned(), Value::from(name.as_str()));
+    }
+    if !user.attributes.is_empty() {
+        attributes.insert(
+            "user.attributes".to_owned(),
+            to_object(user.attributes.clone()),
+        );
+    }
 }
 
 fn to_object(map: BTreeMap<String, Value>) -> Value {

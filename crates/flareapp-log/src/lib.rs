@@ -135,17 +135,16 @@ impl Logger {
             return LevelFilter::Trace;
         }
 
-        // In `log`, a more detailed level is a bigger value, so the last one wins.
+        // In `log`, a more detailed level is a bigger value, so `max` picks the most
+        // detailed level that a target wants.
         [
-            Level::Error,
-            Level::Warn,
-            Level::Info,
-            Level::Debug,
-            Level::Trace,
+            self.send_logs,
+            self.breadcrumbs,
+            self.report_errors.then_some(Level::Error),
         ]
         .into_iter()
-        .rev()
-        .find(|level| self.wants(*level).any())
+        .flatten()
+        .max()
         .map_or(LevelFilter::Off, |level| level.to_level_filter())
     }
 
@@ -246,7 +245,8 @@ fn severity(level: Level) -> Severity {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::{Value, json};
 
@@ -257,7 +257,7 @@ mod tests {
     /// A destination logger that counts the records it gets.
     #[derive(Debug, Clone, Default)]
     struct Counter {
-        count: Arc<Mutex<usize>>,
+        count: Arc<AtomicUsize>,
     }
 
     impl Log for Counter {
@@ -266,7 +266,7 @@ mod tests {
         }
 
         fn log(&self, _record: &Record<'_>) {
-            *self.count.lock().unwrap() += 1;
+            self.count.fetch_add(1, Ordering::Relaxed);
         }
 
         fn flush(&self) {}
@@ -296,7 +296,7 @@ mod tests {
 
         run(|| log(&logger, Level::Debug, "hello"));
 
-        assert_eq!(*counter.count.lock().unwrap(), 1);
+        assert_eq!(counter.count.load(Ordering::Relaxed), 1);
     }
 
     /// Returns the log records Flare got.

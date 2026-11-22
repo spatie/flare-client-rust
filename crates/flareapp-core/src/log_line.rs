@@ -84,6 +84,17 @@ impl LoggedError {
         }
     }
 
+    /// Returns a report of the error: its class and its message, and its causes
+    /// in the `error` context. The location of the report is a placeholder.
+    fn to_report(&self) -> Report {
+        let mut report = Report::new(self.class.clone(), self.message.clone(), Location::caller());
+        if !self.sources.is_empty() {
+            report.set_context("error", json!({ "sources": self.sources_json() }));
+        }
+
+        report
+    }
+
     /// Returns the causes as JSON, for the context of a report.
     fn sources_json(&self) -> Value {
         self.sources
@@ -236,27 +247,27 @@ impl LogLine {
     /// `app_crates` are the dependencies that count as application code, like
     /// [`Client::app_crates`].
     pub(crate) fn to_report(&self, app_crates: &[String]) -> Report {
-        let mut context = self.context();
+        // `Location::caller()` is only a placeholder. `set_location` replaces it
+        // with the place that wrote the line.
         let mut report = match &self.error {
-            Some(error) => {
-                if !self.message.is_empty() && self.message != error.message {
-                    context.insert("message".to_owned(), Value::from(self.message.clone()));
-                }
-                let mut report = Report::new(
-                    error.class.clone(),
-                    error.message.clone(),
-                    Location::caller(),
-                );
-                if !error.sources.is_empty() {
-                    report.set_context("error", json!({ "sources": error.sources_json() }));
-                }
-                report
-            }
+            Some(error) => error.to_report(),
             None => Report::from_message(self.message.clone(), self.level(), Location::caller()),
         };
+        report.set_location(self.location_frame(app_crates));
 
-        // Flare needs at least one frame, also when the source file is unknown.
-        report.set_location(Frame {
+        let context = self.report_context();
+        if !context.is_empty() {
+            report.set_context("log", Value::Object(context.into_iter().collect()));
+        }
+        report.set_span_entry_point(self.entry_point.clone());
+
+        report
+    }
+
+    /// Returns the place that wrote the line, as the frame of a report. Flare
+    /// needs at least one frame, also when the source file is unknown.
+    fn location_frame(&self, app_crates: &[String]) -> Frame {
+        Frame {
             file: self.file.clone().unwrap_or_else(|| "<unknown>".to_owned()),
             line_number: self.line.unwrap_or(0),
             column_number: None,
@@ -267,14 +278,22 @@ impl LogLine {
                 .as_deref()
                 .is_some_and(|file| is_application_file(Path::new(file), app_crates)),
             instruction_addr: None,
-        });
-
-        if !context.is_empty() {
-            report.set_context("log", Value::Object(context.into_iter().collect()));
         }
-        report.set_span_entry_point(self.entry_point.clone());
+    }
 
-        report
+    /// Returns the `log` context of a report: the fields of the line. When the
+    /// report shows the error of the line, the context also gets the message of
+    /// the line, unless it is empty or the same as the message of the error.
+    fn report_context(&self) -> BTreeMap<String, Value> {
+        let mut context = self.context();
+        if let Some(error) = &self.error
+            && !self.message.is_empty()
+            && self.message != error.message
+        {
+            context.insert("message".to_owned(), Value::from(self.message.clone()));
+        }
+
+        context
     }
 
     fn context(&self) -> BTreeMap<String, Value> {

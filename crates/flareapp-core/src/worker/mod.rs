@@ -14,7 +14,6 @@ mod batcher;
 mod exporter;
 mod retry;
 
-use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -58,8 +57,9 @@ pub(crate) enum Message {
     /// Adds the framework to the resource: its name, and its version when known.
     Framework(String, Option<String>),
     /// Asks the worker to send everything that was queued before it now. The
-    /// worker sends `true` on `done` when that is sent, and `false` when the rest
-    /// can only be retried after `deadline`. It gives up when `deadline` has passed.
+    /// worker sends `true` on `flushed_sender` when that is sent, and `false`
+    /// when the rest can only be retried after `deadline`. It gives up when
+    /// `deadline` has passed.
     Flush(FlushWaiter),
     /// Stops the worker thread. Records that still wait are dropped.
     Shutdown,
@@ -67,7 +67,7 @@ pub(crate) enum Message {
 
 /// A caller of `flush` that waits for the worker thread to send everything.
 pub(crate) struct FlushWaiter {
-    pub(crate) done: SyncSender<bool>,
+    pub(crate) flushed_sender: SyncSender<bool>,
     pub(crate) deadline: Instant,
 }
 
@@ -87,7 +87,7 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: &str) -> Self {
+    pub(crate) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: String) -> Self {
         Self {
             exporter: Exporter::new(config, transport, api_key),
             logs: Batcher::new(config),
@@ -123,7 +123,7 @@ impl Worker {
             // behind a long line of logs. At most one full queue, so an app that
             // keeps logging can't stop the worker from sending.
             let now = Instant::now();
-            let waiting = iter::from_fn(|| messages.try_recv().ok()).take(self.queue_capacity);
+            let waiting = messages.try_iter().take(self.queue_capacity);
             for message in first.into_iter().chain(waiting) {
                 if !self.handle(message, now) {
                     return;
@@ -182,17 +182,16 @@ impl Worker {
     fn answer_flush_waiters(&mut self, now: Instant) {
         let sent_all =
             self.logs.is_flushed() && self.traces.is_flushed() && self.reports.is_flushed();
-        let (logs, traces, reports) = (&self.logs, &self.traces, &self.reports);
 
         self.flush_waiters.retain(|waiter| {
             let deadline = waiter.deadline;
-            let done = logs.is_flush_done_by(deadline)
-                && traces.is_flush_done_by(deadline)
-                && reports.is_flush_done_by(deadline);
+            let done = self.logs.is_flush_done_by(deadline)
+                && self.traces.is_flush_done_by(deadline)
+                && self.reports.is_flush_done_by(deadline);
 
             if done {
                 // The caller may have stopped waiting already. That is fine.
-                let _ = waiter.done.try_send(sent_all);
+                let _ = waiter.flushed_sender.try_send(sent_all);
                 return false;
             }
 

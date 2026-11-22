@@ -161,7 +161,9 @@ impl Config {
     ///
     /// Logs and traces need the private API key of your project.
     pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
-        self.api_key = Some(api_key.into().trim().to_owned());
+        let api_key = api_key.into();
+        let api_key = api_key.trim();
+        self.api_key = (!api_key.is_empty()).then(|| api_key.to_owned());
 
         self
     }
@@ -439,11 +441,6 @@ impl Config {
 
         self
     }
-
-    /// Returns the API key, or `None` when it is missing or empty.
-    pub(crate) fn api_key_if_set(&self) -> Option<&str> {
-        self.api_key.as_deref().filter(|key| !key.is_empty())
-    }
 }
 
 impl Default for Config {
@@ -504,7 +501,7 @@ mod tests {
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
         ]);
 
-        assert_eq!(config.api_key_if_set(), Some("secret"));
+        assert_eq!(config.api_key.as_deref(), Some("secret"));
         assert_eq!(config.environment.as_deref(), Some("staging"));
         assert!((config.traces_sample_rate - 0.25).abs() < f64::EPSILON);
         assert_eq!(config.endpoint, "http://localhost:4318");
@@ -516,7 +513,14 @@ mod tests {
     fn removes_line_breaks_around_the_api_key() {
         let config = from([("FLARE_KEY", "secret\r\n")]);
 
-        assert_eq!(config.api_key_if_set(), Some("secret"));
+        assert_eq!(config.api_key.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn a_blank_api_key_is_not_set() {
+        let config = Config::new().api_key("secret").api_key(" \n");
+
+        assert_eq!(config.api_key, None);
     }
 
     #[test]
@@ -542,7 +546,7 @@ mod tests {
         let dotenv = DotenvFile::from_variables([("FLARE_KEY", "secret")]);
         let config = Config::from_sources(|_| None, &dotenv);
 
-        assert_eq!(config.api_key_if_set(), Some("secret"));
+        assert_eq!(config.api_key.as_deref(), Some("secret"));
     }
 
     #[test]
@@ -556,7 +560,7 @@ mod tests {
             &dotenv,
         );
 
-        assert_eq!(config.api_key_if_set(), Some("from-environment"));
+        assert_eq!(config.api_key.as_deref(), Some("from-environment"));
         assert_eq!(config.environment.as_deref(), Some("staging"));
     }
 

@@ -132,10 +132,10 @@ use std::borrow::Cow;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_core::{LogLine, Targets, TraceContext};
-use flareapp_otlp::{AnyValue, KeyValue};
+use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
 use crate::entry_spans::EntryFields;
 use crate::fields::{Fields, severity};
@@ -213,17 +213,36 @@ impl FlareLayer {
         self
     }
 
-    /// Returns `true` when spans like this one are part of a trace.
-    fn traces(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() <= self.spans
-    }
-
     /// Also sends `error!` events as error reports. Off by default, because reports
     /// use your Flare error quota. See [error reports](crate#error-reports).
     pub fn report_errors(mut self, report_errors: bool) -> Self {
         self.report_errors = report_errors;
 
         self
+    }
+
+    /// Returns `true` when a span with this metadata is at or above the
+    /// [`FlareLayer::spans`] level, so it is part of a trace.
+    fn is_traced(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() <= self.spans
+    }
+
+    /// Returns `span`, or its closest parent span that is part of a trace.
+    fn closest_traced<'a, S>(&self, span: &SpanRef<'a, S>) -> Option<SpanRef<'a, S>>
+    where
+        S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+    {
+        span.scope()
+            .find(|ancestor| self.is_traced(ancestor.metadata()))
+    }
+
+    /// Returns where an event at `level` goes in Flare.
+    fn targets(&self, level: Level) -> Targets {
+        Targets {
+            log: at_least(level, self.send_logs),
+            report: self.report_errors && level == Level::ERROR,
+            breadcrumb: at_least(level, self.breadcrumbs),
+        }
     }
 }
 
@@ -239,7 +258,7 @@ where
             entry_spans::store(&span, fields);
         }
 
-        if !self.traces(attributes.metadata()) {
+        if !self.is_traced(attributes.metadata()) {
             return;
         }
 
@@ -256,23 +275,28 @@ where
             return;
         };
 
-        let parent = span
+        let traced_ancestor = span
             .scope()
             .skip(1)
-            .find(|ancestor| self.traces(ancestor.metadata()));
-        let parent = match parent {
-            Some(parent) => match parent.extensions().get::<SpanData>() {
-                Some(parent_data) => Some(parent_data.as_parent()),
-                None => return,
-            },
-            None => None,
-        };
+            .find(|ancestor| self.is_traced(ancestor.metadata()));
 
         // Recording the fields runs app code, like a `Display` impl that logs or
-        // panics. Logs and the panic hook lock spans too, so no span is locked here.
-        let data = match &parent {
-            Some(parent) => SpanData::child(parent, attributes),
+        // panics. Logs and the panic hook lock spans too, so no span is locked
+        // while `root` or `child` records the fields.
+        let data = match traced_ancestor {
             None => SpanData::root(attributes, sample_rate),
+            Some(ancestor) => {
+                // A traced ancestor without data started while tracing was off.
+                // Its children stay out of traces too, and start no new trace.
+                let Some(parent) = ancestor
+                    .extensions()
+                    .get::<SpanData>()
+                    .map(SpanData::as_parent)
+                else {
+                    return;
+                };
+                SpanData::child(&parent, attributes)
+            }
         };
 
         // `insert` panics when the span already has data, and the span has data
@@ -351,39 +375,27 @@ where
     fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
         let metadata = event.metadata();
         let level = *metadata.level();
-        // In `tracing`, a more serious level is a smaller value: ERROR < WARN < INFO.
-        let at_least = |minimum: Option<Level>| minimum.is_some_and(|minimum| level <= minimum);
-        let targets = Targets {
-            log: at_least(self.send_logs),
-            report: self.report_errors && level == Level::ERROR,
-            breadcrumb: at_least(self.breadcrumbs),
-        };
+        let targets = self.targets(level);
         let event_span = context.event_span(event);
-        let span = event_span
+        let traced_span = event_span
             .as_ref()
-            .and_then(|span| span.scope().find(|span| self.traces(span.metadata())));
+            .and_then(|span| self.closest_traced(span));
 
-        // A sqlx query becomes a span of its own, so it isn't also a span event.
-        // A query of `flareapp-sqlx`, or one inside a database span, has its span
-        // already.
+        // A sqlx query becomes a span of its own, so it is not also a span event.
         let is_query = metadata.target() == sqlx::QUERY_TARGET;
-        let mut query_span_id = None;
-        if is_query
-            && let Some(span) = &span
-            && let Some(query) = Query::read(event)
-            && let Some(data) = span.extensions_mut().get_mut::<SpanData>()
-        {
-            query_span_id = data.take_expected_query(query.text());
-            if query_span_id.is_none() && !data.is_database_span() {
-                data.add_finished_child(query.into_span(data.trace_id, data.span_id));
-            }
-        }
+        let query_span_id = if is_query {
+            traced_span
+                .as_ref()
+                .and_then(|span| record_sqlx_query(span, event))
+        } else {
+            None
+        };
 
-        let span_event = !is_query && at_least(self.span_events);
+        let span_event = !is_query && at_least(level, self.span_events);
         let marks_error = !is_query && level == Level::ERROR;
-        let touches_span = span.is_some() && (span_event || marks_error);
+        let touches_span = traced_span.is_some() && (span_event || marks_error);
 
-        if !(targets.log || targets.report || targets.breadcrumb || touches_span) {
+        if !targets.any() && !touches_span {
             return;
         }
 
@@ -400,25 +412,73 @@ where
                 .and_then(entry_spans::closest_entry_point);
         }
 
-        // The span's lock is released at the end of this block, before the report
-        // below runs code that locks the span again.
-        if let Some(span) = span
-            && let Some(data) = span.extensions_mut().get_mut::<SpanData>()
-        {
-            line.trace = Some(TraceContext {
-                trace_id: data.trace_id,
-                span_id: query_span_id.unwrap_or(data.span_id),
-                sampled: data.sampled,
-            });
-            if span_event {
-                data.add_log_event(&line);
-            }
-            if marks_error {
-                data.mark_error(&line.message);
-            }
+        // `update_span` releases the lock of the span before the report below runs
+        // code that locks the span again.
+        if let Some(span) = traced_span {
+            update_span(&span, &mut line, query_span_id, span_event, marks_error);
         }
 
         line.send(&client, targets);
+    }
+}
+
+/// Returns `true` when an event at `level` is as serious as `minimum`, or more
+/// serious. A `None` minimum means that the feature is off.
+fn at_least(level: Level, minimum: Option<Level>) -> bool {
+    // In `tracing`, a more serious level is a smaller value: ERROR < WARN < INFO.
+    minimum.is_some_and(|minimum| level <= minimum)
+}
+
+/// Turns the sqlx query of `event` into a `query` span, a child of `span`.
+///
+/// Returns the id of the query span when `flareapp-sqlx` already made one for
+/// this query. In that case, and when `span` is a database span, the layer makes
+/// no second span.
+fn record_sqlx_query<S>(span: &SpanRef<'_, S>, event: &Event<'_>) -> Option<SpanId>
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    let query = Query::read(event)?;
+    let mut extensions = span.extensions_mut();
+    let data = extensions.get_mut::<SpanData>()?;
+
+    let query_span_id = data.take_expected_query(query.text());
+    if query_span_id.is_none() && !data.is_database_span() {
+        data.add_finished_child(query.into_span(data.trace_id, data.span_id));
+    }
+
+    query_span_id
+}
+
+/// Links `line` to `span`, the closest traced span of its event. When
+/// `query_span_id` is set, the line belongs to that query span instead.
+///
+/// With `add_log_event`, the line also becomes a `log` event on the span. With
+/// `mark_error`, the span is marked as failed.
+fn update_span<S>(
+    span: &SpanRef<'_, S>,
+    line: &mut LogLine,
+    query_span_id: Option<SpanId>,
+    add_log_event: bool,
+    mark_error: bool,
+) where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    let mut extensions = span.extensions_mut();
+    let Some(data) = extensions.get_mut::<SpanData>() else {
+        return;
+    };
+
+    line.trace = Some(TraceContext {
+        trace_id: data.trace_id,
+        span_id: query_span_id.unwrap_or(data.span_id),
+        sampled: data.sampled,
+    });
+    if add_log_event {
+        data.add_log_event(line);
+    }
+    if mark_error {
+        data.mark_error(&line.message);
     }
 }
 
@@ -435,23 +495,27 @@ fn log_line(event: &Event<'_>, for_report: bool) -> LogLine {
 
     let mut target = Cow::Borrowed(metadata.target());
     let mut file = metadata.file().map(str::to_owned);
-    let mut line = metadata.line();
+    let mut line_number = metadata.line();
 
     // `tracing-log` passes on events of the `log` crate with the target `log` and
     // no file or line. The real ones are in its `log.*` fields.
     if metadata.target() == "log" && metadata.name() == "log event" {
-        fields.values.retain(|field| {
-            match (field.key.as_ref(), &field.value) {
-                ("log.target", AnyValue::String(value)) => {
-                    target = Cow::Owned(value.clone());
-                }
-                ("log.file", AnyValue::String(value)) => file = Some(value.clone()),
-                ("log.line", AnyValue::Int(value)) => line = u32::try_from(*value).ok(),
-                ("log.module_path", _) => {}
-                _ => return true,
-            }
-            false
+        let log_fields = fields.values.extract_if(.., |field| {
+            matches!(
+                (field.key.as_ref(), &field.value),
+                ("log.target" | "log.file", AnyValue::String(_))
+                    | ("log.line", AnyValue::Int(_))
+                    | ("log.module_path", _)
+            )
         });
+        for field in log_fields {
+            match (field.key.as_ref(), field.value) {
+                ("log.target", AnyValue::String(value)) => target = Cow::Owned(value),
+                ("log.file", AnyValue::String(value)) => file = Some(value),
+                ("log.line", AnyValue::Int(value)) => line_number = u32::try_from(value).ok(),
+                _ => {}
+            }
+        }
     }
 
     fields
@@ -467,7 +531,7 @@ fn log_line(event: &Event<'_>, for_report: bool) -> LogLine {
     log_line.fields = fields.values;
     log_line.error = fields.error;
     log_line.file = file;
-    log_line.line = line;
+    log_line.line = line_number;
 
     log_line
 }

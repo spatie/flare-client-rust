@@ -40,13 +40,24 @@ enum SpanLookup {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReportId(u128);
 
+/// The 4 bits of a UUID that hold its version.
+const UUID_VERSION_BITS: u128 = 0xf << 76;
+
+/// Version 4 in the version bits: a UUID made of random bits.
+const UUID_VERSION_4: u128 = 0x4 << 76;
+
+/// The 2 bits of a UUID that hold its variant.
+const UUID_VARIANT_BITS: u128 = 0x3 << 62;
+
+/// The variant `10` in the variant bits: the standard UUID layout of RFC 9562.
+const UUID_VARIANT_STANDARD: u128 = 0x2 << 62;
+
 impl ReportId {
     /// Creates a random version 4 UUID.
     fn random() -> Self {
-        let mut id = fastrand::u128(..);
-        // Set the version (4) and the variant bits that make this a valid UUID v4.
-        id = (id & !(0xf << 76)) | (0x4 << 76);
-        id = (id & !(0x3 << 62)) | (0x2 << 62);
+        let id = fastrand::u128(..);
+        let id = (id & !UUID_VERSION_BITS) | UUID_VERSION_4;
+        let id = (id & !UUID_VARIANT_BITS) | UUID_VARIANT_STANDARD;
 
         Self(id)
     }
@@ -164,7 +175,6 @@ pub struct Report {
     exception_class: String,
     message: String,
     level: Option<Level>,
-    is_log: bool,
     handled: bool,
     seen_at_unix_nano: u64,
     /// The place where the report was made. It is the only frame when no stack
@@ -203,7 +213,6 @@ impl Report {
             exception_class: exception_class.into(),
             message: message.into(),
             level: None,
-            is_log: false,
             handled: true,
             seen_at_unix_nano: now_unix_nanos(),
             location,
@@ -231,7 +240,6 @@ impl Report {
     ) -> Self {
         let mut report = Self::new("Log", message, location);
         report.level = Some(level);
-        report.is_log = true;
 
         report
     }
@@ -370,6 +378,9 @@ impl ResolvedReport {
     }
 }
 
+/// The exception class of an error without a name. Flare needs a non-empty one.
+pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
+
 /// Returns the exception class for an error: its Rust type name.
 ///
 /// A `dyn Error` has no type name at runtime. Then we use the name at the start
@@ -385,9 +396,6 @@ fn exception_class<E: Error + ?Sized>(error: &E) -> String {
         .unwrap_or(FALLBACK_EXCEPTION_CLASS)
         .to_owned()
 }
-
-/// The exception class of an error without a name. Flare needs a non-empty one.
-pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
 /// Returns the exception class for an error whose type is hidden, like the error
 /// in a `Box<dyn Error>` or the root cause of an `anyhow::Error`.
@@ -410,7 +418,11 @@ pub fn erased_exception_class(error: &(dyn Error + 'static)) -> Option<String> {
 /// own `Debug` output.
 fn debug_name(debug: &str) -> Option<&str> {
     let is_name_character = |character: char| character.is_alphanumeric() || character == '_';
+    if !debug.starts_with(is_name_character) {
+        return None;
+    }
 
+    // Skip the first name, then each `::name` after it.
     let mut rest = debug.trim_start_matches(is_name_character);
     while let Some(after) = rest.strip_prefix("::")
         && after.starts_with(is_name_character)
@@ -418,9 +430,7 @@ fn debug_name(debug: &str) -> Option<&str> {
         rest = after.trim_start_matches(is_name_character);
     }
 
-    debug
-        .get(..debug.len() - rest.len())
-        .filter(|name| name.starts_with(is_name_character))
+    debug.get(..debug.len() - rest.len())
 }
 
 #[cfg(test)]
@@ -550,7 +560,6 @@ mod tests {
         let report = Report::from_message("Stock low", Level::Warning, Location::caller());
 
         assert_eq!(report.exception_class(), "Log");
-        assert!(report.is_log);
         assert_eq!(report.level, Some(Level::Warning));
     }
 

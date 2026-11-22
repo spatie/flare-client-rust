@@ -4,13 +4,15 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Instant;
 
+use tracing::Level;
+
 use flareapp_otlp::{ExportKind, InstrumentationScope, KeyValue, PartialSuccess, Resource};
 
 use super::batcher::{Batchable, Batcher};
 use super::retry::{Outcome, classify};
 use crate::config::{Config, OtlpProtocol};
-use crate::debug::flare_debug;
-use crate::transport::{Request, Signal, Transport, TransportError};
+use crate::debug::{self, flare_debug};
+use crate::transport::{Request, Response, Signal, Transport, TransportError};
 use crate::{SDK_NAME, SDK_VERSION, resource};
 
 /// The largest JSON body we send. A batch that is bigger is split in half until
@@ -39,9 +41,9 @@ pub(super) struct Exporter {
 impl Exporter {
     /// Collects the resource attributes and builds the request headers, so that
     /// work happens only once.
-    pub(super) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: &str) -> Self {
+    pub(super) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: String) -> Self {
         let headers = vec![
-            ("x-api-token", api_key.to_owned()),
+            ("x-api-token", api_key),
             ("user-agent", format!("{SDK_NAME}-rust/{SDK_VERSION}")),
         ];
 
@@ -75,17 +77,14 @@ impl Exporter {
     /// Adds the framework to the resource, as `flare.framework.name` and
     /// `flare.framework.version`.
     pub(super) fn set_framework(&mut self, name: String, version: Option<String>) {
-        let mut attributes = vec![KeyValue::new("flare.framework.name", name)];
-        if let Some(version) = version {
-            attributes.push(KeyValue::new("flare.framework.version", version));
-        }
-        self.set_resource_attributes(attributes);
+        self.set_resource_attributes(resource::framework_attributes(name, version));
     }
 
     /// Sends batches from `batcher`, one after the other, for as long as a batch is due.
     pub(super) fn send_due<T: Batchable>(&self, batcher: &mut Batcher<T>, now: Instant) {
         while batcher.next_send_at().is_some_and(|send_at| send_at <= now) {
-            match self.encode(batcher.batch()) {
+            let (body, count) = match self.encode(batcher.batch()) {
+                Encoded::Body { body, count } => (body, count),
                 Encoded::Skip { count, reason } => {
                     flare_debug!(
                         self.debug,
@@ -94,24 +93,23 @@ impl Exporter {
                         T::SIGNAL
                     );
                     batcher.remove(count, now);
+                    continue;
                 }
-                Encoded::Body { body, count } => {
-                    match self.send(T::SIGNAL, T::content_type(self.protocol), body) {
-                        Outcome::Sent | Outcome::Rejected => batcher.remove(count, now),
-                        Outcome::Retry(retry_after) => {
-                            if !batcher.schedule_retry(now, retry_after) {
-                                flare_debug!(
-                                    self.debug,
-                                    ERROR,
-                                    "gave up sending {count} {:?} record(s)",
-                                    T::SIGNAL
-                                );
-                                batcher.remove(count, now);
-                            }
-                        }
-                    }
+            };
+
+            let outcome = self.send(T::SIGNAL, T::content_type(self.protocol), body);
+            if let Outcome::Retry(retry_after) = outcome {
+                if batcher.schedule_retry(now, retry_after) {
+                    continue;
                 }
+                flare_debug!(
+                    self.debug,
+                    ERROR,
+                    "gave up sending {count} {:?} record(s)",
+                    T::SIGNAL
+                );
             }
+            batcher.remove(count, now);
         }
     }
 
@@ -162,45 +160,59 @@ impl Exporter {
         let result = panic::catch_unwind(AssertUnwindSafe(|| self.transport.send(&request)))
             .unwrap_or_else(|_| Err(TransportError::new("the transport panicked")));
         let outcome = classify(&result);
-
-        if self.debug {
-            match (&result, &outcome) {
-                (Ok(response), Outcome::Sent) => {
-                    if let Some(partial) = self.partial_success(signal, &response.body) {
-                        flare_debug!(
-                            true,
-                            WARN,
-                            "{signal:?} partly rejected: {} rejected. {}",
-                            partial.rejected,
-                            partial.message
-                        );
-                    } else {
-                        flare_debug!(true, DEBUG, "sent {signal:?} ({})", response.status);
-                    }
-                }
-                (Ok(response), Outcome::Rejected) => {
-                    flare_debug!(
-                        true,
-                        ERROR,
-                        "{signal:?} failed with {}: {}",
-                        response.status,
-                        String::from_utf8_lossy(&response.body)
-                    );
-                }
-                (Ok(response), _) => {
-                    flare_debug!(
-                        true,
-                        WARN,
-                        "{signal:?} failed with {}: {}",
-                        response.status,
-                        String::from_utf8_lossy(&response.body)
-                    );
-                }
-                (Err(error), _) => flare_debug!(true, WARN, "{signal:?} failed: {error}"),
-            }
-        }
+        self.print_result(signal, &result, outcome);
 
         outcome
+    }
+
+    /// Prints the result of one request when debug output is on.
+    fn print_result(
+        &self,
+        signal: Signal,
+        result: &Result<Response, TransportError>,
+        outcome: Outcome,
+    ) {
+        if !self.debug {
+            return;
+        }
+        let response = match result {
+            Ok(response) => response,
+            Err(error) => {
+                debug::print(Level::WARN, format_args!("{signal:?} failed: {error}"));
+                return;
+            }
+        };
+
+        if outcome != Outcome::Sent {
+            let level = if outcome == Outcome::Rejected {
+                Level::ERROR
+            } else {
+                Level::WARN
+            };
+            debug::print(
+                level,
+                format_args!(
+                    "{signal:?} failed with {}: {}",
+                    response.status,
+                    String::from_utf8_lossy(&response.body)
+                ),
+            );
+            return;
+        }
+
+        match self.partial_success(signal, &response.body) {
+            Some(partial) => debug::print(
+                Level::WARN,
+                format_args!(
+                    "{signal:?} partly rejected: {} rejected. {}",
+                    partial.rejected, partial.message
+                ),
+            ),
+            None => debug::print(
+                Level::DEBUG,
+                format_args!("sent {signal:?} ({})", response.status),
+            ),
+        }
     }
 
     /// Reads the partial success from the body of an OTLP response. The response
@@ -233,14 +245,22 @@ mod tests {
     }
 
     fn exporter() -> Exporter {
-        Exporter::new(&Config::new(), Arc::new(FakeTransport::default()), "key")
+        Exporter::new(
+            &Config::new(),
+            Arc::new(FakeTransport::default()),
+            "key".to_owned(),
+        )
     }
 
     /// An exporter that sends JSON, so tests can read the body.
     fn json_exporter() -> Exporter {
         let config = Config::new().otlp_protocol(OtlpProtocol::HttpJson);
 
-        Exporter::new(&config, Arc::new(FakeTransport::default()), "key")
+        Exporter::new(
+            &config,
+            Arc::new(FakeTransport::default()),
+            "key".to_owned(),
+        )
     }
 
     #[test]

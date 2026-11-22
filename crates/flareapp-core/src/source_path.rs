@@ -69,11 +69,34 @@ pub fn is_dependency(file: &Path) -> bool {
     let file = file.to_string_lossy().replace('\\', "/");
     let parts: Vec<&str> = file.split('/').collect();
 
+    is_in_registry(&parts) || is_in_git_checkout(&parts) || is_in_standard_library(&parts)
+}
+
+/// Returns `true` when the folders in `parts` have the shape of a crate that
+/// Cargo downloaded from a registry, like crates.io:
+/// `registry/src/<index>/<name>-<version>`.
+fn is_in_registry(parts: &[&str]) -> bool {
     parts.windows(4).any(|window| {
         matches!(window, ["registry", "src", _, crate_folder] if split_version(crate_folder).is_some())
-    }) || parts.windows(2).any(|window| match window {
-        ["rustc", commit] => !commit.is_empty() && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        ["git", "checkouts"] | ["rustlib", "src"] => true,
+    })
+}
+
+/// Returns `true` when the folders in `parts` have the shape of a git
+/// dependency that Cargo checked out: `git/checkouts`.
+fn is_in_git_checkout(parts: &[&str]) -> bool {
+    parts
+        .windows(2)
+        .any(|window| matches!(window, ["git", "checkouts"]))
+}
+
+/// Returns `true` when the folders in `parts` have the shape of the standard
+/// library: `rustc/<commit>`, or `rustlib/src` with the `rust-src` component.
+fn is_in_standard_library(parts: &[&str]) -> bool {
+    parts.windows(2).any(|window| match window {
+        ["rustc", commit] => {
+            !commit.is_empty() && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        ["rustlib", "src"] => true,
         _ => false,
     })
 }
@@ -83,9 +106,11 @@ pub fn is_dependency(file: &Path) -> bool {
 /// part of the public API.
 #[doc(hidden)]
 pub fn crate_folder(file: &Path) -> Option<&str> {
-    let parts: Vec<&str> = file.iter().filter_map(OsStr::to_str).collect();
-    let src = parts.iter().rposition(|part| *part == "src")?;
-    let folder = *parts.get(src.checked_sub(1)?)?;
+    // From the end, `find` stops after the last `src`, so `next` returns the folder
+    // above it.
+    let mut parts = file.iter().rev().filter_map(OsStr::to_str);
+    parts.find(|part| *part == "src")?;
+    let folder = parts.next()?;
 
     Some(split_version(folder).map_or(folder, |(name, _)| name))
 }

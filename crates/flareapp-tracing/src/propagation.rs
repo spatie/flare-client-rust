@@ -9,12 +9,12 @@ use std::borrow::Cow;
 
 use tracing::Span;
 use tracing_subscriber::Registry;
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_core::Report;
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
-use crate::spans::SpanData;
+use crate::spans::{FLAG_SAMPLED, SpanData};
 
 /// The parent span of an incoming request, read from its `traceparent` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
     Some(RemoteParent {
         trace_id,
         span_id,
-        sampled: flags & 0x01 == 0x01,
+        sampled: u32::from(flags) & FLAG_SAMPLED == FLAG_SAMPLED,
     })
 }
 
@@ -131,7 +131,7 @@ impl SpanExt for Span {
     }
 
     fn traceparent(&self) -> Option<String> {
-        with_closest_span_data(self, |data| {
+        read_closest_span_data(self, |data| {
             format_traceparent(data.trace_id, data.span_id, data.sampled)
         })
     }
@@ -170,9 +170,7 @@ pub fn current_traceparent() -> Option<String> {
 /// layer looks for the SQL. Not part of the public API.
 #[doc(hidden)]
 pub fn expect_sqlx_event(span: &Span, sql: &str) {
-    span.with_subscriber(|(id, dispatch)| {
-        let registry = dispatch.downcast_ref::<Registry>()?;
-        let span = registry.span(id)?;
+    with_registry_span(span, |span| {
         let span_id = span.extensions().get::<SpanData>()?.span_id;
         let parent = span
             .scope()
@@ -192,19 +190,27 @@ pub(crate) fn record_report(report: &Report) {
     with_closest_span_data(&Span::current(), |data| data.add_exception(report));
 }
 
-/// Runs `f` with the Flare data of a span.
+/// Runs `f` with the registry entry of `span`, where the layer keeps its data.
+/// Returns `None` when the subscriber of the span has no `Registry`, or when the
+/// registry does not know the span.
 ///
-/// Code outside the layer can't reach the layer's span data directly. `tracing`
-/// lets it ask the span's subscriber for its `Registry`, where that data lives.
-/// This works with every subscriber built on `tracing_subscriber::registry()`.
+/// Code outside the layer cannot reach the span data of the layer directly.
+/// `tracing` lets it ask the subscriber of the span for its `Registry`, where that
+/// data lives. This works with every subscriber built on
+/// `tracing_subscriber::registry()`.
+fn with_registry_span<R, F>(span: &Span, f: F) -> Option<R>
+where
+    F: for<'a> FnOnce(SpanRef<'a, Registry>) -> Option<R>,
+{
+    span.with_subscriber(|(id, dispatch)| f(dispatch.downcast_ref::<Registry>()?.span(id)?))
+        .flatten()
+}
+
+/// Runs `f` with the Flare data of a span.
 fn with_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option<R> {
-    span.with_subscriber(|(id, dispatch)| {
-        let registry = dispatch.downcast_ref::<Registry>()?;
-        let span = registry.span(id)?;
-        let mut extensions = span.extensions_mut();
-        extensions.get_mut::<SpanData>().map(f)
+    with_registry_span(span, |span| {
+        span.extensions_mut().get_mut::<SpanData>().map(f)
     })
-    .flatten()
 }
 
 /// Like [`with_span_data`], but a span without Flare data hands over to its
@@ -212,16 +218,22 @@ fn with_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option
 /// [`FlareLayer::spans`](crate::FlareLayer::spans) has no data, so a report or an
 /// outgoing request inside it belongs to that parent.
 fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option<R> {
-    span.with_subscriber(|(id, dispatch)| {
-        let registry = dispatch.downcast_ref::<Registry>()?;
-        let span = registry
-            .span(id)?
+    with_registry_span(span, |span| {
+        let span = span
             .scope()
             .find(|span| span.extensions().get::<SpanData>().is_some())?;
-        let mut extensions = span.extensions_mut();
-        extensions.get_mut::<SpanData>().map(f)
+
+        span.extensions_mut().get_mut::<SpanData>().map(f)
     })
-    .flatten()
+}
+
+/// Like [`with_closest_span_data`], but `f` only reads the data. This takes a read
+/// lock, so other threads can read the same span at the same time.
+fn read_closest_span_data<R, F: Fn(&SpanData) -> R>(span: &Span, f: F) -> Option<R> {
+    with_registry_span(span, |span| {
+        span.scope()
+            .find_map(|span| span.extensions().get::<SpanData>().map(&f))
+    })
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -118,22 +118,19 @@ impl Client {
     /// no API key is set, when no transport is set, or when the operating system
     /// does not start the worker thread.
     pub fn start(mut config: Config) -> Result<Self, StartError> {
-        let api_key = config
-            .api_key_if_set()
-            .map(str::to_owned)
-            .ok_or(StartError::NoApiKey)?;
+        let api_key = config.api_key.take().ok_or(StartError::NoApiKey)?;
         let transport = config.transport.take().ok_or(StartError::NoTransport)?;
 
-        let worker = Worker::new(&config, transport, &api_key);
+        let worker = Worker::new(&config, transport, api_key);
         let (sender, messages) = mpsc::sync_channel(config.queue_capacity);
-        let (stop_signal, stopped) = mpsc::sync_channel(1);
+        let (stopped_sender, stopped) = mpsc::sync_channel(1);
 
         let handle = thread::Builder::new()
             .name(WORKER_THREAD_NAME.to_owned())
             .spawn(move || {
                 IS_WORKER_THREAD.set(true);
                 worker.run(&messages);
-                let _ = stop_signal.send(());
+                let _ = stopped_sender.send(());
             })
             .map_err(StartError::Spawn)?;
 
@@ -301,10 +298,14 @@ impl Client {
     /// Same as [`Client::flush`], but with an end time instead of a duration.
     /// Returns an error when the flush request could not be queued.
     fn flush_until(&self, deadline: Instant) -> Result<bool, QueueError> {
-        let (done, finished) = mpsc::sync_channel(1);
-        self.send_until(Message::Flush(FlushWaiter { done, deadline }), deadline)?;
+        let (flushed_sender, flushed) = mpsc::sync_channel(1);
+        let waiter = FlushWaiter {
+            flushed_sender,
+            deadline,
+        };
+        self.send_until(Message::Flush(waiter), deadline)?;
 
-        Ok(finished
+        Ok(flushed
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or(false))
     }
@@ -329,17 +330,18 @@ impl Client {
 
         let _ = self.sender.try_send(Message::Shutdown);
 
-        let worker = self
+        let Some(worker) = self
             .worker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .take()
+        else {
+            return;
+        };
 
-        if let Some(worker) = worker {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if worker.stopped.recv_timeout(remaining).is_ok() {
-                let _ = worker.handle.join();
-            }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if worker.stopped.recv_timeout(remaining).is_ok() {
+            let _ = worker.handle.join();
         }
     }
 }
@@ -380,10 +382,21 @@ pub fn is_worker_thread() -> bool {
 
 /// Returns the global client, or `None` when Flare isn't running.
 pub fn current() -> Option<Arc<Client>> {
-    CLIENT
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    read_client().clone()
+}
+
+/// Locks the global client for reading.
+///
+/// A panic in another thread poisons the lock. The client inside stays valid, so
+/// Flare keeps using it.
+fn read_client() -> RwLockReadGuard<'static, Option<Arc<Client>>> {
+    CLIENT.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Locks the global client for writing. A poisoned lock is fine here, for the
+/// same reason as in [`read_client`].
+fn write_client() -> RwLockWriteGuard<'static, Option<Arc<Client>>> {
+    CLIENT.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Returns the global client, unless this is the worker thread.
@@ -418,10 +431,7 @@ pub fn init(config: Config) -> Guard {
         }
     };
 
-    CLIENT
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone_from(&client);
+    write_client().clone_from(&client);
 
     Guard { client }
 }
@@ -460,7 +470,7 @@ impl Drop for Guard {
         };
 
         {
-            let mut installed = CLIENT.write().unwrap_or_else(PoisonError::into_inner);
+            let mut installed = write_client();
             // When `init` was called again, the global client is a newer one.
             // Only remove the global client when it is still ours.
             if installed
@@ -531,6 +541,33 @@ mod tests {
             .map_or(0, Vec::len)
     }
 
+    /// Returns the resource attribute `key` of the first request, as JSON.
+    fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
+        let body = json(&transport.requests()[0]);
+
+        body["resourceLogs"][0]["resource"]["attributes"]
+            .as_array()?
+            .iter()
+            .find(|attribute| attribute["key"] == key)
+            .map(|attribute| attribute["value"].clone())
+    }
+
+    fn content_type(request: &Request) -> Option<&str> {
+        request
+            .headers
+            .iter()
+            .find(|(name, _)| *name == "content-type")
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn report() -> Report {
+        Report::new(
+            "my_app::PaymentFailed",
+            "payment failed",
+            std::panic::Location::caller(),
+        )
+    }
+
     #[test]
     fn is_disabled_without_an_api_key() {
         let transport = FakeTransport::default();
@@ -573,17 +610,6 @@ mod tests {
         assert!(client.flush(WAIT));
         let counts: Vec<usize> = transport.requests().iter().map(record_count).collect();
         assert_eq!(counts, [3]);
-    }
-
-    /// Returns the resource attribute `key` of the first request, as JSON.
-    fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
-        let body = json(&transport.requests()[0]);
-
-        body["resourceLogs"][0]["resource"]["attributes"]
-            .as_array()?
-            .iter()
-            .find(|attribute| attribute["key"] == key)
-            .map(|attribute| attribute["value"].clone())
     }
 
     #[test]
@@ -664,14 +690,6 @@ mod tests {
         let headers = &transport.requests()[0].headers;
         assert!(headers.contains(&("x-api-token", "secret".to_owned())));
         assert!(headers.contains(&("content-type", "application/json".to_owned())));
-    }
-
-    fn content_type(request: &Request) -> Option<&str> {
-        request
-            .headers
-            .iter()
-            .find(|(name, _)| *name == "content-type")
-            .map(|(_, value)| value.as_str())
     }
 
     #[test]
@@ -1007,14 +1025,6 @@ mod tests {
             .unwrap();
 
         assert!(!is_worker);
-    }
-
-    fn report() -> Report {
-        Report::new(
-            "my_app::PaymentFailed",
-            "payment failed",
-            std::panic::Location::caller(),
-        )
     }
 
     #[test]

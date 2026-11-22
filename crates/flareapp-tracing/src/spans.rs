@@ -2,6 +2,7 @@
 //! OTLP span.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,8 +31,9 @@ const MAX_EVENTS: usize = 128;
 /// [`SpanData::expect_query`].
 const MAX_EXPECTED_QUERIES: usize = 32;
 
-/// Bit 0 of the OTLP span `flags`: the W3C flag that says the trace is sampled.
-const FLAG_SAMPLED: u32 = 0x01;
+/// The W3C flag that says the trace is sampled. It is bit 0 of the flags in a
+/// `traceparent` header, and of the OTLP span `flags`.
+pub(crate) const FLAG_SAMPLED: u32 = 0x01;
 
 /// Bit 8 of the OTLP span `flags`. It says that bit 9 is filled in.
 const FLAG_HAS_IS_REMOTE: u32 = 0x100;
@@ -104,7 +106,7 @@ pub(crate) struct SpanData {
     pub(crate) trace: Arc<TraceBuffer>,
     /// Queries of `flareapp-sqlx` that run inside this span, with the id of their
     /// query span. See [`SpanData::expect_query`].
-    expected_queries: Vec<(String, SpanId)>,
+    expected_queries: VecDeque<(String, SpanId)>,
     /// The details that become the OTLP span. `None` when the span isn't sent.
     recording: Option<Recording>,
 }
@@ -173,7 +175,7 @@ impl SpanData {
                 nested_entry_point: None,
             },
             trace,
-            expected_queries: Vec::new(),
+            expected_queries: VecDeque::new(),
             recording: Some(Recording::new(trace_id, span_id, None, attributes)),
         }
     }
@@ -209,7 +211,7 @@ impl SpanData {
                 parent_span_id: parent.span_id,
             },
             trace: Arc::clone(&parent.trace),
-            expected_queries: Vec::new(),
+            expected_queries: VecDeque::new(),
             recording: records.then(|| {
                 Recording::new(parent.trace_id, span_id, Some(parent.span_id), attributes)
             }),
@@ -270,12 +272,20 @@ impl SpanData {
         }
     }
 
+    /// Returns the recording of a sampled span. A root span records also when it
+    /// is not sampled, see [`SpanData::root`], so span events check `sampled`
+    /// first.
+    fn sampled_recording(&mut self) -> Option<&mut Recording> {
+        if !self.sampled {
+            return None;
+        }
+
+        self.recording.as_mut()
+    }
+
     /// Adds a log line as a `log` span event.
     pub(crate) fn add_log_event(&mut self, line: &LogLine) {
-        if !self.sampled {
-            return;
-        }
-        let Some(recording) = &mut self.recording else {
+        let Some(recording) = self.sampled_recording() else {
             return;
         };
 
@@ -298,19 +308,14 @@ impl SpanData {
     /// Adds a report as an `exception` span event. An unhandled report, like a
     /// panic, also marks the span as failed.
     pub(crate) fn add_exception(&mut self, report: &Report) {
-        if !self.sampled {
-            return;
-        }
-        let Some(recording) = &mut self.recording else {
+        let Some(recording) = self.sampled_recording() else {
             return;
         };
 
-        recording.add_event(
-            format!("Exception - {}", report.exception_class()),
+        recording.add_exception_event(
+            report.exception_class(),
+            report.message(),
             vec![
-                KeyValue::new("flare.span_event_type", "exception"),
-                KeyValue::new("exception.type", report.exception_class().to_owned()),
-                KeyValue::new("exception.message", report.message().to_owned()),
                 KeyValue::new("exception.handled", report.handled()),
                 KeyValue::new("exception.id", report.id().to_string()),
             ],
@@ -324,21 +329,11 @@ impl SpanData {
     /// Adds an error that the span's code caught, like a failed database query,
     /// as an `exception` span event, and marks the span as failed.
     pub(crate) fn add_error(&mut self, exception_type: &str, message: &str) {
-        if !self.sampled {
-            return;
-        }
-        let Some(recording) = &mut self.recording else {
+        let Some(recording) = self.sampled_recording() else {
             return;
         };
 
-        recording.add_event(
-            format!("Exception - {exception_type}"),
-            vec![
-                KeyValue::new("flare.span_event_type", "exception"),
-                KeyValue::new("exception.type", exception_type.to_owned()),
-                KeyValue::new("exception.message", message.to_owned()),
-            ],
-        );
+        recording.add_exception_event(exception_type, message, Vec::new());
         recording.mark_error(message);
     }
 
@@ -349,9 +344,9 @@ impl SpanData {
     /// nothing takes them out again.
     pub(crate) fn expect_query(&mut self, sql: String, span_id: SpanId) {
         if self.expected_queries.len() >= MAX_EXPECTED_QUERIES {
-            self.expected_queries.remove(0);
+            self.expected_queries.pop_front();
         }
-        self.expected_queries.push((sql, span_id));
+        self.expected_queries.push_back((sql, span_id));
     }
 
     /// Takes out a query that [`SpanData::expect_query`] remembered, and returns
@@ -362,7 +357,9 @@ impl SpanData {
             .iter()
             .position(|(expected, _)| expected == sql)?;
 
-        Some(self.expected_queries.remove(index).1)
+        self.expected_queries
+            .remove(index)
+            .map(|(_, span_id)| span_id)
     }
 
     /// Returns `true` when the span describes a database call, because it has
@@ -490,15 +487,11 @@ impl Recording {
     ) -> Self {
         let metadata = attributes.metadata();
         let mut recording = Self {
-            span: Span::new(
-                trace_id,
-                span_id,
+            span: Span {
                 parent_span_id,
-                metadata.name(),
-                SpanKind::Internal,
-                now_unix_nanos(),
-                0,
-            ),
+                start_time_unix_nano: now_unix_nanos(),
+                ..Span::new(trace_id, span_id, metadata.name(), SpanKind::Internal)
+            },
             status_is_explicit: false,
         };
 
@@ -580,6 +573,19 @@ impl Recording {
             .push(Event::new(now_unix_nanos(), name, attributes));
     }
 
+    /// Adds an `exception` span event with the type and the message of an error.
+    /// `extra` attributes come after those two.
+    fn add_exception_event(&mut self, exception_type: &str, message: &str, extra: Vec<KeyValue>) {
+        let mut attributes = vec![
+            KeyValue::new("flare.span_event_type", "exception"),
+            KeyValue::new("exception.type", exception_type.to_owned()),
+            KeyValue::new("exception.message", message.to_owned()),
+        ];
+        attributes.extend(extra);
+
+        self.add_event(format!("Exception - {exception_type}"), attributes);
+    }
+
     fn mark_error(&mut self, message: &str) {
         if self.status_is_explicit || self.span.status.code == StatusCode::Error {
             return;
@@ -649,23 +655,32 @@ impl Recording {
 
 /// Parses an `otel.kind` value in any case, like `server` or `Consumer`.
 pub(crate) fn parse_kind(kind: &str) -> Option<SpanKind> {
-    match kind.to_ascii_lowercase().as_str() {
-        "internal" => Some(SpanKind::Internal),
-        "server" => Some(SpanKind::Server),
-        "client" => Some(SpanKind::Client),
-        "producer" => Some(SpanKind::Producer),
-        "consumer" => Some(SpanKind::Consumer),
-        _ => None,
-    }
+    const KINDS: [(&str, SpanKind); 5] = [
+        ("internal", SpanKind::Internal),
+        ("server", SpanKind::Server),
+        ("client", SpanKind::Client),
+        ("producer", SpanKind::Producer),
+        ("consumer", SpanKind::Consumer),
+    ];
+
+    KINDS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(kind))
+        .map(|&(_, span_kind)| span_kind)
 }
 
+/// Parses an `otel.status_code` value in any case, like `error` or `Ok`.
 fn parse_status_code(code: &str) -> Option<StatusCode> {
-    match code.to_ascii_lowercase().as_str() {
-        "unset" => Some(StatusCode::Unset),
-        "ok" => Some(StatusCode::Ok),
-        "error" => Some(StatusCode::Error),
-        _ => None,
-    }
+    const CODES: [(&str, StatusCode); 3] = [
+        ("unset", StatusCode::Unset),
+        ("ok", StatusCode::Ok),
+        ("error", StatusCode::Error),
+    ];
+
+    CODES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(code))
+        .map(|&(_, status_code)| status_code)
 }
 
 #[cfg(test)]
@@ -677,11 +692,8 @@ mod tests {
             span: Span::new(
                 TraceId::random(),
                 SpanId::random(),
-                None,
                 "checkout",
                 SpanKind::Internal,
-                0,
-                0,
             ),
             status_is_explicit: false,
         }
@@ -697,7 +709,7 @@ mod tests {
                 nested_entry_point: None,
             },
             trace: Arc::new(TraceBuffer::new()),
-            expected_queries: Vec::new(),
+            expected_queries: VecDeque::new(),
             recording: Some(recording()),
         }
     }
