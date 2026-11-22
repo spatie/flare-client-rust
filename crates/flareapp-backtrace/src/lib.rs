@@ -779,11 +779,7 @@ mod tests {
    1: my_app::main
    2: flareapp::report_error
 ";
-        let backtrace = Box::new(TextBacktrace {
-            text: text.to_owned(),
-            current_dir: None,
-            frames: FrameBuilder { app_crates: vec![] },
-        });
+        let backtrace = text_backtrace(text, None);
 
         let frames = backtrace.resolve(&located_frame("src/main.rs", 1)).frames;
 
@@ -907,11 +903,10 @@ mod tests {
 
     #[test]
     fn relative_paths_of_std_backtraces_become_full_paths() {
-        let backtrace = Box::new(TextBacktrace {
-            text: "   0: my_app::load_config\n             at ./src/main.rs:12:9\n".to_owned(),
-            current_dir: Some(PathBuf::from("/app")),
-            frames: FrameBuilder { app_crates: vec![] },
-        });
+        let backtrace = text_backtrace(
+            "   0: my_app::load_config\n             at ./src/main.rs:12:9\n",
+            Some("/app"),
+        );
 
         let frames = backtrace.resolve(&located_frame("src/main.rs", 12)).frames;
 
@@ -987,13 +982,7 @@ mod tests {
    2: my_app::load_config
              at /app/src/main.rs:12:9
 ";
-        let backtrace = Box::new(TextBacktrace {
-            text: text.to_owned(),
-            current_dir: None,
-            frames: FrameBuilder {
-                app_crates: vec!["my_app".to_owned()],
-            },
-        });
+        let backtrace = text_backtrace(text, None);
 
         let frames = backtrace.resolve(&located_frame("src/main.rs", 1)).frames;
 
@@ -1053,11 +1042,7 @@ mod tests {
 
     #[test]
     fn text_backtraces_have_no_addresses_or_debug_images() {
-        let backtrace = Box::new(TextBacktrace {
-            text: "   0: my_app::load_config\n".to_owned(),
-            current_dir: None,
-            frames: FrameBuilder { app_crates: vec![] },
-        });
+        let backtrace = text_backtrace("   0: my_app::load_config\n", None);
 
         let stack_trace = backtrace.resolve(&located_frame("src/main.rs", 1));
 
@@ -1174,6 +1159,15 @@ mod tests {
 
     fn no_app_crates() -> FrameBuilder {
         FrameBuilder { app_crates: vec![] }
+    }
+
+    /// Returns a text stack trace that marks no crate as application code.
+    fn text_backtrace(text: &str, current_dir: Option<&str>) -> Box<TextBacktrace> {
+        Box::new(TextBacktrace {
+            text: text.to_owned(),
+            current_dir: current_dir.map(PathBuf::from),
+            frames: no_app_crates(),
+        })
     }
 
     #[test]
