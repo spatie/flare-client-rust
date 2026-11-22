@@ -53,8 +53,9 @@ pub struct Response {
     /// How long the server asks us to wait before trying again. Comes from the
     /// `Retry-After` header.
     pub retry_after: Option<Duration>,
-    /// The response body. Only used for debug output.
-    pub body: String,
+    /// The response body. In debug mode, Flare reads the partial success of an
+    /// OTLP response from it, and prints the body of a failed request.
+    pub body: Vec<u8>,
 }
 
 impl Response {
@@ -63,7 +64,7 @@ impl Response {
         Self {
             status,
             retry_after: None,
-            body: String::new(),
+            body: Vec::new(),
         }
     }
 
@@ -77,8 +78,9 @@ impl Response {
         self
     }
 
-    /// Sets the response body.
-    pub fn with_body<S: Into<String>>(mut self, body: S) -> Self {
+    /// Sets the response body. It takes bytes, so a protobuf body works too, and
+    /// also a `String` or a `&str`.
+    pub fn with_body<B: Into<Vec<u8>>>(mut self, body: B) -> Self {
         self.body = body.into();
 
         self

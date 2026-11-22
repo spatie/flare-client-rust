@@ -25,6 +25,7 @@ mod common;
 mod ids;
 mod logs;
 mod protobuf;
+mod response;
 mod trace;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +34,7 @@ pub use common::{AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueL
 pub use ids::{SpanId, TraceId, parse_hex};
 pub use logs::{LogRecord, ScopeLogs, Severity, encode_logs_json};
 pub use protobuf::{encode_logs_protobuf, encode_traces_protobuf};
+pub use response::{ExportKind, PartialSuccess, partial_success_json, partial_success_protobuf};
 pub use trace::{Event, Link, Span, SpanKind, Status, StatusCode, encode_traces_json};
 
 /// Returns the current time in nanoseconds since 1 January 1970, the Unix epoch.

@@ -4,7 +4,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Instant;
 
-use flareapp_otlp::{InstrumentationScope, KeyValue, Resource};
+use flareapp_otlp::{ExportKind, InstrumentationScope, KeyValue, PartialSuccess, Resource};
 
 use super::batcher::{Batchable, Batcher};
 use super::retry::{Outcome, classify};
@@ -165,11 +165,18 @@ impl Exporter {
 
         if self.debug {
             match (&result, &outcome) {
-                (Ok(response), Outcome::Sent) if response.body.contains("partialSuccess") => {
-                    flare_debug!(true, WARN, "{signal:?} partly rejected: {}", response.body);
-                }
                 (Ok(response), Outcome::Sent) => {
-                    flare_debug!(true, DEBUG, "sent {signal:?} ({})", response.status);
+                    if let Some(partial) = self.partial_success(signal, &response.body) {
+                        flare_debug!(
+                            true,
+                            WARN,
+                            "{signal:?} partly rejected: {} rejected. {}",
+                            partial.rejected,
+                            partial.message
+                        );
+                    } else {
+                        flare_debug!(true, DEBUG, "sent {signal:?} ({})", response.status);
+                    }
                 }
                 (Ok(response), Outcome::Rejected) => {
                     flare_debug!(
@@ -177,7 +184,7 @@ impl Exporter {
                         ERROR,
                         "{signal:?} failed with {}: {}",
                         response.status,
-                        response.body
+                        String::from_utf8_lossy(&response.body)
                     );
                 }
                 (Ok(response), _) => {
@@ -186,7 +193,7 @@ impl Exporter {
                         WARN,
                         "{signal:?} failed with {}: {}",
                         response.status,
-                        response.body
+                        String::from_utf8_lossy(&response.body)
                     );
                 }
                 (Err(error), _) => flare_debug!(true, WARN, "{signal:?} failed: {error}"),
@@ -194,6 +201,21 @@ impl Exporter {
         }
 
         outcome
+    }
+
+    /// Reads the partial success from the body of an OTLP response. The response
+    /// to an error report has none, because error reports are not OTLP.
+    fn partial_success(&self, signal: Signal, body: &[u8]) -> Option<PartialSuccess> {
+        let kind = match signal {
+            Signal::Logs => ExportKind::Logs,
+            Signal::Traces => ExportKind::Traces,
+            Signal::Errors => return None,
+        };
+
+        match self.protocol {
+            OtlpProtocol::HttpProtobuf => flareapp_otlp::partial_success_protobuf(kind, body),
+            OtlpProtocol::HttpJson => flareapp_otlp::partial_success_json(kind, body),
+        }
     }
 }
 
@@ -219,6 +241,32 @@ mod tests {
         let config = Config::new().otlp_protocol(OtlpProtocol::HttpJson);
 
         Exporter::new(&config, Arc::new(FakeTransport::default()), "key")
+    }
+
+    #[test]
+    fn reads_the_partial_success_of_a_protobuf_response() {
+        // The protobuf encoding of a logs response with 2 rejected log records.
+        let body = [0x0a, 0x02, 0x08, 0x02];
+
+        let partial = exporter().partial_success(Signal::Logs, &body);
+
+        assert_eq!(partial.map(|partial| partial.rejected), Some(2));
+    }
+
+    #[test]
+    fn reads_the_partial_success_of_a_json_response() {
+        let body = br#"{"partialSuccess":{"rejectedSpans":"1"}}"#;
+
+        let partial = json_exporter().partial_success(Signal::Traces, body);
+
+        assert_eq!(partial.map(|partial| partial.rejected), Some(1));
+    }
+
+    #[test]
+    fn error_reports_have_no_partial_success() {
+        let body = br#"{"partialSuccess":{"rejectedLogRecords":"1"}}"#;
+
+        assert_eq!(json_exporter().partial_success(Signal::Errors, body), None);
     }
 
     #[test]
