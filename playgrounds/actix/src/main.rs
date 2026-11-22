@@ -6,7 +6,6 @@ use std::error::Error;
 use std::fmt;
 
 use actix_web::{App, HttpResponse, HttpServer, ResponseError, web};
-use flareapp::sqlx::Pool;
 use serde_json::json;
 use sqlx::Sqlite;
 use sqlx::sqlite::SqlitePoolOptions;
@@ -14,6 +13,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
 
 use flareapp::User;
+use flareapp::sqlx::Pool;
 
 /// Loads `playgrounds/actix/.env` before Flare reads its `FLARE_*` variables.
 fn flare_config() -> flareapp::Config {
