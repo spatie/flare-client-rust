@@ -124,10 +124,7 @@ pub(crate) fn is_same_place(frame: &Frame, location: &Frame) -> bool {
 }
 
 fn is_internal(name: &str, file: Option<&Path>) -> bool {
-    // Methods show up as `<backtrace::Backtrace>::create` or
-    // `<&&flareapp::main_error::MainError<E> as …>::report`, so ignore the leading
-    // `<` and `&`.
-    let path = name.trim_start_matches(['<', '&']);
+    let path = without_type_prefix(name);
 
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
         || INTERNAL_CRATES.contains(&crate_name(name))
@@ -187,9 +184,16 @@ fn is_internal_file(file: &Path) -> bool {
 
 /// Returns the crate a function belongs to: the first part of its name.
 fn crate_name(name: &str) -> &str {
-    let name = name.trim_start_matches(['<', '&']);
+    let name = without_type_prefix(name);
 
     name.split("::").next().unwrap_or(name)
+}
+
+/// Returns the function name without the `<` and `&` characters at its start.
+/// Methods have names like `<backtrace::Backtrace>::create` or
+/// `<&&flareapp::main_error::MainError<E> as …>::report`.
+pub(crate) fn without_type_prefix(name: &str) -> &str {
+    name.trim_start_matches(['<', '&'])
 }
 
 /// Decides whether a frame is your code. The file decides first: code in the

@@ -9,7 +9,9 @@ use backtrace::BacktraceSymbol;
 use flareapp_core::{Frame, ResolveFrames, StackTrace};
 
 use crate::debug_images::debug_images;
-use crate::frames::{FrameBuilder, StackFunction, UNKNOWN, is_same_place, with_location_on_top};
+use crate::frames::{
+    FrameBuilder, StackFunction, UNKNOWN, is_same_place, with_location_on_top, without_type_prefix,
+};
 
 /// Function name prefixes of standard library frames that start a panic and call
 /// the panic hook. They always sit right on top of the code that panicked.
@@ -139,7 +141,7 @@ fn panic_start(functions: &[StackFunction<'_>]) -> usize {
 
 /// Whether a function is part of the standard library code that starts a panic.
 fn starts_panic(name: &str) -> bool {
-    let path = name.trim_start_matches(['<', '&']);
+    let path = without_type_prefix(name);
 
     PANIC_START_PREFIXES
         .iter()
