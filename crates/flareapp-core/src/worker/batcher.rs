@@ -160,10 +160,13 @@ pub(super) struct Batcher<T> {
     last_sent: Option<Instant>,
     /// How many times, and how long after, a failed batch is tried again.
     retry_policy: RetryPolicy,
-    /// How many of the oldest records the current flush still waits for. The
-    /// batcher sends these records without waiting for the batch interval.
-    /// Records that arrive after the flush wait for the interval as usual.
-    flush_remaining: usize,
+    /// How many records the batcher removed so far. The count includes the
+    /// records that were sent and the records that were dropped.
+    removed: u64,
+    /// The mark of the latest flush. Until `removed` reaches this mark, the
+    /// batcher sends without waiting for the batch interval. Records that arrive
+    /// after the flush wait for the interval as usual.
+    flush_until: u64,
 }
 
 /// The state of a batcher while records wait.
@@ -194,7 +197,8 @@ impl<T: Batchable> Batcher<T> {
             waiting: None,
             last_sent: None,
             retry_policy: config.retry,
-            flush_remaining: 0,
+            removed: 0,
+            flush_until: 0,
         }
     }
 }
@@ -205,10 +209,9 @@ impl<T> Batcher<T> {
     /// When the batcher is full, the oldest record is dropped to make room, and
     /// this function returns `false`.
     pub(super) fn push(&mut self, record: T, now: Instant) -> bool {
-        let mut dropped = false;
-        if self.records.len() >= self.capacity {
-            dropped = self.records.pop_front().is_some();
-            self.flush_remaining = self.flush_remaining.saturating_sub(1);
+        let dropped = self.records.len() >= self.capacity && self.records.pop_front().is_some();
+        if dropped {
+            self.removed += 1;
         }
 
         if self.records.is_empty() {
@@ -223,20 +226,27 @@ impl<T> Batcher<T> {
 
     /// Starts a flush. The records that wait now are sent right away, without the
     /// wait for the batch interval.
-    pub(super) fn flush(&mut self) {
-        self.flush_remaining = self.records.len();
+    ///
+    /// Returns the mark of this flush: the number of removed records at which all
+    /// records of this flush are gone. Give the mark to [`Batcher::is_flushed`].
+    /// Records that arrive later do not change the mark, so a later flush does not
+    /// make an earlier flush wait longer.
+    pub(super) fn flush(&mut self) -> u64 {
+        self.flush_until = self.removed + self.records.len() as u64;
+
+        self.flush_until
     }
 
-    /// Returns `true` when the records of the last flush are sent.
-    pub(super) fn is_flushed(&self) -> bool {
-        self.flush_remaining == 0
+    /// Returns `true` when the records of the flush with this `mark` are sent.
+    pub(super) fn is_flushed(&self, mark: u64) -> bool {
+        self.removed >= mark
     }
 
-    /// Returns `true` when a flush has nothing more to wait for before
-    /// `deadline`: its records are sent, or their next try is planned at or after
-    /// `deadline`.
-    pub(super) fn is_flush_done_by(&self, deadline: Instant) -> bool {
-        self.is_flushed()
+    /// Returns `true` when the flush with this `mark` has nothing more to wait
+    /// for before `deadline`: its records are sent, or their next try is planned
+    /// at or after `deadline`.
+    pub(super) fn is_flush_done_by(&self, mark: u64, deadline: Instant) -> bool {
+        self.is_flushed(mark)
             || self
                 .waiting
                 .as_ref()
@@ -254,7 +264,7 @@ impl<T> Batcher<T> {
             return Some(retry.not_before);
         }
 
-        if self.flush_remaining > 0 {
+        if !self.is_flushed(self.flush_until) {
             return Some(waiting.since);
         }
 
@@ -286,7 +296,7 @@ impl<T> Batcher<T> {
     pub(super) fn remove(&mut self, count: usize, now: Instant) {
         let count = count.min(self.records.len());
         self.records.drain(..count);
-        self.flush_remaining = self.flush_remaining.saturating_sub(count);
+        self.removed += count as u64;
         self.last_sent = Some(now);
         self.waiting = (!self.records.is_empty()).then_some(Waiting {
             since: now,
@@ -387,14 +397,14 @@ mod tests {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
-        batcher.flush();
+        let mark = batcher.flush();
         batcher.push(log("two"), now);
 
         let sent = batcher.batch().len();
         batcher.remove(sent, now);
         batcher.push(log("three"), now);
 
-        assert!(batcher.is_flushed());
+        assert!(batcher.is_flushed(mark));
         assert_eq!(batcher.next_send_at(), Some(now + secs(5)));
     }
 
@@ -403,13 +413,13 @@ mod tests {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
-        batcher.flush();
+        let mark = batcher.flush();
 
         for index in 0..5 {
             batcher.push(log(&index.to_string()), now);
         }
 
-        assert!(batcher.is_flushed());
+        assert!(batcher.is_flushed(mark));
     }
 
     #[test]
@@ -483,14 +493,14 @@ mod tests {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
-        batcher.flush();
+        let mark = batcher.flush();
 
-        assert!(!batcher.is_flush_done_by(now + secs(2)));
+        assert!(!batcher.is_flush_done_by(mark, now + secs(2)));
 
         batcher.schedule_retry(now, Some(secs(60)));
 
-        assert!(batcher.is_flush_done_by(now + secs(2)));
-        assert!(!batcher.is_flush_done_by(now + secs(61)));
+        assert!(batcher.is_flush_done_by(mark, now + secs(2)));
+        assert!(!batcher.is_flush_done_by(mark, now + secs(61)));
     }
 
     /// Encodes the logs and returns the `scopeLogs` array of the JSON body.
