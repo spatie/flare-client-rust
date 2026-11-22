@@ -11,7 +11,7 @@ use flareapp_otlp::{
 
 use super::retry::RetryPolicy;
 use crate::config::{Config, OtlpProtocol};
-use crate::report::{Report, encode_report};
+use crate::report::ResolvedReport;
 use crate::time::later;
 use crate::transport::Signal;
 
@@ -98,7 +98,7 @@ fn by_target<'a>(scope: &InstrumentationScope, logs: &'a [Log]) -> Vec<ScopeLogs
 }
 
 // Error reports go out right away, one per request.
-impl Batchable for Report {
+impl Batchable for ResolvedReport {
     const SIGNAL: Signal = Signal::Errors;
     const MIN_INTERVAL: Duration = Duration::ZERO;
     const BATCH_SIZE: Option<usize> = Some(1);
@@ -112,7 +112,7 @@ impl Batchable for Report {
     ) -> serde_json::Result<Vec<u8>> {
         records
             .first()
-            .map_or_else(|| Ok(Vec::new()), |report| encode_report(report, resource))
+            .map_or_else(|| Ok(Vec::new()), |report| report.encode(resource))
     }
 
     fn content_type(_protocol: OtlpProtocol) -> &'static str {

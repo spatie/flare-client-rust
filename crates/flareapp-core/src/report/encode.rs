@@ -13,7 +13,7 @@ use serde_json::{Map, Number, Value};
 
 use flareapp_otlp::{AnyValue, Resource};
 
-use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report};
+use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report, ResolvedReport};
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::scope::{Breadcrumb, Glow};
@@ -86,47 +86,51 @@ struct EventPayload {
     attributes: Map<String, Value>,
 }
 
-/// Encodes a report as the JSON body for `/v1/errors`.
-///
-/// When the body is bigger than [`MAX_REPORT_BYTES`], it keeps only the first
-/// frames and the start of the message, and then drops the timeline. The body can
-/// still be too big, for example when the context is very large.
-pub(crate) fn encode_report(report: &Report, resource: &Resource) -> serde_json::Result<Vec<u8>> {
-    let mut payload = ReportPayload {
-        exception_class: exception_class(&report.exception_class),
-        message: Cow::Borrowed(&report.message),
-        seen_at_unix_nano: report.seen_at_unix_nano,
-        stacktrace: report.frames().iter().map(frame_payload).collect(),
-        events: events(report),
-        attributes: attributes(report, resource),
-        handled: report.handled,
-        tracking_uuid: report.id.to_string(),
-        level: report.level.map(Level::as_str),
-        is_log: report.is_log,
-        application_path: report.application_path.as_deref(),
-        debug_images: report
-            .debug_images()
-            .iter()
-            .map(debug_image_payload)
-            .collect(),
-    };
+impl ResolvedReport {
+    /// Encodes the report as the JSON body for `/v1/errors`.
+    ///
+    /// When the body is bigger than [`MAX_REPORT_BYTES`], this function keeps only
+    /// the first frames and the start of the message, and then drops the
+    /// timeline. The body can still be too big, for example when the context is
+    /// very large.
+    pub(crate) fn encode(&self, resource: &Resource) -> serde_json::Result<Vec<u8>> {
+        let report = &self.report;
+        let mut payload = ReportPayload {
+            exception_class: exception_class(&report.exception_class),
+            message: Cow::Borrowed(&report.message),
+            seen_at_unix_nano: report.seen_at_unix_nano,
+            stacktrace: self.frames().iter().map(frame_payload).collect(),
+            events: events(report),
+            attributes: attributes(report, resource),
+            handled: report.handled,
+            tracking_uuid: report.id.to_string(),
+            level: report.level.map(Level::as_str),
+            is_log: report.is_log,
+            application_path: report.application_path.as_deref(),
+            debug_images: self
+                .debug_images()
+                .iter()
+                .map(debug_image_payload)
+                .collect(),
+        };
 
-    let body = serde_json::to_vec(&payload)?;
-    if body.len() <= MAX_REPORT_BYTES {
-        return Ok(body);
+        let body = serde_json::to_vec(&payload)?;
+        if body.len() <= MAX_REPORT_BYTES {
+            return Ok(body);
+        }
+
+        payload.stacktrace.truncate(MAX_TRIMMED_FRAMES);
+        payload.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
+        let body = serde_json::to_vec(&payload)?;
+        if body.len() <= MAX_REPORT_BYTES {
+            return Ok(body);
+        }
+
+        // The timeline is the last thing to go. Flare still needs the `events` list.
+        payload.events.clear();
+
+        serde_json::to_vec(&payload)
     }
-
-    payload.stacktrace.truncate(MAX_TRIMMED_FRAMES);
-    payload.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
-    let body = serde_json::to_vec(&payload)?;
-    if body.len() <= MAX_REPORT_BYTES {
-        return Ok(body);
-    }
-
-    // The timeline is the last thing to go. Flare still needs the `events` list.
-    payload.events.clear();
-
-    serde_json::to_vec(&payload)
 }
 
 fn frame_payload(frame: &Frame) -> FramePayload<'_> {
@@ -330,13 +334,16 @@ mod tests {
         report
     }
 
-    fn encode(report: &Report) -> Value {
-        serde_json::from_slice(&encode_report(report, &resource()).unwrap()).unwrap()
+    /// Resolves the frames of the report, and returns the JSON that Flare gets.
+    fn encode(report: Report) -> Value {
+        let body = report.resolve_frames().encode(&resource()).unwrap();
+
+        serde_json::from_slice(&body).unwrap()
     }
 
     #[test]
     fn reports_match_the_snapshot() {
-        let mut json = encode(&report());
+        let mut json = encode(report());
         // These values change on every run.
         for (pointer, placeholder) in [
             ("/seenAtUnixNano", "[time]"),
@@ -358,7 +365,7 @@ mod tests {
 
     #[test]
     fn sends_what_the_backend_requires() {
-        let json = encode(&report());
+        let json = encode(report());
 
         assert_eq!(json["exceptionClass"], "my_app::OrderFailed");
         assert_eq!(json["message"], "order 7 failed");
@@ -374,7 +381,7 @@ mod tests {
 
     #[test]
     fn frames_use_flare_field_names() {
-        let frame = &encode(&report())["stacktrace"][0];
+        let frame = &encode(report())["stacktrace"][0];
 
         assert_eq!(
             *frame,
@@ -414,9 +421,8 @@ mod tests {
     fn stripped_report() -> Value {
         let mut report = report();
         report.set_frames(StrippedStack);
-        report.resolve_frames();
 
-        encode(&report)
+        encode(report)
     }
 
     #[test]
@@ -446,7 +452,7 @@ mod tests {
         report.set_context("payment", "mollie");
         report.set_attribute("thread.name", "main");
 
-        let attributes = &encode(&report)["attributes"];
+        let attributes = &encode(report)["attributes"];
 
         assert_eq!(attributes["service.name"], "shop");
         assert_eq!(attributes["process.pid"], 42);
@@ -470,7 +476,7 @@ mod tests {
         let mut report = report();
         report.attach(scope, None, None);
 
-        let attributes = &encode(&report)["attributes"];
+        let attributes = &encode(report)["attributes"];
 
         assert_eq!(attributes["http.request.method"], "GET");
     }
@@ -484,7 +490,7 @@ mod tests {
                 .handler_type("axum_route"),
         );
 
-        let attributes = &encode(&report)["attributes"];
+        let attributes = &encode(report)["attributes"];
 
         assert_eq!(attributes["flare.entry_point.type"], "web");
         assert_eq!(
@@ -507,7 +513,7 @@ mod tests {
         report.set_span_entry_point(Some(EntryPoint::queue("send-invoice")));
         report.resolve_entry_point();
 
-        let attributes = &encode(&report)["attributes"];
+        let attributes = &encode(report)["attributes"];
 
         assert_eq!(attributes["flare.entry_point.type"], "queue");
         assert_eq!(attributes["flare.entry_point.value"], "send-invoice");
@@ -517,7 +523,7 @@ mod tests {
     fn messages_have_a_level() {
         let report = Report::from_message("Stock low", Level::Warning, Location::caller());
 
-        let json = encode(&report);
+        let json = encode(report);
 
         assert_eq!(json["exceptionClass"], "Log");
         assert_eq!(json["isLog"], true);
@@ -538,7 +544,7 @@ mod tests {
         let mut report = report();
         report.attach(scope, None, None);
 
-        let event = &encode(&report)["events"][0];
+        let event = &encode(report)["events"][0];
 
         assert_eq!(event["type"], "glow");
         assert!(event["startTimeUnixNano"].is_u64());
@@ -568,7 +574,7 @@ mod tests {
         let mut report = report();
         report.attach(scope, None, None);
 
-        let events = &encode(&report)["events"];
+        let events = &encode(report)["events"];
 
         assert_eq!(events[0]["type"], "glow");
         assert_eq!(events[1]["type"], "log");
@@ -582,13 +588,13 @@ mod tests {
 
     #[test]
     fn empty_exception_classes_get_the_fallback() {
-        let mut report = report();
+        let mut empty = report();
+        empty.set_exception_class("");
+        let mut blank = report();
+        blank.set_exception_class("  ");
 
-        report.set_exception_class("");
-        assert_eq!(encode(&report)["exceptionClass"], "Error");
-
-        report.set_exception_class("  ");
-        assert_eq!(encode(&report)["exceptionClass"], "Error");
+        assert_eq!(encode(empty)["exceptionClass"], "Error");
+        assert_eq!(encode(blank)["exceptionClass"], "Error");
     }
 
     #[test]
@@ -612,9 +618,8 @@ mod tests {
 
         let mut report = report();
         report.set_frames(ManyFrames);
-        report.resolve_frames();
 
-        let body = encode_report(&report, &resource()).unwrap();
+        let body = report.resolve_frames().encode(&resource()).unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();
 
         assert!(body.len() <= MAX_REPORT_BYTES);
@@ -639,7 +644,7 @@ mod tests {
         let mut report = report();
         report.attach(scope, None, None);
 
-        let body = encode_report(&report, &resource()).unwrap();
+        let body = report.resolve_frames().encode(&resource()).unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();
 
         assert!(body.len() <= MAX_REPORT_BYTES);
