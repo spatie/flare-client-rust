@@ -179,26 +179,39 @@ impl LogLine {
     ///
     /// This function sends the report before it records the breadcrumb. That way,
     /// the timeline of the report shows what happened before this line, and not
-    /// this line itself.
+    /// this line itself. The log record comes last, because it takes the message
+    /// and the fields of the line instead of a copy.
     pub fn send(mut self, client: &Client, targets: Targets) {
-        if targets.log {
-            let record = self.to_log_record();
-            // Only the log record needs the target, so it can move out of the line.
-            client.send_log(mem::take(&mut self.target), record);
-        }
         if targets.report {
             client.send_report(self.to_report(client.app_crates()));
         }
         if targets.breadcrumb {
-            self.record_breadcrumb();
+            let message = if targets.log {
+                self.message.clone()
+            } else {
+                mem::take(&mut self.message)
+            };
+            add_log_breadcrumb(message, self.level(), self.context());
+        }
+        if targets.log {
+            // Only the log record needs the target, so it can move out of the line.
+            let target = mem::take(&mut self.target);
+            client.send_log(target, self.into_log_record());
         }
     }
 
     /// Turns the line into an OTLP log record, with the trace context, the source
     /// location, the thread name and the entry point of the work.
     pub fn to_log_record(&self) -> LogRecord {
-        let mut record = LogRecord::new(self.severity, self.message.clone());
-        record.attributes.clone_from(&self.fields);
+        self.clone().into_log_record()
+    }
+
+    /// Turns the line into an OTLP log record, like [`LogLine::to_log_record`].
+    /// This function moves the message, the fields, the file and the entry point
+    /// into the record instead of copying them.
+    fn into_log_record(self) -> LogRecord {
+        let mut record = LogRecord::new(self.severity, self.message);
+        record.attributes = self.fields;
 
         if let Some(trace) = self.trace {
             record.trace_id = Some(trace.trace_id);
@@ -206,10 +219,10 @@ impl LogLine {
             record.flags = u32::from(trace.sampled);
         }
 
-        if let Some(file) = &self.file {
+        if let Some(file) = self.file {
             record
                 .attributes
-                .push(KeyValue::new("code.file.path", file.clone()));
+                .push(KeyValue::new("code.file.path", file));
         }
         if let Some(line) = self.line {
             record
@@ -224,14 +237,12 @@ impl LogLine {
         // Flare lists a log under the handler of its entry point, like the route
         // `GET /users/{id}`.
         let scope = scope_entry_points();
-        let entry_point = EntryPoint::pick(
-            scope.nested,
-            self.entry_point.as_ref().map(Cow::Borrowed),
-            scope.global,
-        );
+        let entry_point =
+            EntryPoint::pick(scope.nested, self.entry_point.map(Cow::Owned), scope.global);
         record.attributes.extend(
             entry_point
-                .attributes()
+                .into_owned()
+                .into_attributes()
                 .into_iter()
                 .map(|(key, value)| KeyValue::new(key, value)),
         );
