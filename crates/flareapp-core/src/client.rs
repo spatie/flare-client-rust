@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -34,8 +35,16 @@ pub fn set_report_listener(listener: fn(&Report)) {
     let _ = REPORT_LISTENER.set(listener);
 }
 
-/// The name of the worker thread.
+/// The name of the worker thread, shown in debuggers and panic messages.
 const WORKER_THREAD_NAME: &str = "flare-worker";
+
+thread_local! {
+    /// `true` on the worker thread. [`is_worker_thread`] reads it.
+    ///
+    /// This is a flag and not a check of the thread name, because an app thread
+    /// can have the same name.
+    static IS_WORKER_THREAD: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Hands telemetry to the worker thread and controls the thread's lifetime.
 ///
@@ -90,6 +99,7 @@ impl Client {
         let spawned = thread::Builder::new()
             .name(WORKER_THREAD_NAME.to_owned())
             .spawn(move || {
+                IS_WORKER_THREAD.set(true);
                 worker.run(&messages);
                 let _ = stop_signal.send(());
             });
@@ -342,7 +352,7 @@ impl fmt::Display for QueueError {
 /// Returns `true` on the worker thread. Integrations use this to skip their work
 /// there: waiting on the worker from the worker itself would hang.
 pub fn is_worker_thread() -> bool {
-    thread::current().name() == Some(WORKER_THREAD_NAME)
+    IS_WORKER_THREAD.try_with(Cell::get).unwrap_or(false)
 }
 
 /// Returns the global client, or `None` when Flare isn't running.
@@ -900,6 +910,46 @@ mod tests {
 
         assert!(client.flush(WAIT));
         assert_eq!(transport.requests().len(), 1);
+    }
+
+    /// Answers `201 Created`, and records whether the last request ran on the
+    /// worker thread.
+    #[derive(Debug, Clone, Default)]
+    struct WorkerThreadCheck {
+        on_worker_thread: Arc<AtomicBool>,
+    }
+
+    impl Transport for WorkerThreadCheck {
+        fn send(&self, _request: &Request) -> Result<Response, TransportError> {
+            self.on_worker_thread
+                .store(is_worker_thread(), Ordering::SeqCst);
+
+            Ok(Response::new(201))
+        }
+    }
+
+    #[test]
+    fn requests_are_sent_on_the_worker_thread() {
+        let check = WorkerThreadCheck::default();
+        let client =
+            Client::start(config(&FakeTransport::default()).transport(check.clone())).unwrap();
+
+        client.send_log("shop", log("one"));
+
+        assert!(client.flush(WAIT));
+        assert!(check.on_worker_thread.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_app_thread_with_the_name_of_the_worker_thread_is_not_the_worker_thread() {
+        let is_worker = thread::Builder::new()
+            .name(WORKER_THREAD_NAME.to_owned())
+            .spawn(is_worker_thread)
+            .unwrap()
+            .join()
+            .unwrap();
+
+        assert!(!is_worker);
     }
 
     fn report() -> Report {
