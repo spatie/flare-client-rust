@@ -541,6 +541,33 @@ mod tests {
             .map_or(0, Vec::len)
     }
 
+    /// Returns the resource attribute `key` of the first request, as JSON.
+    fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
+        let body = json(&transport.requests()[0]);
+
+        body["resourceLogs"][0]["resource"]["attributes"]
+            .as_array()?
+            .iter()
+            .find(|attribute| attribute["key"] == key)
+            .map(|attribute| attribute["value"].clone())
+    }
+
+    fn content_type(request: &Request) -> Option<&str> {
+        request
+            .headers
+            .iter()
+            .find(|(name, _)| *name == "content-type")
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn report() -> Report {
+        Report::new(
+            "my_app::PaymentFailed",
+            "payment failed",
+            std::panic::Location::caller(),
+        )
+    }
+
     #[test]
     fn is_disabled_without_an_api_key() {
         let transport = FakeTransport::default();
@@ -583,17 +610,6 @@ mod tests {
         assert!(client.flush(WAIT));
         let counts: Vec<usize> = transport.requests().iter().map(record_count).collect();
         assert_eq!(counts, [3]);
-    }
-
-    /// Returns the resource attribute `key` of the first request, as JSON.
-    fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
-        let body = json(&transport.requests()[0]);
-
-        body["resourceLogs"][0]["resource"]["attributes"]
-            .as_array()?
-            .iter()
-            .find(|attribute| attribute["key"] == key)
-            .map(|attribute| attribute["value"].clone())
     }
 
     #[test]
@@ -674,14 +690,6 @@ mod tests {
         let headers = &transport.requests()[0].headers;
         assert!(headers.contains(&("x-api-token", "secret".to_owned())));
         assert!(headers.contains(&("content-type", "application/json".to_owned())));
-    }
-
-    fn content_type(request: &Request) -> Option<&str> {
-        request
-            .headers
-            .iter()
-            .find(|(name, _)| *name == "content-type")
-            .map(|(_, value)| value.as_str())
     }
 
     #[test]
@@ -1017,14 +1025,6 @@ mod tests {
             .unwrap();
 
         assert!(!is_worker);
-    }
-
-    fn report() -> Report {
-        Report::new(
-            "my_app::PaymentFailed",
-            "payment failed",
-            std::panic::Location::caller(),
-        )
     }
 
     #[test]
