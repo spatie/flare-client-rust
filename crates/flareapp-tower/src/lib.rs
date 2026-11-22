@@ -46,7 +46,7 @@ use tracing::instrument::Instrumented;
 use tracing::{Instrument, Span};
 
 use flareapp_core::{ScopeFutureExt, WithScope};
-use flareapp_web::RequestDetails;
+use flareapp_web::{ClientAddress, RequestDetails};
 
 /// Creates the Flare middleware.
 pub fn layer() -> RequestLayer {
@@ -245,7 +245,7 @@ fn route<B>(_request: &Request<B>) -> Option<String> {
 /// The IP address of the client, when the app serves with
 /// `into_make_service_with_connect_info::<SocketAddr>()`.
 #[cfg(feature = "axum")]
-fn client_address<B>(request: &Request<B>) -> Option<String> {
+fn client_address<B>(request: &Request<B>) -> Option<ClientAddress> {
     let axum::extract::ConnectInfo(address) = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?;
@@ -254,7 +254,7 @@ fn client_address<B>(request: &Request<B>) -> Option<String> {
 }
 
 #[cfg(not(feature = "axum"))]
-fn client_address<B>(_request: &Request<B>) -> Option<String> {
+fn client_address<B>(_request: &Request<B>) -> Option<ClientAddress> {
     None
 }
 

@@ -13,9 +13,10 @@
 //! URLs are redacted as OpenTelemetry asks: the user name and password, and the
 //! values of signed URL parameters, like `X-Amz-Signature`. See [`redact_url`].
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tracing::Span;
 use tracing::field::Empty;
 
@@ -82,16 +83,60 @@ pub struct RequestDetails {
     pub route: Option<String>,
     /// The `User-Agent` header.
     pub user_agent: Option<String>,
-    /// The IP address of the client, from [`client_address`]. `None` when it is
-    /// unknown or censored.
-    pub client_address: Option<String>,
+    /// The IP address of the client. `None` when the address is unknown, or when
+    /// the app does not send client IP addresses.
+    pub client_address: Option<ClientAddress>,
     /// The `traceparent` header of a caller that continues its trace.
     pub traceparent: Option<String>,
-    /// All headers, from [`redact_headers`].
-    pub headers: Map<String, Value>,
+    /// All headers, with the sensitive values redacted.
+    pub headers: RedactedHeaders,
     /// The framework that handles the request, like `axum` or `actix`.
     pub framework: Option<&'static str>,
 }
+
+/// The headers of a request, with the sensitive values redacted.
+///
+/// Only [`redact_headers`] can put headers in this type. So the headers of a
+/// [`RequestDetails`] are always redacted, and a web integration cannot send the
+/// raw headers by mistake. A raw header map does not compile:
+///
+/// ```compile_fail
+/// let details = flareapp_web::RequestDetails {
+///     headers: serde_json::Map::new(),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct RedactedHeaders(BTreeMap<String, String>);
+
+impl RedactedHeaders {
+    /// Returns the headers as one JSON object, for `http.request.headers`.
+    fn into_json(self) -> Value {
+        let headers = self
+            .0
+            .into_iter()
+            .map(|(name, value)| (name, Value::String(value)))
+            .collect();
+
+        Value::Object(headers)
+    }
+}
+
+/// The IP address of a client, as Flare sends it in `client.address`.
+///
+/// Only [`client_address`] creates this type. That function returns `None` when
+/// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on,
+/// so a web integration cannot send the IP address of a client when the app
+/// turned that setting on. A plain string does not compile:
+///
+/// ```compile_fail
+/// let details = flareapp_web::RequestDetails {
+///     client_address: Some("192.0.2.1".to_owned()),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone)]
+pub struct ClientAddress(String);
 
 impl RequestDetails {
     /// Returns the scope of the request: the request data as attributes, and a
@@ -118,7 +163,7 @@ impl RequestDetails {
         scope.set_attribute("url.full", url);
         scope.set_attribute("url.path", self.path);
         scope.set_attribute("url.scheme", self.scheme);
-        scope.set_attribute("http.request.headers", Value::Object(self.headers));
+        scope.set_attribute("http.request.headers", self.headers.into_json());
         if let Some(query) = self.query {
             scope.set_attribute("url.query", redact_query(&query));
         }
@@ -128,7 +173,7 @@ impl RequestDetails {
         if let Some(user_agent) = self.user_agent {
             scope.set_attribute("user_agent.original", user_agent);
         }
-        if let Some(client_address) = self.client_address {
+        if let Some(ClientAddress(client_address)) = self.client_address {
             scope.set_attribute("client.address", client_address);
         }
         if let Some(route) = self.route {
@@ -177,22 +222,20 @@ impl RequestDetails {
             url.full = %redact_url(&self.url),
             url.path = %self.path,
             user_agent.original = self.user_agent.as_deref(),
-            client.address = self.client_address.as_deref(),
+            client.address = self.client_address.as_ref().map(|address| address.0.as_str()),
         );
 
         if let Some(traceparent) = &self.traceparent {
             span.set_parent_from_traceparent(traceparent);
         }
 
-        for (name, value) in &self.headers {
-            if let Some(value) = value.as_str() {
-                // OpenTelemetry sends a list of values. Repeated headers are
-                // already joined into one value.
-                let values = AnyValue::Array(ArrayValue {
-                    values: vec![AnyValue::from(value)],
-                });
-                span.set_attribute(format!("http.request.header.{name}"), values);
-            }
+        for (name, value) in &self.headers.0 {
+            // OpenTelemetry stores each header as a list of values. `redact_headers`
+            // already joined repeated headers, so the list has one value.
+            let values = AnyValue::Array(ArrayValue {
+                values: vec![AnyValue::from(value.as_str())],
+            });
+            span.set_attribute(format!("http.request.header.{name}"), values);
         }
 
         span
@@ -220,10 +263,10 @@ pub fn known_method(method: &str) -> &str {
 /// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on.
 /// An IPv4 address that the server got as an IPv6 address, like
 /// `::ffff:192.0.2.1`, is sent as IPv4.
-pub fn client_address(ip: IpAddr) -> Option<String> {
+pub fn client_address(ip: IpAddr) -> Option<ClientAddress> {
     let client = flareapp_core::current()?;
 
-    (!client.censors_client_ips()).then(|| ip.to_canonical().to_string())
+    (!client.censors_client_ips()).then(|| ClientAddress(ip.to_canonical().to_string()))
 }
 
 /// Records the response status on a request span. A 5xx status marks the span as
@@ -240,39 +283,39 @@ pub fn record_failure(span: &Span) {
     span.record("otel.status_code", "error");
 }
 
-/// Returns all headers as an object, with sensitive values replaced. A header that
-/// appears more than once is joined with `, `.
+/// Returns all headers, with sensitive values replaced. A header that appears more
+/// than once is joined with `, `.
 ///
 /// The names must be lowercase, which is how the `http` crate stores them.
-pub fn redact_headers<'a, I>(headers: I) -> Map<String, Value>
+pub fn redact_headers<'a, I>(headers: I) -> RedactedHeaders
 where
     I: IntoIterator<Item = (&'a str, &'a [u8])>,
 {
     let censors_client_ips =
         flareapp_core::current().is_some_and(|client| client.censors_client_ips());
-    let mut redacted = Map::new();
+    let mut redacted = BTreeMap::new();
 
     for (name, value) in headers {
         if REDACTED_HEADERS.contains(&name)
             || (censors_client_ips && CLIENT_IP_HEADERS.contains(&name))
         {
-            redacted.insert(name.to_owned(), Value::from("<CENSORED>"));
+            redacted.insert(name.to_owned(), "<CENSORED>".to_owned());
             continue;
         }
 
         let value = String::from_utf8_lossy(value);
         match redacted.get_mut(name) {
-            Some(Value::String(joined)) => {
+            Some(joined) => {
                 joined.push_str(", ");
                 joined.push_str(&value);
             }
-            _ => {
-                redacted.insert(name.to_owned(), Value::from(value.into_owned()));
+            None => {
+                redacted.insert(name.to_owned(), value.into_owned());
             }
         }
     }
 
-    redacted
+    RedactedHeaders(redacted)
 }
 
 /// Returns `url` without its user name and password, and with the values of
@@ -363,7 +406,7 @@ mod tests {
     fn sensitive_headers_are_redacted() {
         let headers = redact_headers([("authorization", b"Bearer secret".as_slice())]);
 
-        assert_eq!(headers["authorization"], "<CENSORED>");
+        assert_eq!(headers.0["authorization"], "<CENSORED>");
     }
 
     #[test]
@@ -373,14 +416,14 @@ mod tests {
             ("accept", b"application/json".as_slice()),
         ]);
 
-        assert_eq!(headers["accept"], "text/html, application/json");
+        assert_eq!(headers.0["accept"], "text/html, application/json");
     }
 
     #[test]
     fn client_ip_headers_are_kept_without_censoring() {
         let headers = redact_headers([("x-forwarded-for", b"203.0.113.7".as_slice())]);
 
-        assert_eq!(headers["x-forwarded-for"], "203.0.113.7");
+        assert_eq!(headers.0["x-forwarded-for"], "203.0.113.7");
     }
 
     #[test]
