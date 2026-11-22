@@ -96,7 +96,7 @@ impl ResolvedReport {
     pub(crate) fn encode(&self, resource: &Resource) -> serde_json::Result<Vec<u8>> {
         let report = &self.report;
         let mut payload = ReportPayload {
-            exception_class: exception_class(&report.exception_class),
+            exception_class: exception_class_or_fallback(&report.exception_class),
             message: Cow::Borrowed(&report.message),
             seen_at_unix_nano: report.seen_at_unix_nano,
             stacktrace: self.frames().iter().map(frame_payload).collect(),
@@ -216,7 +216,7 @@ fn glow_event(glow: &Glow) -> EventPayload {
 
 /// Returns the exception class, or [`FALLBACK_EXCEPTION_CLASS`] when it is empty.
 /// [`Report::new`] and [`Report::set_exception_class`] accept any string.
-fn exception_class(class: &str) -> &str {
+fn exception_class_or_fallback(class: &str) -> &str {
     if class.trim().is_empty() {
         FALLBACK_EXCEPTION_CLASS
     } else {
