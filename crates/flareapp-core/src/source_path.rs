@@ -13,6 +13,10 @@ use std::path::Path;
 /// code. An app can use them through a path dependency. [`is_dependency`] does not
 /// catch that case, because the path has none of the Cargo folders that
 /// `is_dependency` looks for.
+///
+/// `flareapp-backtrace` also uses this list, through [`is_flare_crate`], to
+/// remove the frames of the Flare client from the top of a stack trace. Add each
+/// new Flare crate here.
 const FLARE_CRATES: &[&str] = &[
     "flareapp",
     "flareapp_actix",
@@ -49,8 +53,9 @@ pub fn is_application_file(file: &Path, app_crates: &[String]) -> bool {
 
 /// Returns `true` when `name` is a crate of the Flare client, like
 /// `flareapp_core`. The name must match exactly, so an app crate like
-/// `flareapp_demo` is not a Flare crate.
-fn is_flare_crate(name: &str) -> bool {
+/// `flareapp_demo` is not a Flare crate. Not part of the public API.
+#[doc(hidden)]
+pub fn is_flare_crate(name: &str) -> bool {
     FLARE_CRATES.contains(&name)
 }
 

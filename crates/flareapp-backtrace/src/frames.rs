@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use flareapp_core::{Frame, crate_folder, is_application_file, is_dependency};
+use flareapp_core::{Frame, crate_folder, is_application_file, is_dependency, is_flare_crate};
 
 /// The file or function of a frame when it is not known.
 pub(crate) const UNKNOWN: &str = "<unknown>";
@@ -24,20 +24,9 @@ const INTERNAL_PREFIXES: &[&str] = &[
     "__rustc::",
 ];
 
-/// Crates that capture the stack trace or report errors. Their frames are removed
-/// from the top of the stack, also when their function names have no module path.
-///
-/// The names must match exactly, so an app crate like `flareapp_demo` stays.
-const INTERNAL_CRATES: &[&str] = &[
-    "backtrace",
-    "anyhow",
-    "flareapp",
-    "flareapp_actix",
-    "flareapp_core",
-    "flareapp_backtrace",
-    "flareapp_panic",
-    "flareapp_anyhow",
-];
+/// The crates outside the Flare client that capture the stack trace or report
+/// errors. See [`is_internal_crate`].
+const INTERNAL_DEPENDENCIES: &[&str] = &["backtrace", "anyhow"];
 
 /// One function on the stack.
 pub(crate) struct StackFunction<'a> {
@@ -131,7 +120,7 @@ fn is_internal(name: &str, file: Option<&Path>) -> bool {
     let path = without_type_prefix(name);
 
     INTERNAL_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
-        || INTERNAL_CRATES.contains(&crate_name(name))
+        || is_internal_crate(crate_name(name))
         || file.is_some_and(is_internal_file)
         // The panic hook is called through `Box<dyn Fn>`.
         || (name.starts_with("<alloc::boxed::Box<") && name.contains("core::ops::function::Fn"))
@@ -177,13 +166,23 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// Returns whether `file` belongs to a dependency in [`INTERNAL_CRATES`], like the
-/// `backtrace` crate or a Flare crate. Builds with `debug = "line-tables-only"`
-/// need this check, because their function names have no module path.
+/// Returns whether `file` belongs to a dependency that [`is_internal_crate`]
+/// accepts, like the `backtrace` crate or a Flare crate. Builds with
+/// `debug = "line-tables-only"` need this check, because their function names
+/// have no module path.
 fn is_internal_file(file: &Path) -> bool {
     is_dependency(file)
-        && crate_folder(file)
-            .is_some_and(|name| INTERNAL_CRATES.contains(&name.replace('-', "_").as_str()))
+        && crate_folder(file).is_some_and(|name| is_internal_crate(&name.replace('-', "_")))
+}
+
+/// Returns whether a crate captures the stack trace or reports errors: a crate of
+/// the Flare client, `backtrace` or `anyhow`. The frames of these crates are
+/// removed from the top of the stack, also when their function names have no
+/// module path.
+///
+/// The name must match exactly, so an app crate like `flareapp_demo` stays.
+fn is_internal_crate(name: &str) -> bool {
+    is_flare_crate(name) || INTERNAL_DEPENDENCIES.contains(&name)
 }
 
 /// Returns the crate a function belongs to: the first part of its name.
@@ -299,6 +298,11 @@ mod tests {
             "flareapp_anyhow::report_with::<flareapp_anyhow::report::{closure#0}>",
             None
         ));
+    }
+
+    #[test]
+    fn frames_of_flare_crates_that_capture_no_stack_trace_are_internal() {
+        assert!(is_internal("flareapp_tracing::FlareLayer::on_event", None));
     }
 
     #[test]
