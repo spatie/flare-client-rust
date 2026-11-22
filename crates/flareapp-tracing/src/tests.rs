@@ -1473,6 +1473,23 @@ fn a_remote_parent_is_ignored_once_the_root_has_children() {
     assert!(!accepted);
 }
 
+/// Like a job that reads its message from the database, and then continues the
+/// trace of the service that sent the message. The tiny sample rate keeps the
+/// root span from being sampled on its own.
+#[test]
+fn an_unsampled_root_takes_a_remote_parent_after_a_sqlx_query() {
+    let mut accepted = false;
+
+    run_traced(f64::MIN_POSITIVE, layer(), || {
+        let root = tracing::info_span!("job").entered();
+        tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
+        accepted = root
+            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+    });
+
+    assert!(accepted);
+}
+
 #[test]
 fn a_child_span_cannot_take_a_remote_parent() {
     let mut accepted = true;
