@@ -64,6 +64,24 @@ const REDACTED: &str = "REDACTED";
 
 /// The parts of a request that Flare sends. A web integration reads them from
 /// its framework's request type.
+///
+/// # Examples
+///
+/// ```
+/// use flareapp_web::RequestDetails;
+///
+/// let mut details = RequestDetails {
+///     method: "GET".to_owned(),
+///     url: "https://shop.test/users/7".to_owned(),
+///     path: "/users/7".to_owned(),
+///     scheme: "https".to_owned(),
+///     ..RequestDetails::default()
+/// };
+/// details.read_headers([("user-agent", b"curl/8.0".as_slice())]);
+/// assert_eq!(details.user_agent.as_deref(), Some("curl/8.0"));
+///
+/// let (span, scope) = details.into_span_and_scope();
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct RequestDetails {
     /// The HTTP method, like `GET`.
@@ -84,14 +102,16 @@ pub struct RequestDetails {
     pub host: Option<String>,
     /// The route pattern that matched, like `/users/{id}`.
     pub route: Option<String>,
-    /// The `User-Agent` header.
+    /// The `User-Agent` header. [`RequestDetails::read_headers`] sets it.
     pub user_agent: Option<String>,
     /// The IP address of the client. `None` when the address is unknown, or when
     /// the app does not send client IP addresses.
     pub client_address: Option<ClientAddress>,
     /// The `traceparent` header of a caller that continues its trace.
+    /// [`RequestDetails::read_headers`] sets it.
     pub traceparent: Option<String>,
     /// All headers, with the sensitive values redacted.
+    /// [`RequestDetails::read_headers`] sets them.
     pub headers: RedactedHeaders,
     /// The framework that handles the request, like `axum` or `actix`.
     pub framework: Option<&'static str>,
@@ -142,6 +162,31 @@ impl RedactedHeaders {
 pub struct ClientAddress(String);
 
 impl RequestDetails {
+    /// Sets `user_agent`, `traceparent` and `headers` from all headers of the
+    /// request, in one pass over the headers. The headers get their sensitive
+    /// values redacted, as [`redact_headers`] describes.
+    ///
+    /// The names must be lowercase, which is how the `http` crate stores them.
+    /// When a header appears more than once, `user_agent` and `traceparent` get
+    /// the first value. They stay `None` when that value has bytes that are not
+    /// visible ASCII, the same rule as `HeaderValue::to_str` of the `http` crate.
+    pub fn read_headers<'a, I>(&mut self, headers: I)
+    where
+        I: IntoIterator<Item = (&'a str, &'a [u8])>,
+    {
+        let mut user_agent = None;
+        let mut traceparent = None;
+        let headers = headers.into_iter().inspect(|&(name, value)| match name {
+            "user-agent" if user_agent.is_none() => user_agent = Some(value),
+            "traceparent" if traceparent.is_none() => traceparent = Some(value),
+            _ => {}
+        });
+
+        self.headers = redact_headers(headers);
+        self.user_agent = user_agent.and_then(header_text);
+        self.traceparent = traceparent.and_then(header_text);
+    }
+
     /// Returns the root span and the scope of the request. Both get the URL that
     /// [`redact_url`] returns, so neither has the user name, the password or the
     /// signature of the URL.
@@ -336,6 +381,17 @@ where
     RedactedHeaders(redacted)
 }
 
+/// Returns a header value as text when every byte is visible ASCII or a tab, the
+/// same rule as `HeaderValue::to_str` of the `http` crate.
+fn header_text(value: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(value).ok()?;
+    let is_visible = text
+        .chars()
+        .all(|character| character == '\t' || (' '..='~').contains(&character));
+
+    is_visible.then(|| text.to_owned())
+}
+
 /// Returns `url` without its user name and password, and with the values of
 /// signed URL parameters replaced by `REDACTED`, as OpenTelemetry asks for
 /// `url.full`.
@@ -435,6 +491,45 @@ mod tests {
         ]);
 
         assert_eq!(headers.0["accept"], "text/html, application/json");
+    }
+
+    #[test]
+    fn read_headers_sets_the_user_agent() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([("user-agent", b"curl/8.0".as_slice())]);
+
+        assert_eq!(details.user_agent.as_deref(), Some("curl/8.0"));
+    }
+
+    #[test]
+    fn read_headers_sets_the_first_traceparent() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([
+            ("traceparent", b"first".as_slice()),
+            ("traceparent", b"second".as_slice()),
+        ]);
+
+        assert_eq!(details.traceparent.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn read_headers_skips_a_user_agent_that_is_not_visible_ascii() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([("user-agent", "café/1.0".as_bytes())]);
+
+        assert_eq!(details.user_agent, None);
+    }
+
+    #[test]
+    fn read_headers_redacts_the_headers() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([("authorization", b"Bearer secret".as_slice())]);
+
+        assert_eq!(details.headers.0["authorization"], "<CENSORED>");
     }
 
     #[test]

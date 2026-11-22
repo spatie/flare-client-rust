@@ -166,7 +166,7 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         None => path_and_query,
     };
 
-    RequestDetails {
+    let mut details = RequestDetails {
         method: request.method().as_str().to_owned(),
         url,
         path: uri.path().to_owned(),
@@ -174,16 +174,17 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         scheme,
         host,
         route: route(request),
-        user_agent: header(headers, "user-agent"),
         client_address: client_address(request),
-        traceparent: header(headers, "traceparent"),
-        headers: flareapp_web::redact_headers(
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_bytes())),
-        ),
         framework,
-    }
+        ..RequestDetails::default()
+    };
+    details.read_headers(
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+    );
+
+    details
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {

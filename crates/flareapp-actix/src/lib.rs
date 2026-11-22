@@ -44,7 +44,6 @@ use std::pin::Pin;
 
 use actix_web::Error;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
-use actix_web::http::header::HeaderMap;
 use tracing::{Instrument, Span};
 
 use flareapp_core::{Report, ScopeFutureExt};
@@ -155,7 +154,6 @@ where
 
 /// Reads the parts of a request that Flare sends.
 fn request_details(request: &ServiceRequest) -> RequestDetails {
-    let headers = request.headers();
     // actix reads the scheme and host from the URL, the `Forwarded` and
     // `X-Forwarded-*` headers, or the `Host` header.
     let (scheme, host) = {
@@ -168,7 +166,7 @@ fn request_details(request: &ServiceRequest) -> RequestDetails {
         .map_or("/", |path_and_query| path_and_query.as_str());
     let query = request.query_string();
 
-    RequestDetails {
+    let mut details = RequestDetails {
         method: request.method().as_str().to_owned(),
         url: format!("{scheme}://{host}{path_and_query}"),
         path: request.path().to_owned(),
@@ -176,25 +174,20 @@ fn request_details(request: &ServiceRequest) -> RequestDetails {
         scheme,
         host: Some(host),
         route: request.match_pattern(),
-        user_agent: header(headers, "user-agent"),
         client_address: request
             .peer_addr()
             .and_then(|address| flareapp_web::client_address(address.ip())),
-        traceparent: header(headers, "traceparent"),
-        headers: flareapp_web::redact_headers(
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_bytes())),
-        ),
         framework: Some("actix"),
-    }
-}
+        ..RequestDetails::default()
+    };
+    details.read_headers(
+        request
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+    );
 
-fn header(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
+    details
 }
 
 /// Records the response status on the request span, and reports the error of a
