@@ -22,7 +22,7 @@ pub(crate) struct Found {
     pub(crate) usable: Vec<DebugObject>,
     /// The debug objects that Flare cannot use, with the reason.
     pub(crate) skipped: Vec<(DebugObject, Missing)>,
-    /// The files that can't be read or parsed, like a broken symlink or a
+    /// The files that cannot be read or parsed, like a broken symlink or a
     /// truncated binary, with the reason.
     pub(crate) unreadable: Vec<(PathBuf, String)>,
 }
@@ -31,9 +31,9 @@ pub(crate) struct Found {
 ///
 /// # Errors
 ///
-/// Fails when a path does not exist. A file that can't be read or parsed is
-/// listed in [`Found::unreadable`], so one bad file doesn't stop the upload of the
-/// others.
+/// Fails when a path does not exist. A file that cannot be read or parsed is
+/// listed in [`Found::unreadable`], so one bad file does not stop the upload of
+/// the others.
 pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
     let mut objects = Vec::new();
     let mut unreadable = Vec::new();

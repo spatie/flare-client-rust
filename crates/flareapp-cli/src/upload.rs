@@ -14,8 +14,8 @@
 //!    with warnings to show.
 //!
 //! A request that Flare refuses, like one with a wrong API key, fails the command.
-//! When Flare or the storage can't be reached, even after retries, the command
-//! prints a warning and succeeds, so an outage of Flare doesn't stop a deploy.
+//! When Flare or the storage cannot be reached, also after retries, the command
+//! prints a warning and succeeds, so an outage of Flare does not stop a deploy.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -38,10 +38,10 @@ use crate::debug_file::DebugObject;
 /// The Flare URL that the tool uploads to by default.
 pub(crate) const DEFAULT_ENDPOINT: &str = "https://flareapp.io";
 
-/// The most files that one describe request may hold. A limit of Flare.
+/// The most files that one describe request can hold. A limit of Flare.
 const MAX_FILES_PER_REQUEST: usize = 100;
 
-/// The most debug IDs that one file may have. A limit of Flare.
+/// The most debug IDs that one file can have. A limit of Flare.
 const MAX_DEBUG_IDS_PER_FILE: usize = 32;
 
 /// How long to wait before each new try of a request that failed for a temporary
@@ -147,7 +147,8 @@ fn prepare_file(
         );
     }
 
-    // Numbered, because two debug files can have the same name.
+    // Name each copy by its number, because debug files in different folders can
+    // have the same name.
     let zstd_path = temp_folder.join(format!("{index}.zst"));
     let summary =
         read_file(&path, &zstd_path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -202,8 +203,9 @@ fn read_file(path: &Path, zstd_path: &Path) -> io::Result<FileSummary> {
         size += read as u64;
     }
 
-    // The copy holds the size from before the read, so zstd would also fail, with
-    // a less clear message.
+    // The zstd frame already holds `expected_size`, from `set_pledged_src_size`.
+    // If the file changed during the read, `encoder.finish()` also fails, but
+    // with a less clear message.
     if size != expected_size {
         return Err(io::Error::other("the file changed while it was read"));
     }
@@ -227,12 +229,13 @@ pub(crate) fn output_line(label: &str, text: impl fmt::Display) -> String {
     format!("{label:<18}{text}")
 }
 
-/// How the upload ended, when Flare didn't refuse it.
+/// How the upload ended, when Flare did not refuse it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// Every file is on Flare now.
     Done,
-    /// Flare or the storage can't be reached. Some files may not be uploaded.
+    /// Flare or the storage cannot be reached. The tool stopped, so the remaining
+    /// files are not uploaded.
     Unavailable,
 }
 
@@ -241,7 +244,7 @@ pub(crate) enum Outcome {
 /// # Errors
 ///
 /// Fails when Flare refuses a request, for example for a wrong API key, an expired
-/// upload or a file that doesn't match its description.
+/// upload or a file that does not match its description.
 pub(crate) fn upload<A: Api, W: Write>(
     api: &A,
     files: &[UploadFile],
@@ -284,7 +287,7 @@ struct FileDescription<'a> {
     size: u64,
     /// Offers the compressed copies: the size of each copy, by the name of its
     /// algorithm, like `{"zstd": 143201554}`. Flare ignores an algorithm that it
-    /// doesn't accept, and an older Flare ignores the whole field.
+    /// does not accept, and an older Flare ignores the whole field.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     compressed_sizes: BTreeMap<&'static str, u64>,
 }
@@ -307,10 +310,10 @@ struct UploadTarget {
     upload_token: String,
     upload_url: String,
     /// The algorithm of the compressed copy that Flare wants, like `zstd`. `None`
-    /// means the file itself. An older Flare doesn't send this field.
+    /// means the file itself. An older Flare does not send this field.
     ///
     /// A string and not an enum, so an algorithm that this version of the tool
-    /// doesn't know gives a clear error for its file.
+    /// does not know gives a clear error for its file.
     #[serde(default)]
     compression: Option<String>,
 }
@@ -322,8 +325,8 @@ struct CompleteResponse {
     warnings: Vec<String>,
 }
 
-/// Asks Flare which files of `batch` it doesn't have. Returns `None` when Flare
-/// can't be reached.
+/// Asks Flare which files of `batch` it does not have. Returns `None` when Flare
+/// cannot be reached.
 fn describe_batch<A: Api, W: Write>(
     api: &A,
     batch: &[UploadFile],
@@ -473,7 +476,8 @@ fn complete<A: Api>(api: &A, target: &UploadTarget) -> anyhow::Result<Reply<Vec<
 enum Attempt<T> {
     /// The request worked.
     Done(T),
-    /// The request failed for a reason that may go away, like a server error.
+    /// The request failed for a reason that a later try can fix, like a server
+    /// error.
     Temporary(String),
 }
 
@@ -586,9 +590,9 @@ where
     }
 }
 
-/// Network failures may work on a later try. Other errors fail every time, like
-/// a URL without a scheme, an API key that is not a valid header, or a file that
-/// can't be read.
+/// Returns whether a later try can fix `error`, like a network failure. Other
+/// errors fail every time, like a URL without a scheme, an API key that is not a
+/// valid header, or a file that cannot be read.
 fn is_temporary_error(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<ureq::Error>(),
@@ -606,7 +610,8 @@ fn is_success(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
-/// Server errors, rate limits and timeouts may work on a later try.
+/// Returns whether a later try can fix an answer with `status`: a server error,
+/// a rate limit or a timeout.
 fn is_temporary(status: u16) -> bool {
     status >= 500 || status == 408 || status == 429
 }
@@ -708,8 +713,8 @@ impl Api for UreqApi {
     fn put_file(&self, url: &str, path: &Path, size: u64) -> anyhow::Result<u16> {
         let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
 
-        // Object storage needs the length up front; it doesn't accept a chunked
-        // body. The URL only signs the host, so no other headers are needed.
+        // Object storage needs the length up front and refuses a chunked body.
+        // The URL only signs the host, so no other headers are needed.
         let response = self
             .agent
             .put(url)

@@ -154,7 +154,7 @@ fn print_skipped(found: &Found) {
     }
 }
 
-/// Prints one line for each debug object that the upload would send, for a dry
+/// Prints one line for each debug object that a real upload sends, for a dry
 /// run.
 fn print_planned(objects: &[DebugObject]) {
     for object in objects {

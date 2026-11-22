@@ -40,7 +40,7 @@ impl FakeApi {
         self
     }
 
-    /// Fails the next request with an error that a retry doesn't fix.
+    /// Fails the next request with an error that a retry does not fix.
     fn fail_for_good(self, error: ureq::Error) -> Self {
         self.post_answers.borrow_mut().push_back(Err(error.into()));
 
