@@ -349,7 +349,7 @@ fn describe_batch<A: Api, W: Write>(
         Reply::Unreachable(failure) => {
             writeln!(
                 out,
-                "warning: Flare can't be reached ({failure}). The debug files were not uploaded."
+                "warning: Flare cannot be reached ({failure}). The debug files were not uploaded."
             )?;
             return Ok(None);
         }
@@ -380,7 +380,7 @@ fn upload_file<A: Api, W: Write>(
     if let Reply::Unreachable(failure) = put_with_retries(api, file, target)? {
         writeln!(
             out,
-            "warning: the storage can't be reached ({failure}). {path} was not uploaded."
+            "warning: the storage cannot be reached ({failure}). {path} was not uploaded."
         )?;
         return Ok(Outcome::Unavailable);
     }
@@ -390,8 +390,8 @@ fn upload_file<A: Api, W: Write>(
         Reply::Unreachable(failure) => {
             writeln!(
                 out,
-                "warning: Flare can't be reached ({failure}). {path} was uploaded, but Flare \
-                 didn't register it. Run the upload again."
+                "warning: Flare cannot be reached ({failure}). {path} was uploaded, but Flare \
+                 did not register it. Run the upload again."
             )?;
             return Ok(Outcome::Unavailable);
         }
@@ -421,7 +421,7 @@ fn upload_source<'a>(
         (None, _) => Ok((&file.path, file.size)),
         (Some(ZSTD), Some(copy)) => Ok((&copy.path, copy.size)),
         (Some(algorithm), _) => bail!(
-            "Flare asked for a copy of {} compressed with {algorithm}, but the tool didn't offer one",
+            "Flare asked for a copy of {} compressed with {algorithm}, but the tool did not offer one",
             file.path.display()
         ),
     }

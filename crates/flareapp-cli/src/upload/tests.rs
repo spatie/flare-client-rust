@@ -379,7 +379,7 @@ fn a_request_for_a_compressed_copy_that_was_not_offered_fails() {
 
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Flare asked for a copy of app compressed with zstd, but the tool didn't offer one"
+        "Flare asked for a copy of app compressed with zstd, but the tool did not offer one"
     );
     assert!(api.puts.borrow().is_empty());
 }
@@ -392,7 +392,7 @@ fn a_request_for_an_unknown_algorithm_fails() {
 
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Flare asked for a copy of app compressed with brotli, but the tool didn't offer one"
+        "Flare asked for a copy of app compressed with brotli, but the tool did not offer one"
     );
     assert!(api.puts.borrow().is_empty());
 }
@@ -509,7 +509,7 @@ fn an_unreachable_flare_does_not_fail() {
     assert_eq!(api.posted_paths().len(), 4);
     assert_eq!(
         output,
-        "warning: Flare can't be reached (status 503). The debug files were not uploaded.\n"
+        "warning: Flare cannot be reached (status 503). The debug files were not uploaded.\n"
     );
 }
 
@@ -549,7 +549,7 @@ fn an_unreachable_complete_does_not_fail() {
 
     assert_eq!(result.unwrap(), Outcome::Unavailable);
     assert!(
-        output.contains("app was uploaded, but Flare didn't register it"),
+        output.contains("app was uploaded, but Flare did not register it"),
         "{output}"
     );
 }

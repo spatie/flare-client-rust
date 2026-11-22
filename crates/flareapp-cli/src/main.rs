@@ -43,7 +43,7 @@ enum Command {
         /// The binary or debug file to check.
         file: PathBuf,
     },
-    /// Finds the debug files of a build and uploads the ones Flare doesn't have.
+    /// Finds the debug files of a build and uploads the ones that Flare does not have.
     ///
     /// Needs the private API key of your Flare project in `FLARE_KEY`.
     UploadDebugFiles {
