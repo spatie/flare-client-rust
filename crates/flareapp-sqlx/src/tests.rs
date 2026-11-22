@@ -61,17 +61,36 @@ where
 
 const SELECT: &str = "SELECT name FROM users WHERE id > ?";
 
-#[test]
-fn queries_on_the_pool_become_query_spans() {
-    let spans = run(async |pool| {
+/// Runs [`SELECT`] on the pool, and returns the spans that the Flare client sent.
+fn select_spans() -> Vec<Value> {
+    run(async |pool| {
         sqlx::query(SELECT).bind(1).fetch_all(&pool).await.unwrap();
-    });
+    })
+}
+
+#[test]
+fn query_spans_are_children_of_the_current_span() {
+    let spans = select_spans();
 
     let root = span_named(&spans, "checkout");
+    assert_eq!(span_named(&spans, SELECT)["parentSpanId"], root["spanId"]);
+}
+
+#[test]
+fn query_spans_are_client_spans() {
+    assert_eq!(span_named(&select_spans(), SELECT)["kind"], 3);
+}
+
+#[test]
+fn successful_queries_leave_the_span_status_unset() {
+    assert_eq!(span_named(&select_spans(), SELECT)["status"]["code"], 0);
+}
+
+#[test]
+fn queries_on_the_pool_become_query_spans() {
+    let spans = select_spans();
+
     let query = span_named(&spans, SELECT);
-    assert_eq!(query["parentSpanId"], root["spanId"]);
-    assert_eq!(query["kind"], 3);
-    assert_eq!(query["status"]["code"], 0);
     assert_eq!(
         json_attribute(query, "flare.span_type"),
         Some(&string_value("query"))
@@ -108,34 +127,58 @@ fn single_row_queries_count_their_row() {
     );
 }
 
-#[test]
-fn failed_queries_mark_the_span_as_failed() {
+/// Runs a query on a missing table, and returns the span of that query.
+fn failed_query() -> Value {
     let spans = run(async |pool| {
         let result = sqlx::query("SELECT * FROM missing").fetch_all(&pool).await;
-        assert!(result.is_err());
+        assert!(result.is_err(), "{result:?}");
     });
 
-    let query = span_named(&spans, "SELECT * FROM missing");
-    assert_eq!(query["status"]["code"], 2);
+    span_named(&spans, "SELECT * FROM missing").clone()
+}
+
+#[test]
+fn failed_queries_mark_the_span_as_failed() {
+    assert_eq!(failed_query()["status"]["code"], 2);
+}
+
+#[test]
+fn failed_queries_get_the_error_code_as_error_type() {
     // SQLite's error code 1 is SQLITE_ERROR.
     assert_eq!(
-        json_attribute(query, "error.type"),
+        json_attribute(&failed_query(), "error.type"),
         Some(&string_value("1"))
     );
-    assert_eq!(
-        json_attribute(query, "db.response.status_code"),
-        Some(&string_value("1"))
-    );
+}
 
-    let event = &query["events"][0];
+#[test]
+fn failed_queries_get_the_error_code_as_status_code() {
+    assert_eq!(
+        json_attribute(&failed_query(), "db.response.status_code"),
+        Some(&string_value("1"))
+    );
+}
+
+#[test]
+fn failed_queries_add_an_exception_event_with_the_error_kind() {
+    let event = &failed_query()["events"][0];
+
     assert_eq!(
         json_attribute(event, "exception.type"),
         Some(&string_value("Database"))
     );
-    let message = json_attribute(event, "exception.message").unwrap()["stringValue"]
-        .as_str()
-        .unwrap();
-    assert!(message.contains("no such table: missing"), "{message}");
+}
+
+#[test]
+fn failed_queries_add_an_exception_event_with_the_error_message() {
+    let span = failed_query();
+
+    let message = json_attribute(&span["events"][0], "exception.message")
+        .and_then(|message| message["stringValue"].as_str());
+    assert!(
+        message.is_some_and(|message| message.contains("no such table: missing")),
+        "{message:?}"
+    );
 }
 
 #[test]
@@ -144,7 +187,7 @@ fn failed_single_row_queries_mark_the_span_as_failed() {
         let result = sqlx::query("SELECT * FROM missing")
             .fetch_optional(&pool)
             .await;
-        assert!(result.is_err());
+        assert!(result.is_err(), "{result:?}");
     });
 
     let query = span_named(&spans, "SELECT * FROM missing");
@@ -166,12 +209,14 @@ fn queries_in_a_transaction_become_query_spans() {
 
     let query = span_named(&spans, "UPDATE users SET name = ? WHERE id = ?");
     assert_eq!(
-        json_attribute(query, "db.system.name"),
-        Some(&string_value("sqlite"))
-    );
-    assert_eq!(
-        json_attribute(query, "db.response.returned_rows"),
-        Some(&json!({ "intValue": 0 }))
+        (
+            json_attribute(query, "db.system.name"),
+            json_attribute(query, "db.response.returned_rows")
+        ),
+        (
+            Some(&string_value("sqlite")),
+            Some(&json!({ "intValue": 0 }))
+        )
     );
 }
 
@@ -199,13 +244,19 @@ fn sqlite_spans_have_no_server() {
     });
 
     let query = span_named(&spans, "SELECT 1");
-    assert_eq!(json_attribute(query, "db.namespace"), None);
-    assert_eq!(json_attribute(query, "server.address"), None);
-    assert_eq!(json_attribute(query, "server.port"), None);
+    assert_eq!(
+        (
+            json_attribute(query, "db.namespace"),
+            json_attribute(query, "server.address"),
+            json_attribute(query, "server.port")
+        ),
+        (None, None, None)
+    );
 }
 
-#[test]
-fn queries_that_fail_before_they_run_have_their_sql() {
+/// Runs `SELECT 1` while the only connection of the pool is busy, so the query
+/// times out before it runs. Returns the span of that query.
+fn timed_out_query() -> Value {
     let options = SqlitePoolOptions::new().acquire_timeout(std::time::Duration::from_millis(50));
     let spans = run_with(options, async |pool| {
         let _busy = pool.acquire().await.unwrap();
@@ -216,14 +267,26 @@ fn queries_that_fail_before_they_run_have_their_sql() {
         );
     });
 
-    let query = span_named(&spans, "SELECT 1");
+    span_named(&spans, "SELECT 1").clone()
+}
+
+#[test]
+fn queries_that_fail_before_they_run_have_their_sql() {
     assert_eq!(
-        json_attribute(query, "db.query.text"),
+        json_attribute(&timed_out_query(), "db.query.text"),
         Some(&string_value("SELECT 1"))
     );
-    assert_eq!(query["status"]["code"], 2);
+}
+
+#[test]
+fn queries_that_fail_before_they_run_mark_the_span_as_failed() {
+    assert_eq!(timed_out_query()["status"]["code"], 2);
+}
+
+#[test]
+fn queries_that_fail_before_they_run_get_the_error_kind_as_error_type() {
     assert_eq!(
-        json_attribute(query, "error.type"),
+        json_attribute(&timed_out_query(), "error.type"),
         Some(&string_value("PoolTimedOut"))
     );
 }

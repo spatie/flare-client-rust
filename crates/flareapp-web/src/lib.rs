@@ -616,6 +616,10 @@ mod tests {
             redact_url("https://me:secret@shop.test/orders"),
             "https://REDACTED:REDACTED@shop.test/orders"
         );
+    }
+
+    #[test]
+    fn user_names_without_a_password_are_redacted() {
         assert_eq!(
             redact_url("https://token@shop.test"),
             "https://REDACTED@shop.test"

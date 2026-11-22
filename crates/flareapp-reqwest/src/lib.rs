@@ -139,7 +139,7 @@ mod tests {
     use reqwest_middleware::ClientWithMiddleware;
     use serde_json::{Value, json};
 
-    use flareapp_core::test_support::{self, json_attribute, string_value};
+    use flareapp_core::test_support::{self, json_attribute, span_named, string_value};
 
     use super::*;
 
@@ -219,7 +219,20 @@ mod tests {
     }
 
     #[test]
-    fn calls_get_an_http_client_span() {
+    fn call_spans_are_named_after_the_method() {
+        assert_eq!(call_span(&spans_of_a_call("200 OK"))["name"], "GET");
+    }
+
+    #[test]
+    fn call_spans_are_children_of_the_current_span() {
+        let spans = spans_of_a_call("200 OK");
+
+        let root = span_named(&spans, "checkout");
+        assert_eq!(call_span(&spans)["parentSpanId"], root["spanId"]);
+    }
+
+    #[test]
+    fn call_spans_get_the_request_data() {
         let (url, server) = serve_once("200 OK");
 
         let spans = run(async {
@@ -228,12 +241,6 @@ mod tests {
         server.join().unwrap();
 
         let call = call_span(&spans);
-        let root = spans
-            .iter()
-            .find(|span| span["name"] == "checkout")
-            .unwrap();
-        assert_eq!(call["name"], "GET");
-        assert_eq!(call["parentSpanId"], root["spanId"]);
         assert_eq!(
             json_attribute(call, "server.address"),
             Some(&string_value("127.0.0.1"))
@@ -289,8 +296,9 @@ mod tests {
         assert_eq!(received.as_deref(), Some(TRACEPARENT));
     }
 
-    #[test]
-    fn signed_urls_are_redacted() {
+    /// Calls a URL with a user name, a password and a signature, and returns the
+    /// `url.full` of the call span.
+    fn signed_call_url() -> String {
         let (url, server) = serve_once("200 OK");
         let mut url = reqwest::Url::parse(&url).unwrap();
         url.set_username("me").unwrap();
@@ -305,10 +313,23 @@ mod tests {
         });
         server.join().unwrap();
 
-        let url = json_attribute(call_span(&spans), "url.full").unwrap()["stringValue"]
+        json_attribute(call_span(&spans), "url.full").unwrap()["stringValue"]
             .as_str()
-            .unwrap();
-        assert_eq!(url.split_once('@').unwrap().0, "http://REDACTED:REDACTED");
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn user_names_and_passwords_are_redacted() {
+        let url = signed_call_url();
+
+        assert!(url.starts_with("http://REDACTED:REDACTED@"), "{url}");
+    }
+
+    #[test]
+    fn signed_urls_are_redacted() {
+        let url = signed_call_url();
+
         assert!(
             url.ends_with("/orders?X-Amz-Signature=REDACTED&page=2"),
             "{url}"
@@ -317,30 +338,43 @@ mod tests {
 
     #[test]
     fn server_errors_mark_the_call_as_failed() {
+        assert_eq!(
+            call_span(&spans_of_a_call("503 Service Unavailable"))["status"]["code"],
+            2
+        );
+    }
+
+    #[test]
+    fn server_errors_get_the_status_as_error_type() {
         let spans = spans_of_a_call("503 Service Unavailable");
 
-        let call = call_span(&spans);
-        assert_eq!(call["status"]["code"], 2);
         assert_eq!(
-            json_attribute(call, "error.type"),
+            json_attribute(call_span(&spans), "error.type"),
             Some(&string_value("503"))
         );
     }
 
     #[test]
     fn client_errors_mark_the_call_as_failed() {
-        let spans = spans_of_a_call("404 Not Found");
-
-        let call = call_span(&spans);
-        assert_eq!(call["status"]["code"], 2);
         assert_eq!(
-            json_attribute(call, "error.type"),
-            Some(&string_value("404"))
+            call_span(&spans_of_a_call("404 Not Found"))["status"]["code"],
+            2
         );
     }
 
     #[test]
-    fn unknown_methods_are_named_http() {
+    fn client_errors_get_the_status_as_error_type() {
+        let spans = spans_of_a_call("404 Not Found");
+
+        assert_eq!(
+            json_attribute(call_span(&spans), "error.type"),
+            Some(&string_value("404"))
+        );
+    }
+
+    /// Sends a `PURGE` call, a method that OpenTelemetry does not know, and
+    /// returns the call span.
+    fn unknown_method_span() -> Value {
         let (url, server) = serve_once("200 OK");
         let method = reqwest::Method::from_bytes(b"PURGE").unwrap();
 
@@ -349,14 +383,26 @@ mod tests {
         });
         server.join().unwrap();
 
-        let call = call_span(&spans);
-        assert_eq!(call["name"], "HTTP");
+        call_span(&spans).clone()
+    }
+
+    #[test]
+    fn unknown_methods_are_named_http() {
+        assert_eq!(unknown_method_span()["name"], "HTTP");
+    }
+
+    #[test]
+    fn unknown_methods_have_the_method_other() {
         assert_eq!(
-            json_attribute(call, "http.request.method"),
+            json_attribute(&unknown_method_span(), "http.request.method"),
             Some(&string_value("_OTHER"))
         );
+    }
+
+    #[test]
+    fn unknown_methods_keep_the_original_method() {
         assert_eq!(
-            json_attribute(call, "http.request.method_original"),
+            json_attribute(&unknown_method_span(), "http.request.method_original"),
             Some(&string_value("PURGE"))
         );
     }
@@ -368,8 +414,8 @@ mod tests {
         assert_eq!(call_span(&spans)["status"]["code"], 0);
     }
 
-    #[test]
-    fn connection_errors_mark_the_call_as_failed() {
+    /// Calls a port that refuses the connection, and returns the call span.
+    fn refused_call_span() -> Value {
         // A port that was free a moment ago refuses the connection.
         let url = {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -381,10 +427,18 @@ mod tests {
             assert!(result.is_err(), "{result:?}");
         });
 
-        let call = call_span(&spans);
-        assert_eq!(call["status"]["code"], 2);
+        call_span(&spans).clone()
+    }
+
+    #[test]
+    fn connection_errors_mark_the_call_as_failed() {
+        assert_eq!(refused_call_span()["status"]["code"], 2);
+    }
+
+    #[test]
+    fn connection_errors_get_the_error_kind_as_error_type() {
         assert_eq!(
-            json_attribute(call, "error.type"),
+            json_attribute(&refused_call_span(), "error.type"),
             Some(&string_value("connect"))
         );
     }
