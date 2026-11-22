@@ -1,6 +1,9 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::str::FromStr;
+use std::thread;
 
 use serde_json::json;
 use symbolic_debuginfo::{FileFormat, ObjectKind};
@@ -531,4 +534,39 @@ fn an_unreachable_complete_does_not_fail() {
         output.contains("app was uploaded, but Flare didn't register it"),
         "{output}"
     );
+}
+
+/// Starts a server that answers one request with `answer` and then closes the
+/// connection. Returns the URL of the server.
+fn serve_once(answer: &'static [u8]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        // Read the whole request first, so the client gets the answer and not a
+        // reset connection. The request body is `{}`.
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !request.ends_with(b"{}") {
+            let read = stream.read(&mut buffer).unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        stream.write_all(answer).unwrap();
+    });
+
+    url
+}
+
+#[test]
+fn an_answer_body_that_breaks_off_is_a_temporary_error() {
+    let url = serve_once(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"files\":");
+    let api = UreqApi::new(&url, "secret".to_owned());
+
+    let error = api.post("/api/debug-files", b"{}").unwrap_err();
+
+    assert!(is_temporary_error(&error), "{error:#}");
 }

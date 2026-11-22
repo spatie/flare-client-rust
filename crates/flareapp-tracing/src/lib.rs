@@ -271,7 +271,9 @@ where
             None => SpanData::root(attributes, sample_rate),
         };
 
-        span.extensions_mut().insert(data);
+        // `insert` panics when the span already has data, and the span has data
+        // when the app adds this layer twice.
+        span.extensions_mut().replace(data);
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {

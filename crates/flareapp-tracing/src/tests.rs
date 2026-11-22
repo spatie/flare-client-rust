@@ -1716,3 +1716,23 @@ fn sqlx_queries_outside_a_trace_send_nothing() {
 
     assert_eq!(spans(&recorder), Vec::<Value>::new());
 }
+
+#[test]
+fn spans_are_still_sent_when_the_layer_is_added_twice() {
+    let recorder = test_support::run(
+        |config| config.traces_sample_rate(1.0),
+        || {
+            let subscriber = tracing_subscriber::registry().with(layer()).with(layer());
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info_span!("checkout").in_scope(|| {});
+            });
+        },
+    );
+
+    let names: Vec<Value> = spans(&recorder)
+        .iter()
+        .map(|span| span["name"].clone())
+        .collect();
+
+    assert_eq!(names, [json!("checkout")]);
+}

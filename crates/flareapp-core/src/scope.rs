@@ -188,22 +188,30 @@ impl Scope {
         self.glows.push_back(glow);
     }
 
-    /// Takes everything from `other` that [`configure_scope`] can change. The glows
-    /// and breadcrumbs stay, because they may have been added in the meantime.
-    fn replace_settings(&mut self, other: Self) {
-        let Self {
-            user,
-            context,
-            glows: _,
-            breadcrumbs: _,
-            attributes,
-            entry_point,
-        } = other;
+    /// Copies the fields that [`configure_scope`] can change. The copy has no
+    /// glows and breadcrumbs, because `configure_scope` does not change them.
+    fn settings(&self) -> Self {
+        Self {
+            user: self.user.clone(),
+            context: self.context.clone(),
+            attributes: self.attributes.clone(),
+            entry_point: self.entry_point.clone(),
+            ..Self::empty()
+        }
+    }
 
-        self.user = user;
-        self.context = context;
-        self.attributes = attributes;
-        self.entry_point = entry_point;
+    /// Applies the changes between `before` and `after` to this scope. Fields and
+    /// keys that did not change keep their current value, so changes that other
+    /// code made in the meantime are kept.
+    fn apply_changes(&mut self, before: &Self, after: Self) {
+        if after.user != before.user {
+            self.user = after.user;
+        }
+        apply_map_changes(&mut self.context, &before.context, after.context);
+        apply_map_changes(&mut self.attributes, &before.attributes, after.attributes);
+        if after.entry_point != before.entry_point {
+            self.entry_point = after.entry_point;
+        }
     }
 
     /// Puts `top` on top of this scope. Values in `top` win.
@@ -230,6 +238,10 @@ impl Scope {
 /// Outside [`with_scope`], this changes the app-wide scope. Inside `with_scope`,
 /// it changes the scope of that piece of work.
 ///
+/// Two calls that change the app-wide scope at the same time keep each other's
+/// changes. When both calls change the same field or key, the call that ends last
+/// wins.
+///
 /// ```
 /// use flareapp_core::User;
 ///
@@ -237,8 +249,8 @@ impl Scope {
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
     // `configure` changes a scope taken out of the stack, or a copy of the app-wide
-    // scope, so no borrow or lock is held while it runs.
-    // Glows and breadcrumbs that were added in the meantime are kept.
+    // scope, so no borrow or lock is held while it runs. Changes that other code
+    // makes in the meantime, like new glows, are kept.
     if let Some(mut innermost) = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten()
     {
         configure(&mut innermost);
@@ -251,15 +263,33 @@ pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
         return;
     }
 
-    let mut scope = GLOBAL
+    let before = GLOBAL
         .read()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    configure(&mut scope);
+        .settings();
+    let mut after = before.clone();
+    configure(&mut after);
     GLOBAL
         .write()
         .unwrap_or_else(PoisonError::into_inner)
-        .replace_settings(scope);
+        .apply_changes(&before, after);
+}
+
+/// Applies the changes between `before` and `after` to `target`. Removes the keys
+/// that `after` no longer has, and sets the keys that are new or changed.
+fn apply_map_changes(
+    target: &mut BTreeMap<String, Value>,
+    before: &BTreeMap<String, Value>,
+    after: BTreeMap<String, Value>,
+) {
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        target.remove(key);
+    }
+    for (key, value) in after {
+        if before.get(&key) != Some(&value) {
+            target.insert(key, value);
+        }
+    }
 }
 
 /// Runs `work` with an extra scope on the current thread, and removes that scope
@@ -727,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn replacing_settings_keeps_the_glows() {
+    fn applying_changes_keeps_the_glows() {
         let mut scope = Scope::default();
         scope.add_glow(Glow {
             name: "added meanwhile".to_owned(),
@@ -735,22 +765,63 @@ mod tests {
             context: Value::Null,
             time_unix_nano: 0,
         });
-        let mut configured = Scope::default();
-        configured.set_user(User::new("42"));
+        let mut after = Scope::default();
+        after.set_user(User::new("42"));
 
-        scope.replace_settings(configured);
+        scope.apply_changes(&Scope::default(), after);
 
         assert_eq!(glow_names(&scope), ["added meanwhile"]);
     }
 
     #[test]
-    fn replacing_settings_takes_the_new_user() {
+    fn applying_changes_takes_the_new_user() {
         let mut scope = Scope::default();
-        let mut configured = Scope::default();
-        configured.set_user(User::new("42"));
+        let mut after = Scope::default();
+        after.set_user(User::new("42"));
 
-        scope.replace_settings(configured);
+        scope.apply_changes(&Scope::default(), after);
 
         assert_eq!(scope.user.as_ref().map(|user| user.id.as_str()), Some("42"));
+    }
+
+    #[test]
+    fn applying_changes_keeps_context_that_was_added_meanwhile() {
+        let mut scope = Scope::default();
+        scope.set_context("added meanwhile", true);
+        let mut after = Scope::default();
+        after.set_context("step", "checkout");
+
+        scope.apply_changes(&Scope::default(), after);
+
+        assert_eq!(
+            scope.context.keys().collect::<Vec<_>>(),
+            ["added meanwhile", "step"]
+        );
+    }
+
+    #[test]
+    fn applying_changes_removes_context_that_was_removed() {
+        let mut before = Scope::default();
+        before.set_context("step", "checkout");
+        let mut scope = before.clone();
+
+        scope.apply_changes(&before, Scope::default());
+
+        assert!(scope.context.is_empty());
+    }
+
+    #[test]
+    fn a_nested_configure_scope_keeps_its_change_in_the_app_wide_scope() {
+        let _serial = crate::test_support::serial();
+        let _reset = crate::test_support::GlobalEntryPoint;
+
+        configure_scope(|_| {
+            configure_scope(|scope| scope.set_entry_point(EntryPoint::queue("send-invoice")));
+        });
+
+        assert_eq!(
+            scope_entry_points().global,
+            Some(EntryPoint::queue("send-invoice"))
+        );
     }
 }
