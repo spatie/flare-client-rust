@@ -48,23 +48,24 @@ pub fn encode_logs_protobuf(resource: &Resource, scope_logs: &[ScopeLogs<'_>]) -
     ExportLogsServiceRequest {
         resource_logs: vec![logs_proto::ResourceLogs {
             resource: Some(resource_message(resource)),
-            scope_logs: scope_logs
-                .iter()
-                .map(|group| logs_proto::ScopeLogs {
-                    scope: Some(scope_message(&group.scope)),
-                    log_records: group
-                        .log_records
-                        .iter()
-                        .copied()
-                        .map(log_record_message)
-                        .collect(),
-                    schema_url: String::new(),
-                })
-                .collect(),
+            scope_logs: scope_logs.iter().map(scope_logs_message).collect(),
             schema_url: String::new(),
         }],
     }
     .encode_to_vec()
+}
+
+fn scope_logs_message(scope_logs: &ScopeLogs<'_>) -> logs_proto::ScopeLogs {
+    logs_proto::ScopeLogs {
+        scope: Some(scope_message(&scope_logs.scope)),
+        log_records: scope_logs
+            .log_records
+            .iter()
+            .copied()
+            .map(log_record_message)
+            .collect(),
+        schema_url: String::new(),
+    }
 }
 
 fn resource_message(resource: &Resource) -> resource_proto::Resource {
