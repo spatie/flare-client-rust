@@ -106,9 +106,11 @@ fn is_in_standard_library(parts: &[&str]) -> bool {
 /// part of the public API.
 #[doc(hidden)]
 pub fn crate_folder(file: &Path) -> Option<&str> {
-    let parts: Vec<&str> = file.iter().filter_map(OsStr::to_str).collect();
-    let src = parts.iter().rposition(|part| *part == "src")?;
-    let folder = *parts.get(src.checked_sub(1)?)?;
+    // From the end, `find` stops after the last `src`, so `next` returns the folder
+    // above it.
+    let mut parts = file.iter().rev().filter_map(OsStr::to_str);
+    parts.find(|part| *part == "src")?;
+    let folder = parts.next()?;
 
     Some(split_version(folder).map_or(folder, |(name, _)| name))
 }
