@@ -17,7 +17,9 @@ use serde_json::json;
 use sqlx::Postgres;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-use support::{assert_failed_with, attribute, only_span, text};
+use flareapp_core::test_support::{json_attribute, string_value};
+
+use support::{assert_failed_with, only_span};
 
 const URL: &str = "FLARE_TEST_POSTGRES_URL";
 
@@ -44,23 +46,23 @@ fn queries_name_the_database_and_the_server() {
     let options = PgConnectOptions::from_str(&support::url(URL)).unwrap();
     let query = only_span(&spans, "SELECT generate_series(1, $1)");
     assert_eq!(
-        attribute(query, "db.system.name"),
-        Some(&text("postgresql"))
+        json_attribute(query, "db.system.name"),
+        Some(&string_value("postgresql"))
     );
     assert_eq!(
-        attribute(query, "db.namespace"),
-        options.get_database().map(text).as_ref()
+        json_attribute(query, "db.namespace"),
+        options.get_database().map(string_value).as_ref()
     );
     assert_eq!(
-        attribute(query, "server.address"),
-        Some(&text(options.get_host()))
+        json_attribute(query, "server.address"),
+        Some(&string_value(options.get_host()))
     );
     assert_eq!(
-        attribute(query, "server.port"),
+        json_attribute(query, "server.port"),
         Some(&json!({ "intValue": options.get_port() }))
     );
     assert_eq!(
-        attribute(query, "db.response.returned_rows"),
+        json_attribute(query, "db.response.returned_rows"),
         Some(&json!({ "intValue": 3 }))
     );
     assert_eq!(query["status"]["code"], 0);
@@ -110,8 +112,8 @@ fn queries_in_a_transaction_are_traced() {
     assert_eq!(inserts.len(), 2, "{spans:#?}");
     assert_eq!(inserts[0]["status"]["code"], 0);
     assert_eq!(
-        attribute(inserts[0], "db.system.name"),
-        Some(&text("postgresql"))
+        json_attribute(inserts[0], "db.system.name"),
+        Some(&string_value("postgresql"))
     );
     // 23505 is `unique_violation`.
     assert_failed_with(inserts[1], "23505");

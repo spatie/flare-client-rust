@@ -1,0 +1,22 @@
+---
+source: crates/flareapp-actix/src/tests.rs
+expression: request_data(&attributes)
+---
+{
+  "client.address": "192.0.2.1",
+  "http.request.headers": {
+    "authorization": "<CENSORED>",
+    "host": "shop.test",
+    "traceparent": "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
+    "user-agent": "curl/8.0",
+    "x-forwarded-for": "192.0.2.1"
+  },
+  "http.request.method": "GET",
+  "http.route": "/users/{id}",
+  "server.address": "shop.test",
+  "url.full": "http://shop.test/users/7?tab=orders",
+  "url.path": "/users/7",
+  "url.query": "tab=orders",
+  "url.scheme": "http",
+  "user_agent.original": "curl/8.0"
+}

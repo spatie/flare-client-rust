@@ -180,6 +180,9 @@ pub fn current_traceparent() -> Option<String> {
 /// When sqlx logs its event for that query, the layer creates no second span, and
 /// links the log line of the event to `span`. Not part of the public API.
 ///
+/// The layer compares `sql` without leading and trailing whitespace, the same
+/// way it reads the SQL of the sqlx event.
+///
 /// `flareapp-sqlx` does not enter its query span. The SQLite driver of sqlx gives
 /// a copy of the current span to its own background thread. An entered query
 /// span then closes too late, when that background thread drops its copy. So the
@@ -196,7 +199,7 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
         parent
             .extensions_mut()
             .get_mut::<SpanData>()?
-            .expect_query(sql.to_owned(), span_id);
+            .expect_query(sql.trim().to_owned(), span_id);
 
         Some(())
     });
@@ -391,7 +394,8 @@ mod tests {
     fn accepts_extra_parts_in_future_versions() {
         let future = "01-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01-extra";
 
-        assert!(parse_traceparent(future).is_some());
+        let parent = parse_traceparent(future);
+        assert!(parent.is_some(), "{parent:?}");
     }
 
     #[test]

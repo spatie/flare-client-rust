@@ -1,0 +1,30 @@
+---
+source: crates/flareapp-sqlx/src/tests.rs
+expression: attributes
+---
+{
+  "code.file.path": {
+    "stringValue": "crates/flareapp-sqlx/src/query.rs"
+  },
+  "code.line.number": {
+    "intValue": "[line]"
+  },
+  "code.module.name": {
+    "stringValue": "flareapp_sqlx::query"
+  },
+  "db.query.text": {
+    "stringValue": "SELECT name FROM users WHERE id > ?"
+  },
+  "db.response.returned_rows": {
+    "intValue": 2
+  },
+  "db.system.name": {
+    "stringValue": "sqlite"
+  },
+  "flare.span_type": {
+    "stringValue": "query"
+  },
+  "target": {
+    "stringValue": "flareapp_sqlx::query"
+  }
+}

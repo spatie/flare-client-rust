@@ -21,9 +21,9 @@ tracing.workspace = true
 
 [dev-dependencies]
 flareapp-core = { workspace = true, features = ["testing"] }
+insta.workspace = true
 serde_json.workspace = true
-tokio = { version = "1.54.1", features = ["macros", "rt"] }
-tracing-subscriber = { workspace = true, features = ["registry"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

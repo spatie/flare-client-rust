@@ -69,8 +69,26 @@ mod tests {
 
     #[test]
     fn severities_map_to_levels() {
-        assert_eq!(Level::from(Severity::Trace), Level::Debug);
-        assert_eq!(Level::from(Severity::Warn), Level::Warning);
-        assert_eq!(Level::from(Severity::Fatal), Level::Emergency);
+        let levels = [
+            Severity::Trace,
+            Severity::Debug,
+            Severity::Info,
+            Severity::Warn,
+            Severity::Error,
+            Severity::Fatal,
+        ]
+        .map(Level::from);
+
+        assert_eq!(
+            levels,
+            [
+                Level::Debug,
+                Level::Debug,
+                Level::Info,
+                Level::Warning,
+                Level::Error,
+                Level::Emergency,
+            ]
+        );
     }
 }

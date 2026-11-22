@@ -247,11 +247,14 @@ mod tests {
         let frames = backtrace.resolve(&located_frame("src/lib.rs", 1)).frames;
 
         // This test lives in an internal crate, so its own frames are removed too.
-        assert!(frames.len() > 1);
-        assert!(frames.iter().all(|frame| {
-            let class = frame.class.as_deref().unwrap_or_default();
-
-            !class.starts_with("backtrace::") && !class.starts_with("flareapp_backtrace::")
-        }));
+        let internal: Vec<&str> = frames
+            .iter()
+            .filter_map(|frame| frame.class.as_deref())
+            .filter(|class| {
+                class.starts_with("backtrace::") || class.starts_with("flareapp_backtrace::")
+            })
+            .collect();
+        assert!(frames.len() > 1, "{frames:#?}");
+        assert_eq!(internal, Vec::<&str>::new());
     }
 }

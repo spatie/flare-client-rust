@@ -4,9 +4,10 @@ use serde_json::{Value, json};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Row, Sqlite};
 use tracing::Instrument;
-use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support;
+use flareapp_core::test_support::{
+    self, json_attribute, json_attributes, span_named, string_value,
+};
 
 use super::*;
 
@@ -26,91 +27,79 @@ where
     W: FnOnce(Pool<Sqlite>) -> F,
     F: Future<Output = ()>,
 {
-    let transport = test_support::run(
-        |config| config.traces_sample_rate(1.0),
+    let transport = test_support::run_traced(
+        flareapp_tracing::layer(),
+        |config| config,
         || {
-            let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-            tracing::subscriber::with_default(subscriber, || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                // Each connection has a database of its own in memory.
+                let pool = options
+                    .max_connections(1)
+                    .connect("sqlite::memory:")
+                    .await
                     .unwrap();
-                runtime.block_on(async {
-                    // Each connection has a database of its own in memory.
-                    let pool = options
-                        .max_connections(1)
-                        .connect("sqlite::memory:")
-                        .await
-                        .unwrap();
-                    sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
-                        .execute(&pool)
-                        .await
-                        .unwrap();
-                    sqlx::query("INSERT INTO users VALUES (7, 'Ada'), (8, 'Grace')")
-                        .execute(&pool)
-                        .await
-                        .unwrap();
+                sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO users VALUES (7, 'Ada'), (8, 'Grace')")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
 
-                    work(Pool::from(pool))
-                        .instrument(tracing::info_span!("checkout"))
-                        .await;
-                });
+                work(Pool::from(pool))
+                    .instrument(tracing::info_span!("checkout"))
+                    .await;
             });
         },
     );
 
-    transport
-        .bodies("/v1/traces")
-        .iter()
-        .flat_map(|body| {
-            body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
-fn span_named<'a>(spans: &'a [Value], name: &str) -> &'a Value {
-    spans
-        .iter()
-        .find(|span| span["name"] == name)
-        .unwrap_or_else(|| panic!("no span named {name} in {spans:#?}"))
-}
-
-fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-    span["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["key"] == key)
-        .map(|attribute| &attribute["value"])
-}
-
-fn text(value: &str) -> Value {
-    json!({ "stringValue": value })
+    transport.spans()
 }
 
 const SELECT: &str = "SELECT name FROM users WHERE id > ?";
 
-#[test]
-fn queries_on_the_pool_become_query_spans() {
-    let spans = run(async |pool| {
+/// Runs [`SELECT`] on the pool, and returns the spans that the Flare client sent.
+fn select_spans() -> Vec<Value> {
+    run(async |pool| {
         sqlx::query(SELECT).bind(1).fetch_all(&pool).await.unwrap();
-    });
+    })
+}
+
+#[test]
+fn query_spans_are_children_of_the_current_span() {
+    let spans = select_spans();
 
     let root = span_named(&spans, "checkout");
-    let query = span_named(&spans, SELECT);
-    assert_eq!(query["parentSpanId"], root["spanId"]);
-    assert_eq!(query["kind"], 3);
-    assert_eq!(query["status"]["code"], 0);
-    assert_eq!(attribute(query, "flare.span_type"), Some(&text("query")));
-    assert_eq!(attribute(query, "db.system.name"), Some(&text("sqlite")));
-    assert_eq!(attribute(query, "db.query.text"), Some(&text(SELECT)));
-    assert_eq!(
-        attribute(query, "db.response.returned_rows"),
-        Some(&json!({ "intValue": 2 }))
-    );
-    assert_eq!(attribute(query, "error.type"), None);
+    assert_eq!(span_named(&spans, SELECT)["parentSpanId"], root["spanId"]);
+}
+
+#[test]
+fn query_spans_are_client_spans() {
+    assert_eq!(span_named(&select_spans(), SELECT)["kind"], 3);
+}
+
+#[test]
+fn successful_queries_leave_the_span_status_unset() {
+    assert_eq!(span_named(&select_spans(), SELECT)["status"]["code"], 0);
+}
+
+#[test]
+fn queries_on_the_pool_become_query_spans() {
+    let spans = select_spans();
+
+    let mut attributes = json_attributes(span_named(&spans, SELECT));
+    // The line number changes when the code moves.
+    let line = attributes
+        .get_mut("code.line.number")
+        .expect("the query span has no `code.line.number` attribute");
+    *line = json!({ "intValue": "[line]" });
+
+    insta::assert_json_snapshot!(attributes);
 }
 
 #[test]
@@ -125,33 +114,63 @@ fn single_row_queries_count_their_row() {
 
     let query = span_named(&spans, "SELECT name FROM users WHERE id = 7");
     assert_eq!(
-        attribute(query, "db.response.returned_rows"),
+        json_attribute(query, "db.response.returned_rows"),
         Some(&json!({ "intValue": 1 }))
     );
 }
 
-#[test]
-fn failed_queries_mark_the_span_as_failed() {
+/// Runs a query on a missing table, and returns the span of that query.
+fn failed_query() -> Value {
     let spans = run(async |pool| {
         let result = sqlx::query("SELECT * FROM missing").fetch_all(&pool).await;
-        assert!(result.is_err());
+        assert!(result.is_err(), "{result:?}");
     });
 
-    let query = span_named(&spans, "SELECT * FROM missing");
-    assert_eq!(query["status"]["code"], 2);
-    // SQLite's error code 1 is SQLITE_ERROR.
-    assert_eq!(attribute(query, "error.type"), Some(&text("1")));
-    assert_eq!(
-        attribute(query, "db.response.status_code"),
-        Some(&text("1"))
-    );
+    span_named(&spans, "SELECT * FROM missing").clone()
+}
 
-    let event = &query["events"][0];
-    assert_eq!(attribute(event, "exception.type"), Some(&text("Database")));
-    let message = attribute(event, "exception.message").unwrap()["stringValue"]
-        .as_str()
-        .unwrap();
-    assert!(message.contains("no such table: missing"), "{message}");
+#[test]
+fn failed_queries_mark_the_span_as_failed() {
+    assert_eq!(failed_query()["status"]["code"], 2);
+}
+
+#[test]
+fn failed_queries_get_the_error_code_as_error_type() {
+    // SQLite's error code 1 is SQLITE_ERROR.
+    assert_eq!(
+        json_attribute(&failed_query(), "error.type"),
+        Some(&string_value("1"))
+    );
+}
+
+#[test]
+fn failed_queries_get_the_error_code_as_status_code() {
+    assert_eq!(
+        json_attribute(&failed_query(), "db.response.status_code"),
+        Some(&string_value("1"))
+    );
+}
+
+#[test]
+fn failed_queries_add_an_exception_event_with_the_error_kind() {
+    let event = &failed_query()["events"][0];
+
+    assert_eq!(
+        json_attribute(event, "exception.type"),
+        Some(&string_value("Database"))
+    );
+}
+
+#[test]
+fn failed_queries_add_an_exception_event_with_the_error_message() {
+    let span = failed_query();
+
+    let message = json_attribute(&span["events"][0], "exception.message")
+        .and_then(|message| message["stringValue"].as_str());
+    assert!(
+        message.is_some_and(|message| message.contains("no such table: missing")),
+        "{message:?}"
+    );
 }
 
 #[test]
@@ -160,7 +179,7 @@ fn failed_single_row_queries_mark_the_span_as_failed() {
         let result = sqlx::query("SELECT * FROM missing")
             .fetch_optional(&pool)
             .await;
-        assert!(result.is_err());
+        assert!(result.is_err(), "{result:?}");
     });
 
     let query = span_named(&spans, "SELECT * FROM missing");
@@ -181,10 +200,15 @@ fn queries_in_a_transaction_become_query_spans() {
     });
 
     let query = span_named(&spans, "UPDATE users SET name = ? WHERE id = ?");
-    assert_eq!(attribute(query, "db.system.name"), Some(&text("sqlite")));
     assert_eq!(
-        attribute(query, "db.response.returned_rows"),
-        Some(&json!({ "intValue": 0 }))
+        (
+            json_attribute(query, "db.system.name"),
+            json_attribute(query, "db.response.returned_rows")
+        ),
+        (
+            Some(&string_value("sqlite")),
+            Some(&json!({ "intValue": 0 }))
+        )
     );
 }
 
@@ -199,7 +223,10 @@ fn queries_on_an_acquired_connection_become_query_spans() {
     });
 
     let query = span_named(&spans, "SELECT 1");
-    assert_eq!(attribute(query, "db.system.name"), Some(&text("sqlite")));
+    assert_eq!(
+        json_attribute(query, "db.system.name"),
+        Some(&string_value("sqlite"))
+    );
 }
 
 #[test]
@@ -209,13 +236,19 @@ fn sqlite_spans_have_no_server() {
     });
 
     let query = span_named(&spans, "SELECT 1");
-    assert_eq!(attribute(query, "db.namespace"), None);
-    assert_eq!(attribute(query, "server.address"), None);
-    assert_eq!(attribute(query, "server.port"), None);
+    assert_eq!(
+        (
+            json_attribute(query, "db.namespace"),
+            json_attribute(query, "server.address"),
+            json_attribute(query, "server.port")
+        ),
+        (None, None, None)
+    );
 }
 
-#[test]
-fn queries_that_fail_before_they_run_have_their_sql() {
+/// Runs `SELECT 1` while the only connection of the pool is busy, so the query
+/// times out before it runs. Returns the span of that query.
+fn timed_out_query() -> Value {
     let options = SqlitePoolOptions::new().acquire_timeout(std::time::Duration::from_millis(50));
     let spans = run_with(options, async |pool| {
         let _busy = pool.acquire().await.unwrap();
@@ -226,8 +259,26 @@ fn queries_that_fail_before_they_run_have_their_sql() {
         );
     });
 
-    let query = span_named(&spans, "SELECT 1");
-    assert_eq!(attribute(query, "db.query.text"), Some(&text("SELECT 1")));
-    assert_eq!(query["status"]["code"], 2);
-    assert_eq!(attribute(query, "error.type"), Some(&text("PoolTimedOut")));
+    span_named(&spans, "SELECT 1").clone()
+}
+
+#[test]
+fn queries_that_fail_before_they_run_have_their_sql() {
+    assert_eq!(
+        json_attribute(&timed_out_query(), "db.query.text"),
+        Some(&string_value("SELECT 1"))
+    );
+}
+
+#[test]
+fn queries_that_fail_before_they_run_mark_the_span_as_failed() {
+    assert_eq!(timed_out_query()["status"]["code"], 2);
+}
+
+#[test]
+fn queries_that_fail_before_they_run_get_the_error_kind_as_error_type() {
+    assert_eq!(
+        json_attribute(&timed_out_query(), "error.type"),
+        Some(&string_value("PoolTimedOut"))
+    );
 }

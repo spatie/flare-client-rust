@@ -181,13 +181,10 @@ mod tests {
         let attributes = attributes(&folder);
         std::fs::remove_dir_all(&folder).unwrap();
 
-        let text = |key| match attribute(&attributes, key) {
-            Some(AnyValue::String(value)) => Some(value.clone()),
-            _ => None,
-        };
-        assert_eq!(text("git.hash").map(|hash| hash.len()), Some(40));
-        assert_eq!(text("git.branch").as_deref(), Some("main"));
-        assert_eq!(text("git.tag").as_deref(), Some("v1.0.0"));
+        let text = |key| attribute(&attributes, key).and_then(AnyValue::as_str);
+        assert_eq!(text("git.hash").map(str::len), Some(40));
+        assert_eq!(text("git.branch"), Some("main"));
+        assert_eq!(text("git.tag"), Some("v1.0.0"));
         assert_eq!(attributes.len(), 3);
     }
 }

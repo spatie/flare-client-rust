@@ -218,10 +218,17 @@ mod tests {
     fn falls_back_to_unknown_service() {
         let resource = detect(&Config::new());
 
-        let Some(AnyValue::String(name)) = value(&resource, "service.name") else {
-            panic!("service.name is missing");
-        };
-        assert!(name.starts_with("unknown_service"));
+        let name = value(&resource, "service.name").and_then(AnyValue::as_str);
+        assert!(
+            name.is_some_and(|name| name.starts_with("unknown_service")),
+            "{name:?}"
+        );
+    }
+
+    #[test]
+    fn sends_no_service_version_without_a_version() {
+        let resource = detect(&Config::new());
+
         assert_eq!(value(&resource, "service.version"), None);
     }
 

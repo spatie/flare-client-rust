@@ -525,7 +525,7 @@ mod tests {
 
     use super::*;
     use crate::config::OtlpProtocol;
-    use crate::test_support::{FakeTransport, json, log, serial, span};
+    use crate::test_support::{FakeTransport, json, json_attribute, log, serial, span};
     use crate::transport::{Request, Response, Signal, Transport, TransportError};
     use crate::worker::RetryPolicy;
 
@@ -556,11 +556,7 @@ mod tests {
     fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
         let body = json(&transport.requests()[0]);
 
-        body["resourceLogs"][0]["resource"]["attributes"]
-            .as_array()?
-            .iter()
-            .find(|attribute| attribute["key"] == key)
-            .map(|attribute| attribute["value"].clone())
+        json_attribute(&body["resourceLogs"][0]["resource"], key).cloned()
     }
 
     fn content_type(request: &Request) -> Option<&str> {
@@ -690,17 +686,36 @@ mod tests {
         assert_eq!(requests[0].url, "https://ingress.test/v1/logs");
     }
 
-    #[test]
-    fn requests_carry_the_api_key_and_content_type() {
+    /// Sends one log, and returns the headers of the request.
+    fn log_request_headers() -> Vec<(&'static str, String)> {
         let transport = FakeTransport::default();
         let client = Client::start(config(&transport)).unwrap();
 
         client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
-        let headers = &transport.requests()[0].headers;
-        assert!(headers.contains(&("x-api-token", "secret".to_owned())));
-        assert!(headers.contains(&("content-type", "application/json".to_owned())));
+
+        transport.requests().remove(0).headers
+    }
+
+    #[test]
+    fn requests_carry_the_api_key() {
+        let headers = log_request_headers();
+
+        assert!(
+            headers.contains(&("x-api-token", "secret".to_owned())),
+            "{headers:?}"
+        );
+    }
+
+    #[test]
+    fn requests_carry_the_content_type() {
+        let headers = log_request_headers();
+
+        assert!(
+            headers.contains(&("content-type", "application/json".to_owned())),
+            "{headers:?}"
+        );
     }
 
     #[test]
@@ -751,9 +766,12 @@ mod tests {
             client.send_log("shop", log(body));
         }
 
-        let requests = transport.wait_for_requests(2, WAIT);
-        assert_eq!(requests.len(), 2);
-        assert!(requests.iter().all(|request| record_count(request) == 2));
+        let counts: Vec<usize> = transport
+            .wait_for_requests(2, WAIT)
+            .iter()
+            .map(record_count)
+            .collect();
+        assert_eq!(counts, [2, 2]);
     }
 
     #[test]
@@ -775,10 +793,23 @@ mod tests {
         client.send_trace(vec![span()]);
 
         assert!(client.flush(WAIT));
-        let requests = transport.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].url, "https://ingress.test/v1/traces");
-        assert!(json(&requests[0])["resourceSpans"][0]["scopeSpans"][0]["spans"][0].is_object());
+        let urls: Vec<String> = transport
+            .requests()
+            .into_iter()
+            .map(|request| request.url)
+            .collect();
+        assert_eq!(urls, ["https://ingress.test/v1/traces"]);
+    }
+
+    #[test]
+    fn trace_requests_hold_the_spans() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_trace(vec![span()]);
+
+        assert!(client.flush(WAIT));
+        assert_eq!(transport.spans().len(), 1);
     }
 
     #[test]
@@ -792,12 +823,10 @@ mod tests {
         client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
-        let requests = transport.requests();
-        assert_eq!(requests.len(), 3);
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.body == requests[0].body)
+        let bodies: Vec<serde_json::Value> = transport.requests().iter().map(json).collect();
+        assert_eq!(
+            bodies,
+            [bodies[0].clone(), bodies[0].clone(), bodies[0].clone()]
         );
     }
 
@@ -923,13 +952,13 @@ mod tests {
         let id = client.send_report_and_wait(report());
         opener.join().unwrap();
 
-        assert!(id.is_some());
-        assert!(
-            transport
-                .requests()
-                .iter()
-                .any(|request| request.signal == Signal::Errors)
-        );
+        assert!(id.is_some(), "{id:?}");
+        let signals: Vec<Signal> = transport
+            .requests()
+            .iter()
+            .map(|request| request.signal)
+            .collect();
+        assert!(signals.contains(&Signal::Errors), "{signals:?}");
     }
 
     #[test]
@@ -1048,6 +1077,6 @@ mod tests {
         drop(guard);
 
         assert_eq!(transport.requests().len(), 1);
-        assert!(current().is_none());
+        assert!(current().is_none(), "the Flare client still runs");
     }
 }

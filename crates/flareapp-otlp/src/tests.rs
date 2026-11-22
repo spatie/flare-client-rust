@@ -177,6 +177,36 @@ fn values_use_otlp_typed_fields() {
 }
 
 #[test]
+fn string_values_have_their_text() {
+    assert_eq!(AnyValue::from("GET").as_str(), Some("GET"));
+}
+
+#[test]
+fn other_values_have_no_text() {
+    assert_eq!(AnyValue::Int(7).as_str(), None);
+}
+
+#[test]
+fn find_attribute_returns_the_first_attribute_with_the_key() {
+    let attributes = [
+        KeyValue::new("order_id", 7_i64),
+        KeyValue::new("order_id", 8_i64),
+    ];
+
+    assert_eq!(
+        find_attribute(&attributes, "order_id"),
+        Some(&AnyValue::Int(7))
+    );
+}
+
+#[test]
+fn find_attribute_returns_none_without_the_key() {
+    let attributes = [KeyValue::new("order_id", 7_i64)];
+
+    assert_eq!(find_attribute(&attributes, "user_id"), None);
+}
+
+#[test]
 fn small_unsigned_numbers_are_integers() {
     assert_eq!(AnyValue::from(7_u64), AnyValue::Int(7));
 }
@@ -208,8 +238,7 @@ fn root_spans_have_a_null_parent() {
     let value: serde_json::Value = serde_json::from_slice(&encoded_traces()).unwrap();
     let root = &value["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
 
-    assert!(root.as_object().unwrap().contains_key("parentSpanId"));
-    assert!(root["parentSpanId"].is_null());
+    assert_eq!(root.get("parentSpanId"), Some(&serde_json::Value::Null));
 }
 
 /// Checks that the official OTLP types for Rust can read the JSON and the protobuf
@@ -247,10 +276,14 @@ mod spec {
         value
     }
 
+    /// Parses traces in OTLP/JSON with the official OTLP types.
+    fn json_traces(json: &[u8]) -> ExportTraceServiceRequest {
+        serde_json::from_value(without_null_parents(json)).unwrap()
+    }
+
     #[test]
     fn traces_are_valid_otlp() {
-        let request: ExportTraceServiceRequest =
-            serde_json::from_value(without_null_parents(&encoded_traces())).unwrap();
+        let request = json_traces(&encoded_traces());
 
         let spans = &request.resource_spans[0].scope_spans[0].spans;
         assert_eq!(spans.len(), 2);
@@ -287,10 +320,6 @@ mod spec {
             records[0].body.as_ref().and_then(|body| body.value.clone()),
             Some(Value::StringValue("User logged in".to_owned()))
         );
-    }
-
-    fn json_traces(json: &[u8]) -> ExportTraceServiceRequest {
-        serde_json::from_value(without_null_parents(json)).unwrap()
     }
 
     #[test]

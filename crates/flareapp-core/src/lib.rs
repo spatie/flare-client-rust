@@ -53,7 +53,9 @@ pub use scope::{
 #[doc(hidden)]
 pub use scope::{has_nested_entry_point, nested_entry_point};
 #[doc(hidden)]
-pub use source_path::{crate_folder, is_application_file, is_dependency, workspace_root};
+pub use source_path::{
+    crate_folder, is_application_file, is_dependency, is_flare_crate, workspace_root,
+};
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 
 /// The name this SDK reports as `telemetry.sdk.name` and in the OTLP scope.

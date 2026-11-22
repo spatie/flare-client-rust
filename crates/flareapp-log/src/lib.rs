@@ -250,7 +250,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use flareapp_core::test_support::{self, FakeTransport};
+    use flareapp_core::test_support::{self, FakeTransport, string_value};
 
     use super::*;
 
@@ -300,14 +300,6 @@ mod tests {
         assert_eq!(counter.count.load(Ordering::Relaxed), 1);
     }
 
-    /// Returns the log records Flare got.
-    fn log_records(transport: &FakeTransport) -> Vec<Value> {
-        transport.bodies("/v1/logs")[0]["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
-            .as_array()
-            .unwrap()
-            .clone()
-    }
-
     #[test]
     fn sends_logs_from_the_chosen_level() {
         let logger = Logger::new().send_logs(Level::Info);
@@ -317,9 +309,12 @@ mod tests {
             log(&logger, Level::Warn, "payment slow");
         });
 
-        let records = log_records(&transport);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["body"], json!({ "stringValue": "payment slow" }));
+        let bodies: Vec<Value> = transport
+            .log_records()
+            .into_iter()
+            .map(|record| record["body"].clone())
+            .collect();
+        assert_eq!(bodies, [string_value("payment slow")]);
     }
 
     #[test]
@@ -328,7 +323,7 @@ mod tests {
 
         let transport = run(|| log(&logger, Level::Warn, "payment slow"));
 
-        assert_eq!(log_records(&transport)[0]["severityNumber"], 13);
+        assert_eq!(transport.log_records()[0]["severityNumber"], 13);
     }
 
     #[test]
@@ -338,8 +333,8 @@ mod tests {
         let transport = run(|| log(&logger, Level::Warn, "payment slow"));
 
         assert_eq!(
-            log_records(&transport)[0]["attributes"][0],
-            json!({ "key": "log.target", "value": { "stringValue": "my_app::checkout" } })
+            transport.log_records()[0]["attributes"][0],
+            json!({ "key": "log.target", "value": string_value("my_app::checkout") })
         );
     }
 

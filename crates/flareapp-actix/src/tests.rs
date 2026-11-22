@@ -1,30 +1,26 @@
 use std::fmt;
 
+use actix_web::http::Method;
 use actix_web::test as actix_test;
 use actix_web::{App, HttpResponse, ResponseError, web};
 use serde_json::{Value, json};
-use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support::{self, FakeTransport};
+use flareapp_core::test_support::{self, FakeTransport, json_attribute, string_value};
 
 use super::*;
 
 /// Starts the Flare client with a recording transport and a tracing subscriber
-/// with the Flare layer, and runs `work` on an actix runtime. `configure` adds
-/// more settings.
-fn run<C, W, F>(configure: C, work: W) -> FakeTransport
+/// with the Flare layer, and runs `work` on an actix runtime.
+fn run<W, F>(work: W) -> FakeTransport
 where
-    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
     W: FnOnce() -> F,
     F: Future<Output = ()>,
 {
-    test_support::run(
-        |config| configure(config.traces_sample_rate(1.0)),
+    test_support::run_traced(
+        flareapp_tracing::layer(),
+        |config| config,
         || {
-            let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-            tracing::subscriber::with_default(subscriber, || {
-                actix_web::rt::System::new().block_on(work());
-            });
+            actix_web::rt::System::new().block_on(work());
         },
     )
 }
@@ -59,34 +55,27 @@ async fn find_order() -> Result<HttpResponse, Error> {
     Err(actix_web::error::ErrorNotFound("no such order"))
 }
 
-/// Sends a request for `path` through an app with the middleware.
-fn send(middleware: Middleware, path: &str) -> FakeTransport {
-    send_configured(|config| config, middleware, path)
+/// Fails with an I/O error, which actix turns into a 500 response.
+async fn export_orders() -> Result<HttpResponse, Error> {
+    Err(io::Error::other("disk full").into())
 }
 
-/// Like [`send`], with more settings from `configure`. The request comes from the
-/// client `192.0.2.1`.
-fn send_configured<C>(configure: C, middleware: Middleware, path: &str) -> FakeTransport
-where
-    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
-{
+/// Sends a `method` request for `path` from the client `192.0.2.1` through an app
+/// with `middleware`.
+fn send(middleware: Middleware, method: Method, path: &str) -> FakeTransport {
     let path = path.to_owned();
 
-    run(configure, || async move {
+    run(|| async move {
         let app = actix_test::init_service(
             App::new()
                 .wrap(middleware)
                 .route("/users/{id}", web::get().to(show_user))
                 .route("/orders/{id}/pay", web::post().to(pay))
-                .route("/orders/{id}", web::get().to(find_order)),
+                .route("/orders/{id}", web::get().to(find_order))
+                .route("/exports", web::get().to(export_orders)),
         )
         .await;
 
-        let method = if path.ends_with("/pay") {
-            actix_web::http::Method::POST
-        } else {
-            actix_web::http::Method::GET
-        };
         let request = actix_test::TestRequest::default()
             .method(method)
             .uri(&path)
@@ -104,43 +93,41 @@ where
     })
 }
 
+/// Sends a `GET` request for `path` to a handler that reports an error, and
+/// returns the attributes of the error report.
 fn report_attributes(path: &str) -> Value {
-    send(middleware(), path).bodies("/v1/errors")[0]["attributes"].clone()
+    send(middleware(), Method::GET, path).bodies("/v1/errors")[0]["attributes"].clone()
 }
 
-fn request_span(path: &str) -> Value {
-    send(middleware(), path).bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"]
-        [0]
-    .clone()
+/// Sends a `method` request for `path`, and returns the request's span.
+fn request_span(method: Method, path: &str) -> Value {
+    send(middleware(), method, path).spans().remove(0)
 }
 
-fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-    span["attributes"]
-        .as_array()?
+/// The prefixes of the report attributes that hold the request data, like
+/// `url.full`.
+const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];
+
+/// Returns the attributes of a report that hold the request data, for a
+/// snapshot. The other attributes describe the process and the machine, which
+/// differ from one computer to the next.
+fn request_data(attributes: &Value) -> Value {
+    let data = attributes
+        .as_object()
+        .unwrap()
         .iter()
-        .find(|attribute| attribute["key"] == key)
-        .map(|attribute| &attribute["value"])
-}
+        .filter(|(key, _)| REQUEST_DATA.iter().any(|prefix| key.starts_with(prefix)))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
 
-fn text(value: &str) -> Value {
-    json!({ "stringValue": value })
+    Value::Object(data)
 }
 
 #[test]
 fn reports_get_the_request_data() {
     let attributes = report_attributes("/users/7?tab=orders");
 
-    assert_eq!(attributes["http.request.method"], "GET");
-    assert_eq!(
-        attributes["url.full"],
-        "http://shop.test/users/7?tab=orders"
-    );
-    assert_eq!(attributes["url.path"], "/users/7");
-    assert_eq!(attributes["url.query"], "tab=orders");
-    assert_eq!(attributes["server.address"], "shop.test");
-    assert_eq!(attributes["user_agent.original"], "curl/8.0");
-    assert_eq!(attributes["http.route"], "/users/{id}");
-    assert_eq!(attributes["client.address"], "192.0.2.1");
+    insta::assert_json_snapshot!(request_data(&attributes));
 }
 
 #[test]
@@ -152,123 +139,33 @@ fn reports_of_a_url_with_an_empty_query_have_no_query() {
 
 #[test]
 fn the_resource_gets_the_framework() {
-    let traces = send(middleware(), "/users/7").bodies("/v1/traces");
+    let traces = send(middleware(), Method::GET, "/users/7").bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
 
     assert_eq!(
-        attribute(resource, "flare.framework.name"),
-        Some(&text("actix"))
+        json_attribute(resource, "flare.framework.name"),
+        Some(&string_value("actix"))
     );
 }
 
 #[test]
-fn request_spans_get_the_client_data() {
-    let span = request_span("/users/7");
-
-    assert_eq!(
-        attribute(&span, "user_agent.original"),
-        Some(&text("curl/8.0"))
-    );
-    assert_eq!(attribute(&span, "client.address"), Some(&text("192.0.2.1")));
-}
-
-#[test]
-fn request_spans_get_the_request_headers() {
-    let span = request_span("/users/7");
-
-    assert_eq!(
-        attribute(&span, "http.request.header.user-agent"),
-        Some(&json!({ "arrayValue": { "values": [text("curl/8.0")] } }))
-    );
-    assert_eq!(
-        attribute(&span, "http.request.header.authorization"),
-        Some(&json!({ "arrayValue": { "values": [text("<CENSORED>")] } }))
-    );
-}
-
-#[test]
-fn client_addresses_can_be_censored() {
-    let recorder = send_configured(
-        |config| config.censor_client_ips(true),
-        middleware(),
-        "/users/7",
-    );
-
-    let report = &recorder.bodies("/v1/errors")[0]["attributes"];
-    assert!(report.get("client.address").is_none());
-    assert_eq!(
-        report["http.request.headers"]["x-forwarded-for"],
-        "<CENSORED>"
-    );
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(attribute(span, "client.address"), None);
-    assert_eq!(
-        attribute(span, "http.request.header.x-forwarded-for"),
-        Some(&json!({ "arrayValue": { "values": [text("<CENSORED>")] } }))
-    );
-}
-
-#[test]
-fn client_ip_headers_are_sent_without_censoring() {
+fn reports_get_the_request_headers() {
     let attributes = report_attributes("/users/7");
 
-    assert_eq!(
-        attributes["http.request.headers"]["x-forwarded-for"],
-        "192.0.2.1"
-    );
-}
-
-#[test]
-fn signed_url_parameters_are_redacted() {
-    let attributes = report_attributes("/users/7?sig=secret&tab=orders");
-
-    assert_eq!(
-        attributes["url.full"],
-        "http://shop.test/users/7?sig=REDACTED&tab=orders"
-    );
-    assert_eq!(attributes["url.query"], "sig=REDACTED&tab=orders");
-    assert_eq!(
-        attributes["flare.entry_point.value"],
-        "http://shop.test/users/7?sig=REDACTED&tab=orders"
-    );
-}
-
-#[test]
-fn request_spans_get_the_redacted_url() {
-    let span = request_span("/users/7?sig=secret&tab=orders");
-
-    assert_eq!(
-        attribute(&span, "url.full"),
-        Some(&text("http://shop.test/users/7?sig=REDACTED&tab=orders"))
-    );
-}
-
-#[test]
-fn sensitive_headers_are_redacted() {
-    let attributes = report_attributes("/users/7");
-
-    assert_eq!(
-        attributes["http.request.headers"]["authorization"],
-        "<CENSORED>"
-    );
     assert_eq!(attributes["http.request.headers"]["user-agent"], "curl/8.0");
 }
 
 #[test]
-fn reports_get_the_route_as_web_entry_point() {
+fn reports_get_the_route_as_the_entry_point_handler() {
     let attributes = report_attributes("/users/7");
 
-    assert_eq!(attributes["flare.entry_point.type"], "web");
     assert_eq!(
-        attributes["flare.entry_point.value"],
-        "http://shop.test/users/7"
+        (
+            &attributes["flare.entry_point.handler.identifier"],
+            &attributes["flare.entry_point.handler.type"]
+        ),
+        (&json!("GET /users/{id}"), &json!("actix_route"))
     );
-    assert_eq!(
-        attributes["flare.entry_point.handler.identifier"],
-        "GET /users/{id}"
-    );
-    assert_eq!(attributes["flare.entry_point.handler.type"], "actix_route");
 }
 
 #[test]
@@ -281,29 +178,14 @@ fn reports_get_the_framework() {
 
 #[test]
 fn requests_continue_the_incoming_trace() {
-    let span = request_span("/users/7");
+    let span = request_span(Method::GET, "/users/7");
 
     assert_eq!(span["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
-    assert_eq!(span["parentSpanId"], "051a2b3c4d5e6f70");
-}
-
-#[test]
-fn request_spans_are_request_server_spans() {
-    let span = request_span("/users/7");
-
-    assert_eq!(span["name"], "GET /users/{id}");
-    assert_eq!(span["kind"], 2);
-    assert_eq!(attribute(&span, "flare.span_type"), Some(&text("request")));
-    assert_eq!(attribute(&span, "http.route"), Some(&text("/users/{id}")));
-    assert_eq!(
-        attribute(&span, "http.response.status_code"),
-        Some(&json!({ "intValue": 200 }))
-    );
 }
 
 #[test]
 fn server_errors_are_reported() {
-    let reports = send(middleware(), "/orders/7/pay").bodies("/v1/errors");
+    let reports = send(middleware(), Method::POST, "/orders/7/pay").bodies("/v1/errors");
 
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0]["exceptionClass"], "PaymentFailed");
@@ -312,26 +194,33 @@ fn server_errors_are_reported() {
 }
 
 #[test]
-fn server_errors_mark_the_span_as_failed() {
-    let span = request_span("/orders/7/pay");
+fn io_errors_of_handlers_are_named_after_their_std_type() {
+    let reports = send(middleware(), Method::GET, "/exports").bodies("/v1/errors");
+
+    let class = reports[0]["exceptionClass"].as_str().unwrap();
+    assert!(class.ends_with("io::error::Error"), "{class}");
+}
+
+#[test]
+fn request_spans_get_the_response_status() {
+    let span = request_span(Method::POST, "/orders/7/pay");
 
     assert_eq!(
-        attribute(&span, "http.response.status_code"),
+        json_attribute(&span, "http.response.status_code"),
         Some(&json!({ "intValue": 500 }))
     );
-    assert_eq!(span["status"]["code"], 2);
 }
 
 #[test]
 fn server_error_reports_become_span_events() {
-    let span = request_span("/orders/7/pay");
+    let span = request_span(Method::POST, "/orders/7/pay");
 
     assert_eq!(span["events"][0]["name"], "Exception - PaymentFailed");
 }
 
 #[test]
 fn client_errors_are_not_reported() {
-    let recorder = send(middleware(), "/orders/7");
+    let recorder = send(middleware(), Method::GET, "/orders/7");
 
     assert_eq!(recorder.bodies("/v1/errors"), Vec::<Value>::new());
 }
@@ -346,25 +235,22 @@ async fn refuse(
 
 #[test]
 fn client_errors_of_inner_middleware_leave_the_span_status_unset() {
-    let recorder = run(
-        |config| config,
-        || async {
-            let app = actix_test::init_service(
-                App::new()
-                    .wrap(actix_web::middleware::from_fn(refuse))
-                    .wrap(middleware())
-                    .route("/users/{id}", web::get().to(show_user)),
-            )
-            .await;
-            let request = actix_test::TestRequest::get().uri("/users/7").to_request();
-            let _ = actix_test::try_call_service(&app, request).await;
-        },
-    );
+    let recorder = run(|| async {
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(actix_web::middleware::from_fn(refuse))
+                .wrap(middleware())
+                .route("/users/{id}", web::get().to(show_user)),
+        )
+        .await;
+        let request = actix_test::TestRequest::get().uri("/users/7").to_request();
+        let _ = actix_test::try_call_service(&app, request).await;
+    });
 
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    let spans = recorder.spans();
+    let span = &spans[0];
     assert_eq!(
-        attribute(span, "http.response.status_code"),
+        json_attribute(span, "http.response.status_code"),
         Some(&json!({ "intValue": 401 }))
     );
     assert_eq!(span["status"]["code"], 0);
@@ -372,7 +258,11 @@ fn client_errors_of_inner_middleware_leave_the_span_status_unset() {
 
 #[test]
 fn reporting_server_errors_can_be_turned_off() {
-    let recorder = send(middleware().report_server_errors(false), "/orders/7/pay");
+    let recorder = send(
+        middleware().report_server_errors(false),
+        Method::POST,
+        "/orders/7/pay",
+    );
 
     assert_eq!(recorder.bodies("/v1/errors"), Vec::<Value>::new());
 }

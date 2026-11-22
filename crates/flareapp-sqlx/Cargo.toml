@@ -27,9 +27,10 @@ tracing.workspace = true
 
 [dev-dependencies]
 flareapp-core = { workspace = true, features = ["testing"] }
+insta.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["sqlite", "postgres", "mysql", "runtime-tokio"] }
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [lints]

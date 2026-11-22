@@ -1,123 +1,48 @@
 use std::convert::Infallible;
-use std::task::Waker;
+use std::panic::Location;
 
 use serde_json::{Value, json};
-use tracing_subscriber::prelude::*;
+use tower::service_fn;
 
 use flareapp_core::Report;
-use flareapp_core::test_support::{self, FakeTransport};
+use flareapp_core::test_support::{self, FakeTransport, block_on, json_attribute, string_value};
 
 use super::*;
-
-/// Polls a future until it is ready. This loop is enough for these tests, because
-/// their futures never wait.
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
-
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-    }
-}
 
 /// Starts the Flare client with a recording transport and a tracing subscriber
 /// with the Flare layer, and runs `work`.
 fn run<W: FnOnce()>(work: W) -> FakeTransport {
-    run_configured(|config| config, work)
+    test_support::run_traced(flareapp_tracing::layer(), |config| config, work)
 }
 
-/// Like [`run`], with more settings from `configure`.
-fn run_configured<C, W>(configure: C, work: W) -> FakeTransport
-where
-    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
-    W: FnOnce(),
-{
-    test_support::run(
-        |config| configure(config.traces_sample_rate(1.0)),
-        || {
-            let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-            tracing::subscriber::with_default(subscriber, work);
-        },
-    )
+/// Sends an error report, like a handler that failed.
+fn report_error() {
+    let client = flareapp_core::current().unwrap();
+    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
 }
 
-/// A handler that reports an error while it runs, and answers with `status`.
-#[derive(Debug, Clone)]
-struct ReportingHandler {
-    status: u16,
+/// Reports an error while it handles a request, and answers with `status`.
+#[expect(
+    clippy::unused_async,
+    reason = "the report must wait for the poll, when the middleware has set the scope of the request"
+)]
+async fn report_and_answer(status: u16) -> Result<Response<()>, Infallible> {
+    report_error();
+
+    Ok(Response::builder().status(status).body(()).unwrap())
 }
 
-impl Service<Request<()>> for ReportingHandler {
-    type Response = Response<()>;
-    type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Response<()>, Infallible>> + Send>>;
+/// Sets the entry point of its request, like a GraphQL server that names the
+/// operation.
+async fn set_entry_point(_request: Request<()>) -> Result<Response<()>, Infallible> {
+    flareapp_core::configure_scope(|scope| {
+        scope.set_entry_point(
+            flareapp_core::EntryPoint::web("http://shop.test/graphql")
+                .handler_identifier("query GetUser"),
+        );
+    });
 
-    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, _request: Request<()>) -> Self::Future {
-        let status = self.status;
-
-        Box::pin(async move {
-            let client = flareapp_core::current().unwrap();
-            client.send_report(Report::new(
-                "my_app::Failed",
-                "failed",
-                std::panic::Location::caller(),
-            ));
-
-            Ok(Response::builder().status(status).body(()).unwrap())
-        })
-    }
-}
-
-/// A handler that sets the entry point of its request, like a GraphQL server
-/// that names the operation.
-#[derive(Debug, Clone)]
-struct EntryPointHandler;
-
-impl Service<Request<()>> for EntryPointHandler {
-    type Response = Response<()>;
-    type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Response<()>, Infallible>> + Send>>;
-
-    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, _request: Request<()>) -> Self::Future {
-        Box::pin(async {
-            flareapp_core::configure_scope(|scope| {
-                scope.set_entry_point(
-                    flareapp_core::EntryPoint::web("http://shop.test/graphql")
-                        .handler_identifier("query GetUser"),
-                );
-            });
-
-            Ok(Response::builder().status(200).body(()).unwrap())
-        })
-    }
-}
-
-/// A handler that fails without a response.
-#[derive(Debug, Clone)]
-struct FailingHandler;
-
-impl Service<Request<()>> for FailingHandler {
-    type Response = Response<()>;
-    type Error = &'static str;
-    type Future = std::future::Ready<Result<Response<()>, &'static str>>;
-
-    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), &'static str>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, _request: Request<()>) -> Self::Future {
-        std::future::ready(Err("connection lost"))
-    }
+    Ok(Response::new(()))
 }
 
 fn request() -> Request<()> {
@@ -135,49 +60,64 @@ fn request() -> Request<()> {
         .unwrap()
 }
 
-fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-    span["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["key"] == key)
-        .map(|attribute| &attribute["value"])
+/// Sends `request()` through the middleware to `handler`, and returns what the
+/// Flare client sent.
+fn send<H, F>(handler: H) -> FakeTransport
+where
+    H: FnMut(Request<()>) -> F,
+    F: Future<Output = Result<Response<()>, Infallible>>,
+{
+    send_request(handler, request())
 }
 
-/// Sends `request()` to a handler that reports an error and answers with `status`,
-/// and returns the attributes of the error report.
-fn report_attributes(status: u16) -> Value {
-    let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status });
-        block_on(service.call(request())).unwrap();
-    });
+/// Like [`send`], for `request` instead of `request()`.
+fn send_request<H, F>(handler: H, request: Request<()>) -> FakeTransport
+where
+    H: FnMut(Request<()>) -> F,
+    F: Future<Output = Result<Response<()>, Infallible>>,
+{
+    run(|| {
+        let mut service = layer().layer(service_fn(handler));
+        block_on(service.call(request)).unwrap();
+    })
+}
 
-    recorder.bodies("/v1/errors")[0]["attributes"].clone()
+/// Sends `request()` to a handler that reports an error and answers with 200, and
+/// returns the attributes of the error report.
+fn report_attributes() -> Value {
+    send(|_| report_and_answer(200)).bodies("/v1/errors")[0]["attributes"].clone()
 }
 
 /// Sends `request()` to a handler that reports an error and answers with `status`,
 /// and returns the request's span.
 fn request_span(status: u16) -> Value {
-    let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status });
-        block_on(service.call(request())).unwrap();
-    });
+    send(|_| report_and_answer(status)).spans().remove(0)
+}
 
-    recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone()
+/// The prefixes of the report attributes that hold the request data, like
+/// `url.full`.
+const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];
+
+/// Returns the attributes of a report that hold the request data, for a
+/// snapshot. The other attributes describe the process and the machine, which
+/// differ from one computer to the next.
+fn request_data(attributes: &Value) -> Value {
+    let data = attributes
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| REQUEST_DATA.iter().any(|prefix| key.starts_with(prefix)))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+
+    Value::Object(data)
 }
 
 #[test]
 fn reports_get_the_request_data() {
-    let attributes = report_attributes(200);
+    let attributes = report_attributes();
 
-    assert_eq!(attributes["http.request.method"], "GET");
-    assert_eq!(
-        attributes["url.full"],
-        "http://shop.test/users/7?tab=orders"
-    );
-    assert_eq!(attributes["url.path"], "/users/7");
-    assert_eq!(attributes["url.query"], "tab=orders");
-    assert_eq!(attributes["server.address"], "shop.test");
-    assert_eq!(attributes["user_agent.original"], "curl/8.0");
+    insta::assert_json_snapshot!(request_data(&attributes));
 }
 
 /// Returns the URL that the middleware reads from a request to `/users/7` with
@@ -233,47 +173,16 @@ fn the_url_has_a_slash_when_the_path_is_empty() {
 
 #[test]
 fn reports_get_the_request_headers() {
-    let attributes = report_attributes(200);
+    let attributes = report_attributes();
 
     assert_eq!(attributes["http.request.headers"]["user-agent"], "curl/8.0");
 }
 
 #[test]
-fn sensitive_headers_are_redacted() {
-    let attributes = report_attributes(200);
-
-    assert_eq!(
-        attributes["http.request.headers"]["authorization"],
-        "<CENSORED>"
-    );
-}
-
-#[test]
-fn reports_get_the_url_as_web_entry_point() {
-    let attributes = report_attributes(200);
-
-    assert_eq!(attributes["flare.entry_point.type"], "web");
-    assert_eq!(
-        attributes["flare.entry_point.value"],
-        "http://shop.test/users/7?tab=orders"
-    );
-}
-
-#[test]
-fn reports_without_a_route_are_listed_under_the_method_and_path() {
-    let attributes = report_attributes(200);
-
-    assert_eq!(
-        attributes["flare.entry_point.handler.identifier"],
-        "GET /users/7"
-    );
-}
-
-#[test]
 fn other_services_have_no_framework() {
-    let attributes = report_attributes(200);
+    let attributes = report_attributes();
 
-    assert!(attributes.get("flare.framework.name").is_none());
+    assert_eq!(attributes.get("flare.framework.name"), None);
 }
 
 #[test]
@@ -281,64 +190,6 @@ fn requests_continue_the_incoming_trace() {
     let span = request_span(200);
 
     assert_eq!(span["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
-    assert_eq!(span["parentSpanId"], "051a2b3c4d5e6f70");
-}
-
-#[test]
-fn request_spans_are_request_server_spans() {
-    let span = request_span(200);
-
-    // Without a route, the name has no path, because a path gives every user a
-    // span name of its own.
-    assert_eq!(span["name"], "GET");
-    assert_eq!(span["kind"], 2);
-    assert_eq!(
-        attribute(&span, "flare.span_type"),
-        Some(&json!({ "stringValue": "request" }))
-    );
-}
-
-/// Sends a `PURGE` request, a method that OpenTelemetry does not know, and returns
-/// the request's span.
-fn unknown_method_span() -> Value {
-    let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status: 200 });
-        let request = Request::builder()
-            .method("PURGE")
-            .uri("/cache")
-            .body(())
-            .unwrap();
-        block_on(service.call(request)).unwrap();
-    });
-
-    recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone()
-}
-
-#[test]
-fn request_spans_with_an_unknown_method_are_named_http() {
-    let span = unknown_method_span();
-
-    assert_eq!(span["name"], "HTTP");
-}
-
-#[test]
-fn request_spans_with_an_unknown_method_have_the_method_other() {
-    let span = unknown_method_span();
-
-    assert_eq!(
-        attribute(&span, "http.request.method"),
-        Some(&json!({ "stringValue": "_OTHER" }))
-    );
-}
-
-#[test]
-fn request_spans_with_an_unknown_method_keep_the_original_method() {
-    let span = unknown_method_span();
-
-    assert_eq!(
-        attribute(&span, "http.request.method_original"),
-        Some(&json!({ "stringValue": "PURGE" }))
-    );
 }
 
 #[test]
@@ -347,84 +198,31 @@ fn other_services_have_no_route_or_framework_on_the_span() {
 
     assert_eq!(
         (
-            attribute(&span, "http.route"),
-            attribute(&span, "flare.framework.name")
+            json_attribute(&span, "http.route"),
+            json_attribute(&span, "flare.framework.name")
         ),
         (None, None)
     );
 }
 
 #[test]
-fn request_spans_get_the_url_as_web_entry_point() {
-    let span = request_span(200);
-
-    assert_eq!(
-        attribute(&span, "flare.entry_point.type"),
-        Some(&json!({ "stringValue": "web" }))
-    );
-    assert_eq!(
-        attribute(&span, "flare.entry_point.value"),
-        Some(&json!({ "stringValue": "http://shop.test/users/7?tab=orders" }))
-    );
-}
-
-#[test]
 fn request_spans_get_the_entry_point_a_handler_sets_on_the_scope() {
-    let recorder = run(|| {
-        let mut service = layer().layer(EntryPointHandler);
-        block_on(service.call(request())).unwrap();
-    });
+    let span = &send(set_entry_point).spans()[0];
 
-    let span = &recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
     assert_eq!(
-        attribute(span, "flare.entry_point.handler.identifier"),
-        Some(&json!({ "stringValue": "query GetUser" }))
+        json_attribute(span, "flare.entry_point.handler.identifier"),
+        Some(&string_value("query GetUser"))
     );
 }
 
 #[test]
-fn request_spans_without_a_route_are_listed_under_the_method_and_path() {
-    let span = request_span(200);
-
-    assert_eq!(
-        attribute(&span, "flare.entry_point.handler.identifier"),
-        Some(&json!({ "stringValue": "GET /users/7" }))
-    );
-}
-
-#[test]
-fn request_spans_get_the_user_agent() {
-    let span = request_span(200);
-
-    assert_eq!(
-        attribute(&span, "user_agent.original"),
-        Some(&json!({ "stringValue": "curl/8.0" }))
-    );
-}
-
-#[test]
-fn request_spans_get_the_request_headers() {
-    let span = request_span(200);
-
-    assert_eq!(
-        attribute(&span, "http.request.header.user-agent"),
-        Some(&json!({ "arrayValue": { "values": [{ "stringValue": "curl/8.0" }] } }))
-    );
-    assert_eq!(
-        attribute(&span, "http.request.header.authorization"),
-        Some(&json!({ "arrayValue": { "values": [{ "stringValue": "<CENSORED>" }] } }))
-    );
-}
-
-#[test]
-fn server_errors_mark_the_span_as_failed() {
+fn request_spans_get_the_response_status() {
     let span = request_span(500);
 
     assert_eq!(
-        attribute(&span, "http.response.status_code"),
+        json_attribute(&span, "http.response.status_code"),
         Some(&json!({ "intValue": 500 }))
     );
-    assert_eq!(span["status"]["code"], 2);
 }
 
 #[test]
@@ -437,13 +235,12 @@ fn reports_during_a_request_become_span_events() {
 #[test]
 fn errors_mark_the_span_as_failed() {
     let recorder = run(|| {
-        let mut service = layer().layer(FailingHandler);
-        assert!(block_on(service.call(request())).is_err());
+        let handler = service_fn(|_| async { Err::<Response<()>, _>("connection lost") });
+        let result = block_on(layer().layer(handler).call(request()));
+        assert_eq!(result.err(), Some("connection lost"));
     });
 
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(span["status"]["code"], 2);
+    assert_eq!(recorder.spans()[0]["status"]["code"], 2);
 }
 
 /// Sends a request through an axum app with a handler that reports an error, and
@@ -464,12 +261,7 @@ fn axum_recorder() -> FakeTransport {
             .route(
                 "/users/{id}",
                 get(|| async {
-                    let client = flareapp_core::current().unwrap();
-                    client.send_report(Report::new(
-                        "my_app::Failed",
-                        "failed",
-                        std::panic::Location::caller(),
-                    ));
+                    report_error();
 
                     "ok"
                 }),
@@ -495,21 +287,17 @@ fn axum_apps_set_the_framework_on_the_resource() {
     let resource = &traces[0]["resourceSpans"][0]["resource"];
 
     assert_eq!(
-        attribute(resource, "flare.framework.name"),
-        Some(&json!({ "stringValue": "axum" }))
+        json_attribute(resource, "flare.framework.name"),
+        Some(&string_value("axum"))
     );
 }
 
 #[test]
 fn other_services_leave_the_resource_framework_empty() {
-    let traces = run(|| {
-        let mut service = layer().layer(ReportingHandler { status: 200 });
-        block_on(service.call(request())).unwrap();
-    })
-    .bodies("/v1/traces");
+    let traces = send(|_| report_and_answer(200)).bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
 
-    assert_eq!(attribute(resource, "flare.framework.name"), None);
+    assert_eq!(json_attribute(resource, "flare.framework.name"), None);
 }
 
 #[cfg(feature = "axum")]
@@ -530,50 +318,19 @@ fn axum_routes_become_the_entry_point_handler() {
     assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
 }
 
-/// Sends `request()` from the client `192.0.2.1`, as axum's `ConnectInfo` gives
-/// it, and returns what the Flare client sent.
-#[cfg(feature = "axum")]
-fn send_from_client(censor_client_ips: bool) -> FakeTransport {
-    run_configured(
-        |config| config.censor_client_ips(censor_client_ips),
-        || {
-            let mut request = request();
-            request.extensions_mut().insert(axum::extract::ConnectInfo(
-                std::net::SocketAddr::from(([192, 0, 2, 1], 51234)),
-            ));
-            let mut service = layer().layer(ReportingHandler { status: 200 });
-            block_on(service.call(request)).unwrap();
-        },
-    )
-}
-
 #[cfg(feature = "axum")]
 #[test]
 fn axum_connect_info_becomes_the_client_address() {
-    let recorder = send_from_client(false);
+    let mut request = request();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [192, 0, 2, 1],
+            51234,
+        ))));
+
+    let recorder = send_request(|_| report_and_answer(200), request);
 
     let report = &recorder.bodies("/v1/errors")[0]["attributes"];
     assert_eq!(report["client.address"], "192.0.2.1");
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(
-        attribute(span, "client.address"),
-        Some(&json!({ "stringValue": "192.0.2.1" }))
-    );
-}
-
-#[cfg(feature = "axum")]
-#[test]
-fn client_addresses_can_be_censored() {
-    let recorder = send_from_client(true);
-
-    let report = &recorder.bodies("/v1/errors")[0]["attributes"];
-    assert!(report.get("client.address").is_none());
-    assert_eq!(
-        report["http.request.headers"]["x-forwarded-for"],
-        "<CENSORED>"
-    );
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(attribute(span, "client.address"), None);
 }

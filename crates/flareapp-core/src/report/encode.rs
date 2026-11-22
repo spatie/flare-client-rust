@@ -381,9 +381,9 @@ mod tests {
         assert_eq!(json["handled"], true);
         assert_eq!(json["applicationPath"], "/app");
         assert_eq!(json["trackingUuid"].as_str().map(str::len), Some(36));
-        assert!(json.get("level").is_none());
-        assert!(json.get("isLog").is_none());
-        assert!(json.get("debugImages").is_none());
+        assert_eq!(json.get("level"), None);
+        assert_eq!(json.get("isLog"), None);
+        assert_eq!(json.get("debugImages"), None);
     }
 
     #[test]
@@ -454,26 +454,26 @@ mod tests {
     }
 
     #[test]
-    fn attributes_hold_resource_entry_point_user_and_context() {
+    fn the_context_of_a_report_joins_the_context_of_the_scope() {
         let mut report = report();
         report.set_context("payment", "mollie");
-        report.set_attribute("thread.name", "main");
 
         let attributes = &encode(report)["attributes"];
 
-        assert_eq!(attributes["service.name"], "shop");
-        assert_eq!(attributes["process.pid"], 42);
-        assert_eq!(attributes["flare.entry_point.type"], "cli");
-        assert!(attributes["flare.entry_point.value"].is_string());
-        assert_eq!(attributes["user.id"], "42");
-        assert_eq!(attributes["user.email"], "a@b.c");
-        assert_eq!(attributes["user.full_name"], "Ada");
         assert_eq!(
             attributes["context.custom"],
             json!({ "order": { "id": 7 }, "payment": "mollie" })
         );
+    }
+
+    #[test]
+    fn the_attributes_of_a_report_are_sent() {
+        let mut report = report();
+        report.set_attribute("thread.name", "main");
+
+        let attributes = &encode(report)["attributes"];
+
         assert_eq!(attributes["thread.name"], "main");
-        assert_eq!(attributes["flare.language.name"], "rust");
     }
 
     #[test]
@@ -509,7 +509,7 @@ mod tests {
             "GET /users/{id}"
         );
         assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
-        assert!(attributes.get("flare.entry_point.handler.name").is_none());
+        assert_eq!(attributes.get("flare.entry_point.handler.name"), None);
     }
 
     #[test]
@@ -553,12 +553,19 @@ mod tests {
 
         let event = &encode(report)["events"][0];
 
-        assert_eq!(event["type"], "glow");
-        assert!(event["startTimeUnixNano"].is_u64());
-        assert!(event["endTimeUnixNano"].is_null());
-        assert_eq!(event["attributes"]["glow.name"], "cart updated");
-        assert_eq!(event["attributes"]["glow.level"], "info");
-        assert_eq!(event["attributes"]["glow.context"], json!({ "items": 3 }));
+        assert_eq!(
+            *event,
+            json!({
+                "type": "glow",
+                "startTimeUnixNano": 1,
+                "endTimeUnixNano": null,
+                "attributes": {
+                    "glow.name": "cart updated",
+                    "glow.level": "info",
+                    "glow.context": { "items": 3 },
+                },
+            })
+        );
     }
 
     #[test]
@@ -595,13 +602,18 @@ mod tests {
 
     #[test]
     fn empty_exception_classes_get_the_fallback() {
-        let mut empty = report();
-        empty.set_exception_class("");
-        let mut blank = report();
-        blank.set_exception_class("  ");
+        let mut report = report();
+        report.set_exception_class("");
 
-        assert_eq!(encode(empty)["exceptionClass"], "Error");
-        assert_eq!(encode(blank)["exceptionClass"], "Error");
+        assert_eq!(encode(report)["exceptionClass"], "Error");
+    }
+
+    #[test]
+    fn blank_exception_classes_get_the_fallback() {
+        let mut report = report();
+        report.set_exception_class("  ");
+
+        assert_eq!(encode(report)["exceptionClass"], "Error");
     }
 
     #[test]

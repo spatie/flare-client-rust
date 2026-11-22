@@ -138,9 +138,10 @@ mod tests {
 
     use reqwest_middleware::ClientWithMiddleware;
     use serde_json::{Value, json};
-    use tracing_subscriber::prelude::*;
 
-    use flareapp_core::test_support;
+    use flareapp_core::test_support::{
+        self, json_attribute, json_attributes, span_named, string_value,
+    };
 
     use super::*;
 
@@ -186,26 +187,32 @@ mod tests {
     /// Starts the Flare client with tracing, runs `call` inside a `checkout` span,
     /// and returns the spans that the Flare client sent.
     fn run<F: Future<Output = ()>>(call: F) -> Vec<Value> {
-        let transport = test_support::run(
-            |config| config.traces_sample_rate(1.0),
+        let transport = test_support::run_traced(
+            flareapp_tracing::layer(),
+            |config| config,
             || {
-                let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-                tracing::subscriber::with_default(subscriber, || {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .unwrap()
-                        .block_on(call.instrument(tracing::info_span!("checkout")));
-                });
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(call.instrument(tracing::info_span!("checkout")));
             },
         );
 
-        let body = &transport.bodies("/v1/traces")[0];
+        transport.spans()
+    }
 
-        body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-            .as_array()
-            .unwrap()
-            .clone()
+    /// Answers one `GET` call with `status`, and returns the spans that the Flare
+    /// client sent.
+    fn spans_of_a_call(status: &'static str) -> Vec<Value> {
+        let (url, server) = serve_once(status);
+
+        let spans = run(async {
+            client().get(&url).send().await.unwrap();
+        });
+        server.join().unwrap();
+
+        spans
     }
 
     /// Returns the span of the outgoing call, a client span.
@@ -213,60 +220,66 @@ mod tests {
         spans.iter().find(|span| span["kind"] == 3).unwrap()
     }
 
-    fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-        span["attributes"]
-            .as_array()?
-            .iter()
-            .find(|attribute| attribute["key"] == key)
-            .map(|attribute| &attribute["value"])
+    #[test]
+    fn call_spans_are_named_after_the_method() {
+        assert_eq!(call_span(&spans_of_a_call("200 OK"))["name"], "GET");
     }
 
     #[test]
-    fn calls_get_an_http_client_span() {
-        let mut url = String::new();
-        let spans = run(async {
-            let server;
-            (url, server) = serve_once("200 OK");
-            client().get(&url).send().await.unwrap();
-            server.join().unwrap();
-        });
+    fn call_spans_are_children_of_the_current_span() {
+        let spans = spans_of_a_call("200 OK");
 
-        let call = call_span(&spans);
-        let root = spans
-            .iter()
-            .find(|span| span["name"] == "checkout")
-            .unwrap();
-        assert_eq!(call["name"], "GET");
-        assert_eq!(call["parentSpanId"], root["spanId"]);
-        assert_eq!(
-            attribute(call, "server.address"),
-            Some(&json!({ "stringValue": "127.0.0.1" }))
-        );
+        let root = span_named(&spans, "checkout");
+        assert_eq!(call_span(&spans)["parentSpanId"], root["spanId"]);
+    }
+
+    #[test]
+    fn call_spans_get_the_request_data() {
+        let (url, server) = serve_once("200 OK");
+
+        let spans = run(async {
+            client().get(&url).send().await.unwrap();
+        });
+        server.join().unwrap();
+
+        let mut attributes = json_attributes(call_span(&spans));
+        // The port of the test server changes on every run, so a port that
+        // matches the server becomes `[port]`. The line number changes when the
+        // code moves.
         let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
-        assert_eq!(
-            attribute(call, "server.port"),
-            Some(&json!({ "intValue": port }))
-        );
-        assert_eq!(attribute(call, "error.type"), None);
-        assert_eq!(
-            attribute(call, "flare.span_type"),
-            Some(&json!({ "stringValue": "http_client" }))
-        );
-        assert_eq!(
-            attribute(call, "http.response.status_code"),
-            Some(&json!({ "intValue": 200 }))
-        );
+        let replacements = [
+            (
+                "server.port",
+                json!({ "intValue": port }),
+                json!({ "intValue": "[port]" }),
+            ),
+            (
+                "url.full",
+                string_value(&url),
+                string_value(&url.replace(&port.to_string(), "[port]")),
+            ),
+        ];
+        for (key, real, placeholder) in replacements {
+            if attributes[key] == real {
+                attributes[key] = placeholder;
+            }
+        }
+        let line = attributes
+            .get_mut("code.line.number")
+            .expect("the call span has no `code.line.number` attribute");
+        *line = json!({ "intValue": "[line]" });
+
+        insta::assert_json_snapshot!(attributes);
     }
 
     #[test]
     fn calls_send_the_traceparent_of_their_span() {
-        let mut received = None;
+        let (url, server) = serve_once("200 OK");
 
         let spans = run(async {
-            let (url, server) = serve_once("200 OK");
             client().get(&url).send().await.unwrap();
-            received = server.join().unwrap();
         });
+        let received = server.join().unwrap();
 
         let call = call_span(&spans);
         let expected = format!(
@@ -279,39 +292,55 @@ mod tests {
 
     #[test]
     fn callers_keep_their_own_traceparent() {
-        let mut received = None;
+        let (url, server) = serve_once("200 OK");
 
         run(async {
-            let (url, server) = serve_once("200 OK");
             client()
                 .get(&url)
                 .header("traceparent", TRACEPARENT)
                 .send()
                 .await
                 .unwrap();
-            received = server.join().unwrap();
         });
+        let received = server.join().unwrap();
 
         assert_eq!(received.as_deref(), Some(TRACEPARENT));
     }
 
+    /// Calls a URL with a user name, a password and a signature, and returns the
+    /// `url.full` of the call span.
+    fn signed_call_url() -> String {
+        let (url, server) = serve_once("200 OK");
+        let mut url = reqwest::Url::parse(&url).unwrap();
+        url.set_username("me").unwrap();
+        url.set_password(Some("secret")).unwrap();
+        url.set_query(Some("X-Amz-Signature=abc&page=2"));
+
+        let spans = run(async {
+            client()
+                .execute(Request::new(reqwest::Method::GET, url))
+                .await
+                .unwrap();
+        });
+        server.join().unwrap();
+
+        json_attribute(call_span(&spans), "url.full").unwrap()["stringValue"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn user_names_and_passwords_are_redacted() {
+        let url = signed_call_url();
+
+        assert!(url.starts_with("http://REDACTED:REDACTED@"), "{url}");
+    }
+
     #[test]
     fn signed_urls_are_redacted() {
-        let spans = run(async {
-            let (url, server) = serve_once("200 OK");
-            let mut url = reqwest::Url::parse(&url).unwrap();
-            url.set_username("me").unwrap();
-            url.set_password(Some("secret")).unwrap();
-            url.set_query(Some("X-Amz-Signature=abc&page=2"));
-            let request = Request::new(reqwest::Method::GET, url);
-            client().execute(request).await.unwrap();
-            server.join().unwrap();
-        });
+        let url = signed_call_url();
 
-        let url = attribute(call_span(&spans), "url.full").unwrap()["stringValue"]
-            .as_str()
-            .unwrap();
-        assert_eq!(url.split_once('@').unwrap().0, "http://REDACTED:REDACTED");
         assert!(
             url.ends_with("/orders?X-Amz-Signature=REDACTED&page=2"),
             "{url}"
@@ -320,84 +349,108 @@ mod tests {
 
     #[test]
     fn server_errors_mark_the_call_as_failed() {
-        let spans = run(async {
-            let (url, server) = serve_once("503 Service Unavailable");
-            client().get(&url).send().await.unwrap();
-            server.join().unwrap();
-        });
-
-        let call = call_span(&spans);
-        assert_eq!(call["status"]["code"], 2);
         assert_eq!(
-            attribute(call, "error.type"),
-            Some(&json!({ "stringValue": "503" }))
+            call_span(&spans_of_a_call("503 Service Unavailable"))["status"]["code"],
+            2
+        );
+    }
+
+    #[test]
+    fn server_errors_get_the_status_as_error_type() {
+        let spans = spans_of_a_call("503 Service Unavailable");
+
+        assert_eq!(
+            json_attribute(call_span(&spans), "error.type"),
+            Some(&string_value("503"))
         );
     }
 
     #[test]
     fn client_errors_mark_the_call_as_failed() {
-        let spans = run(async {
-            let (url, server) = serve_once("404 Not Found");
-            client().get(&url).send().await.unwrap();
-            server.join().unwrap();
-        });
-
-        let call = call_span(&spans);
-        assert_eq!(call["status"]["code"], 2);
         assert_eq!(
-            attribute(call, "error.type"),
-            Some(&json!({ "stringValue": "404" }))
+            call_span(&spans_of_a_call("404 Not Found"))["status"]["code"],
+            2
         );
     }
 
     #[test]
-    fn unknown_methods_are_named_http() {
-        let spans = run(async {
-            let (url, server) = serve_once("200 OK");
-            let method = reqwest::Method::from_bytes(b"PURGE").unwrap();
-            client().request(method, &url).send().await.unwrap();
-            server.join().unwrap();
-        });
+    fn client_errors_get_the_status_as_error_type() {
+        let spans = spans_of_a_call("404 Not Found");
 
-        let call = call_span(&spans);
-        assert_eq!(call["name"], "HTTP");
         assert_eq!(
-            attribute(call, "http.request.method"),
-            Some(&json!({ "stringValue": "_OTHER" }))
+            json_attribute(call_span(&spans), "error.type"),
+            Some(&string_value("404"))
         );
+    }
+
+    /// Sends a `PURGE` call, a method that OpenTelemetry does not know, and
+    /// returns the call span.
+    fn unknown_method_span() -> Value {
+        let (url, server) = serve_once("200 OK");
+        let method = reqwest::Method::from_bytes(b"PURGE").unwrap();
+
+        let spans = run(async {
+            client().request(method, &url).send().await.unwrap();
+        });
+        server.join().unwrap();
+
+        call_span(&spans).clone()
+    }
+
+    #[test]
+    fn unknown_methods_are_named_http() {
+        assert_eq!(unknown_method_span()["name"], "HTTP");
+    }
+
+    #[test]
+    fn unknown_methods_have_the_method_other() {
         assert_eq!(
-            attribute(call, "http.request.method_original"),
-            Some(&json!({ "stringValue": "PURGE" }))
+            json_attribute(&unknown_method_span(), "http.request.method"),
+            Some(&string_value("_OTHER"))
+        );
+    }
+
+    #[test]
+    fn unknown_methods_keep_the_original_method() {
+        assert_eq!(
+            json_attribute(&unknown_method_span(), "http.request.method_original"),
+            Some(&string_value("PURGE"))
         );
     }
 
     #[test]
     fn successful_calls_keep_the_status_unset() {
-        let spans = run(async {
-            let (url, server) = serve_once("200 OK");
-            client().get(&url).send().await.unwrap();
-            server.join().unwrap();
-        });
+        let spans = spans_of_a_call("200 OK");
 
         assert_eq!(call_span(&spans)["status"]["code"], 0);
     }
 
-    #[test]
-    fn connection_errors_mark_the_call_as_failed() {
+    /// Calls a port that refuses the connection, and returns the call span.
+    fn refused_call_span() -> Value {
+        // A port that was free a moment ago refuses the connection.
+        let url = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/orders", listener.local_addr().unwrap())
+        };
+
         let spans = run(async {
-            // A port that was free a moment ago refuses the connection.
-            let url = {
-                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-                format!("http://{}/orders", listener.local_addr().unwrap())
-            };
-            assert!(client().get(&url).send().await.is_err());
+            let result = client().get(&url).send().await;
+            assert!(result.is_err(), "{result:?}");
         });
 
-        let call = call_span(&spans);
-        assert_eq!(call["status"]["code"], 2);
+        call_span(&spans).clone()
+    }
+
+    #[test]
+    fn connection_errors_mark_the_call_as_failed() {
+        assert_eq!(refused_call_span()["status"]["code"], 2);
+    }
+
+    #[test]
+    fn connection_errors_get_the_error_kind_as_error_type() {
         assert_eq!(
-            attribute(call, "error.type"),
-            Some(&json!({ "stringValue": "connect" }))
+            json_attribute(&refused_call_span(), "error.type"),
+            Some(&string_value("connect"))
         );
     }
 }

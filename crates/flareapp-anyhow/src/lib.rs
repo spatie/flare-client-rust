@@ -134,21 +134,51 @@ mod tests {
     fn names_io_errors_after_their_type() {
         let error = anyhow::Error::new(std::io::Error::other("disk full")).context("saving");
 
-        assert!(exception_class(&error).ends_with("io::error::Error"));
+        let class = exception_class(&error);
+        assert!(class.ends_with("io::error::Error"), "{class}");
     }
 
-    #[test]
-    fn reports_the_context_chain_as_the_message() {
+    /// Reports a `ConfigMissing` error with the context `loading config`. Returns
+    /// the tracking id of the report, and the report that Flare got.
+    fn report_with_context() -> (Option<ReportId>, serde_json::Value) {
         let error = Err::<(), _>(ConfigMissing)
             .context("loading config")
             .unwrap_err();
         let mut id = None;
+
         let transport = test_support::run(|config| config, || id = report(&error));
 
-        let body = &transport.bodies("/v1/errors")[0];
-        assert!(id.is_some());
-        assert_eq!(body["exceptionClass"], "ConfigMissing");
-        assert_eq!(body["message"], "loading config: config file is missing");
-        assert!(body["stacktrace"][0]["file"].is_string());
+        (id, transport.bodies("/v1/errors").remove(0))
+    }
+
+    #[test]
+    fn report_returns_the_tracking_id() {
+        let (id, report) = report_with_context();
+
+        assert_eq!(
+            id.map(|id| id.to_string()).as_deref(),
+            report["trackingUuid"].as_str()
+        );
+    }
+
+    #[test]
+    fn reports_the_root_cause_as_the_class() {
+        assert_eq!(report_with_context().1["exceptionClass"], "ConfigMissing");
+    }
+
+    #[test]
+    fn reports_the_context_chain_as_the_message() {
+        assert_eq!(
+            report_with_context().1["message"],
+            "loading config: config file is missing"
+        );
+    }
+
+    #[test]
+    fn reports_a_stack_trace() {
+        let (_, report) = report_with_context();
+
+        let frames = report["stacktrace"].as_array().map_or(0, Vec::len);
+        assert!(frames > 0, "{report:#}");
     }
 }

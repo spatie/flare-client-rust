@@ -576,6 +576,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::block_on;
 
     fn glow_names(scope: &Scope) -> Vec<&str> {
         scope.glows.iter().map(|glow| glow.name.as_str()).collect()
@@ -686,17 +687,6 @@ mod tests {
         }
     }
 
-    fn block_on<F: Future>(future: F) -> F::Output {
-        let mut future = std::pin::pin!(future);
-        let mut context = TaskContext::from_waker(std::task::Waker::noop());
-
-        loop {
-            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-                return output;
-            }
-        }
-    }
-
     #[test]
     fn a_future_keeps_its_scope_across_awaits() {
         let mut scope = Scope::default();
@@ -759,9 +749,12 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_scope_entry_point_is_found_without_cloning() {
+    fn there_is_no_nested_entry_point_outside_a_scope() {
         assert!(!has_nested_entry_point());
+    }
 
+    #[test]
+    fn a_scope_with_an_entry_point_has_a_nested_entry_point() {
         let inside = with_scope(
             |scope| scope.set_entry_point(EntryPoint::queue("send-invoice")),
             has_nested_entry_point,

@@ -1,25 +1,23 @@
 //! Checks that the layer reads the query events of the real sqlx. A new sqlx
 //! version that renames the fields of its event fails here.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "a panic is a clear failure in a test"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic is a clear failure in a test")]
+
+use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
 use tracing::Instrument;
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support;
+use flareapp_core::test_support::{self, json_attribute, span_named, string_value};
 
 const QUERY: &str = "SELECT name FROM users WHERE id = $1";
 
-/// Runs one query on an in-memory SQLite database, inside a `checkout` span, and
-/// returns the spans Flare got. Call it once per test binary: it sets the global
-/// subscriber.
-fn query_spans() -> Vec<Value> {
+/// The spans that Flare got for one query on an in-memory SQLite database, inside
+/// a `checkout` span. The query runs once per test binary, because it sets the
+/// global subscriber.
+static SPANS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let transport = test_support::run(
         |config| config.traces_sample_rate(1.0),
         || {
@@ -55,42 +53,28 @@ fn query_spans() -> Vec<Value> {
         },
     );
 
-    transport
-        .bodies("/v1/traces")
-        .iter()
-        .flat_map(|body| {
-            body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
-fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-    span["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["key"] == key)
-        .map(|attribute| &attribute["value"])
-}
+    transport.spans()
+});
 
 #[test]
 fn sqlx_queries_become_query_spans() {
-    let spans = query_spans();
-    let root = spans
-        .iter()
-        .find(|span| span["name"] == "checkout")
-        .unwrap();
-    let query = spans.iter().find(|span| span["name"] == QUERY).unwrap();
-
-    assert_eq!(query["parentSpanId"], root["spanId"]);
     assert_eq!(
-        attribute(query, "flare.span_type"),
-        Some(&json!({ "stringValue": "query" }))
+        json_attribute(span_named(&SPANS, QUERY), "flare.span_type"),
+        Some(&string_value("query"))
     );
+}
+
+#[test]
+fn sqlx_queries_are_children_of_the_current_span() {
+    let root = span_named(&SPANS, "checkout");
+
+    assert_eq!(span_named(&SPANS, QUERY)["parentSpanId"], root["spanId"]);
+}
+
+#[test]
+fn sqlx_queries_have_the_returned_rows() {
     assert_eq!(
-        attribute(query, "db.response.returned_rows"),
+        json_attribute(span_named(&SPANS, QUERY), "db.response.returned_rows"),
         Some(&json!({ "intValue": 1 }))
     );
 }

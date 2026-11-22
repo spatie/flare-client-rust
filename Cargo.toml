@@ -13,6 +13,7 @@ keywords = ["flare", "error-reporting", "opentelemetry", "logging", "tracing"]
 categories = ["development-tools::debugging"]
 
 [workspace.dependencies]
+flareapp = { path = "crates/flareapp", version = "0.1.0" }
 flareapp-actix = { path = "crates/flareapp-actix", version = "0.1.0" }
 flareapp-backtrace = { path = "crates/flareapp-backtrace", version = "0.1.0" }
 flareapp-anyhow = { path = "crates/flareapp-anyhow", version = "0.1.0" }
@@ -62,6 +63,7 @@ symbolic-debuginfo = "13.9.0"
 syn = { version = "3.0.9", features = ["full"] }
 tower-layer = "0.3.3"
 tempfile = "3.27.0"
+tokio = { version = "1.54.1", default-features = false }
 trybuild = "1.0.122"
 tower-service = "0.3.3"
 tracing = "0.1.44"

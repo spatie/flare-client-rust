@@ -1037,9 +1037,9 @@ dependencies = [
  "flareapp-core",
  "flareapp-tracing",
  "flareapp-web",
+ "insta",
  "serde_json",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -1153,12 +1153,12 @@ dependencies = [
  "flareapp-tracing",
  "flareapp-web",
  "http 1.5.0",
+ "insta",
  "reqwest",
  "reqwest-middleware",
  "serde_json",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -1168,6 +1168,7 @@ dependencies = [
  "flareapp-core",
  "flareapp-tracing",
  "futures-core",
+ "insta",
  "serde_json",
  "sqlx",
  "sqlx-mysql",
@@ -1187,13 +1188,13 @@ dependencies = [
  "flareapp-tracing",
  "flareapp-web",
  "http 1.5.0",
+ "insta",
  "pin-project-lite",
  "serde_json",
  "tower",
  "tower-layer",
  "tower-service",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

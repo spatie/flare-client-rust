@@ -91,9 +91,9 @@ impl<DB: Database> SplitQuery<DB> {
         }
     }
 
-    /// Returns the SQL without leading and trailing whitespace. The
-    /// `flareapp-tracing` layer trims the SQL of the sqlx event the same way, so
-    /// the two strings match.
+    /// Returns the SQL without leading and trailing whitespace, for the name and
+    /// the `db.query.text` of the query span. The `flareapp-tracing` layer names
+    /// the spans of sqlx events after their SQL without whitespace too.
     fn text(&self) -> &str {
         self.sql.as_str().trim()
     }

@@ -18,7 +18,7 @@
 use std::error::Error;
 use std::fmt::Debug;
 
-use flareapp_core::{Report, erased_exception_class};
+use flareapp_core::Report;
 
 /// The error that `main` returned.
 #[derive(Debug)]
@@ -53,15 +53,14 @@ impl ReportMainError for &&MainError<'_, anyhow::Error> {
     }
 }
 
-/// Reports a boxed error. The type of a boxed error is hidden, so the class comes
-/// from [`erased_exception_class`].
+/// Reports a boxed error. The type of a boxed error is hidden, so the report comes
+/// from [`Report::from_erased_error`].
 #[track_caller]
 fn report_boxed(error: &(dyn Error + 'static)) {
-    crate::report_error_with(error, |report| {
-        if let Some(class) = erased_exception_class(error) {
-            report.set_exception_class(class);
-        }
-    });
+    crate::capture_and_send(
+        |location| Report::from_erased_error(error, location),
+        |_| {},
+    );
 }
 
 // Step 2: types that implement `Error`.
@@ -152,12 +151,8 @@ mod tests {
         let reports = reports_of(main);
 
         assert_eq!(reports.len(), 1);
-        assert!(
-            reports[0]["exceptionClass"]
-                .as_str()
-                .unwrap()
-                .ends_with("io::error::Error")
-        );
+        let class = reports[0]["exceptionClass"].as_str().unwrap();
+        assert!(class.ends_with("io::error::Error"), "{class}");
         assert_eq!(reports[0]["message"], "disk full");
     }
 
@@ -172,12 +167,8 @@ mod tests {
 
         let reports = reports_of(main);
 
-        assert!(
-            reports[0]["exceptionClass"]
-                .as_str()
-                .unwrap()
-                .ends_with("io::error::Error")
-        );
+        let class = reports[0]["exceptionClass"].as_str().unwrap();
+        assert!(class.ends_with("io::error::Error"), "{class}");
     }
 
     #[test]
@@ -189,12 +180,8 @@ mod tests {
 
         let reports = reports_of(main);
 
-        assert!(
-            reports[0]["exceptionClass"]
-                .as_str()
-                .unwrap()
-                .ends_with("ExitCode")
-        );
+        let class = reports[0]["exceptionClass"].as_str().unwrap();
+        assert!(class.ends_with("ExitCode"), "{class}");
         assert_eq!(reports[0]["message"], "ExitCode(3)");
     }
 
