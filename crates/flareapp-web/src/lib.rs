@@ -68,8 +68,11 @@ const REDACTED: &str = "REDACTED";
 pub struct RequestDetails {
     /// The HTTP method, like `GET`.
     pub method: String,
-    /// The whole URL, like `https://shop.test/users/7?tab=orders`. Only the path
-    /// and query when the host is unknown.
+    /// The whole URL, like `https://shop.test/users/7?tab=orders`. When the host
+    /// is unknown, the URL has only the path and the query.
+    ///
+    /// Set the URL as the request has it. [`RequestDetails::into_span_and_scope`]
+    /// redacts it.
     pub url: String,
     /// The path, like `/users/7`.
     pub path: String,
@@ -139,16 +142,46 @@ impl RedactedHeaders {
 pub struct ClientAddress(String);
 
 impl RequestDetails {
-    /// Returns the scope of the request: the request data as attributes, and a
-    /// `web` entry point with the URL.
+    /// Returns the root span and the scope of the request. Both get the URL that
+    /// [`redact_url`] returns, so neither has the user name, the password or the
+    /// signature of the URL.
     ///
-    /// When both the route and the framework are known, the entry point gets the
-    /// route as its handler, like `GET /users/{id}`, with the handler type
+    /// Call the handler inside the span, and run the future of the request with
+    /// the scope, through
+    /// [`with_flare_scope`](flareapp_core::ScopeFutureExt::with_flare_scope).
+    /// Record the response on the span with [`record_status`].
+    ///
+    /// The span is a `request` span of kind `server`. It is always a root
+    /// (`parent: None`), so a span around the whole server does not become the
+    /// parent of every request. It continues the trace of the `traceparent`
+    /// header.
+    ///
+    /// The name of the span is the method and the route, like `GET /users/{id}`.
+    /// Without a route, the name is only the method. A name with the path, like
+    /// `GET /users/7`, would give each user a separate span name. An unknown
+    /// method, like `PURGE`, becomes `HTTP` in the name and `_OTHER` in
+    /// `http.request.method`, as OpenTelemetry asks. `http.request.method_original`
+    /// then has the real method. See [`known_method`].
+    ///
+    /// Each header becomes an `http.request.header.<name>` attribute on the span,
+    /// the OpenTelemetry name, with sensitive values redacted.
+    ///
+    /// The scope has the request data as attributes, and a `web` entry point with
+    /// the URL. When both the route and the framework are known, the entry point
+    /// gets the route as its handler, like `GET /users/{id}`, with the handler type
     /// `<framework>_route`, like `axum_route`. Otherwise Flare lists the request
     /// under its method and path, like `GET /users/7`, as Flare's protocol does for
     /// apps without a router.
-    pub fn into_scope(self) -> Scope {
+    pub fn into_span_and_scope(self) -> (Span, Scope) {
         let url = redact_url(&self.url);
+        let span = self.span(&url);
+        let scope = self.into_scope(url);
+
+        (span, scope)
+    }
+
+    /// Returns the scope of the request. `url` is the redacted URL.
+    fn into_scope(self, url: String) -> Scope {
         let entry_point = web_entry_point(
             &url,
             Some(&self.method),
@@ -186,23 +219,8 @@ impl RequestDetails {
         scope
     }
 
-    /// Returns the root span of the request, a `request` span of kind `server`.
-    ///
-    /// The span is always a root (`parent: None`), so a span around the whole
-    /// server doesn't swallow every request. It continues the trace of the
-    /// `traceparent` header. Record the response with [`record_status`].
-    ///
-    /// The name is the method and the route, like `GET /users/{id}`. Without a
-    /// route it is only the method: a path like `/users/7` would give every user
-    /// a name of its own.
-    ///
-    /// An unknown method, like `PURGE`, becomes `HTTP` in the name and `_OTHER` in
-    /// `http.request.method`, as OpenTelemetry asks. `http.request.method_original`
-    /// then has the real method. See [`known_method`].
-    ///
-    /// Each header becomes an `http.request.header.<name>` attribute, the
-    /// OpenTelemetry name, with sensitive values redacted.
-    pub fn span(&self) -> Span {
+    /// Returns the root span of the request. `url` is the redacted URL.
+    fn span(&self, url: &str) -> Span {
         let method = known_method(&self.method);
         let name_method = if method == OTHER { "HTTP" } else { method };
         let span = tracing::info_span!(
@@ -219,7 +237,7 @@ impl RequestDetails {
             http.route = self.route.as_deref(),
             http.response.status_code = Empty,
             flare.framework.name = self.framework,
-            url.full = %redact_url(&self.url),
+            url.full = url,
             url.path = %self.path,
             user_agent.original = self.user_agent.as_deref(),
             client.address = self.client_address.as_ref().map(|address| address.0.as_str()),

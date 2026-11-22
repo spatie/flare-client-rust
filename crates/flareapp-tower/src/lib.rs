@@ -99,14 +99,11 @@ where
     }
 
     fn call(&mut self, request: Request<B>) -> Self::Future {
-        let details = request_details(&request, self.framework);
-        let span = details.span();
+        let (span, scope) = request_details(&request, self.framework).into_span_and_scope();
         let future = span.in_scope(|| self.inner.call(request));
 
         ResponseFuture {
-            future: future
-                .instrument(span.clone())
-                .with_flare_scope(details.into_scope()),
+            future: future.instrument(span.clone()).with_flare_scope(scope),
             span,
         }
     }

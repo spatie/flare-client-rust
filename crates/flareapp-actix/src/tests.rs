@@ -227,6 +227,16 @@ fn signed_url_parameters_are_redacted() {
 }
 
 #[test]
+fn request_spans_get_the_redacted_url() {
+    let span = request_span("/users/7?sig=secret&tab=orders");
+
+    assert_eq!(
+        attribute(&span, "url.full"),
+        Some(&text("http://shop.test/users/7?sig=REDACTED&tab=orders"))
+    );
+}
+
+#[test]
 fn sensitive_headers_are_redacted() {
     let attributes = report_attributes("/users/7");
 

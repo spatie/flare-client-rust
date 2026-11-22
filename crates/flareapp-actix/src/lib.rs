@@ -134,8 +134,7 @@ where
     forward_ready!(service);
 
     fn call(&self, request: ServiceRequest) -> Self::Future {
-        let details = request_details(&request);
-        let span = details.span();
+        let (span, scope) = request_details(&request).into_span_and_scope();
         let future = span.in_scope(|| self.service.call(request));
         let report_server_errors = self.report_server_errors;
         let request_span = span.clone();
@@ -149,7 +148,7 @@ where
                 result
             }
             .instrument(span)
-            .with_flare_scope(details.into_scope()),
+            .with_flare_scope(scope),
         )
     }
 }
