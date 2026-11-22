@@ -18,14 +18,14 @@
 //! prints a warning and succeeds, so an outage of Flare doesn't stop a deploy.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use debugid::DebugId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -364,30 +364,7 @@ fn upload_file<A: Api, W: Write>(
 ) -> anyhow::Result<Outcome> {
     let path = file.path.display();
 
-    let (upload_path, upload_size) = match (target.compression.as_deref(), &file.zstd) {
-        (None, _) => (&file.path, file.size),
-        (Some(ZSTD), Some(copy)) => (&copy.path, copy.size),
-        (Some(algorithm), _) => bail!(
-            "Flare asked for a copy of {path} compressed with {algorithm}, but the tool didn't offer one"
-        ),
-    };
-
-    let uploaded = retry(api, || {
-        match api.put_file(&target.upload_url, upload_path, upload_size) {
-            Ok(status) if is_success(status) => Ok(Attempt::Done(())),
-            Ok(status) if is_temporary(status) => {
-                Ok(Attempt::Temporary(format!("status {status}")))
-            }
-            Ok(status) => bail!(
-                "the storage refused the upload of {path} with status {status}. Run the upload again"
-            ),
-            Err(error) if is_temporary_error(&error) => {
-                Ok(Attempt::Temporary(format!("{error:#}")))
-            }
-            Err(error) => Err(error.context(format!("cannot upload {path}"))),
-        }
-    })?;
-    if let Reply::Unreachable(failure) = uploaded {
+    if let Reply::Unreachable(failure) = put_with_retries(api, file, target)? {
         writeln!(
             out,
             "warning: the storage can't be reached ({failure}). {path} was not uploaded."
@@ -395,9 +372,8 @@ fn upload_file<A: Api, W: Write>(
         return Ok(Outcome::Unavailable);
     }
 
-    let request = serde_json::json!({ "debug_file_token": target.upload_token });
-    let response = match post(api, "/api/debug-files/uploads/complete", &request)? {
-        Reply::Done(response) => response,
+    let warnings = match complete(api, target)? {
+        Reply::Done(warnings) => warnings,
         Reply::Unreachable(failure) => {
             writeln!(
                 out,
@@ -407,15 +383,79 @@ fn upload_file<A: Api, W: Write>(
             return Ok(Outcome::Unavailable);
         }
     };
-    let response: CompleteResponse = serde_json::from_str(&response).unwrap_or_default();
 
     let debug_ids: Vec<String> = file.debug_ids.iter().map(ToString::to_string).collect();
     writeln!(out, "uploaded          {path}  ({})", debug_ids.join(", "))?;
-    for warning in response.warnings {
+    for warning in warnings {
         writeln!(out, "warning: {warning}")?;
     }
 
     Ok(Outcome::Done)
+}
+
+/// Returns the path and the size of the version of `file` that Flare asked for
+/// in `target`: the file itself, or its compressed copy.
+///
+/// # Errors
+///
+/// Fails when Flare asks for a compressed copy that the tool did not offer.
+fn upload_source<'a>(
+    file: &'a UploadFile,
+    target: &UploadTarget,
+) -> anyhow::Result<(&'a Path, u64)> {
+    match (target.compression.as_deref(), &file.zstd) {
+        (None, _) => Ok((&file.path, file.size)),
+        (Some(ZSTD), Some(copy)) => Ok((&copy.path, copy.size)),
+        (Some(algorithm), _) => bail!(
+            "Flare asked for a copy of {} compressed with {algorithm}, but the tool didn't offer one",
+            file.path.display()
+        ),
+    }
+}
+
+/// Sends `file` to the signed URL of `target`, and tries again after a temporary
+/// failure. Sends the version that Flare asked for, see [`upload_source`].
+///
+/// # Errors
+///
+/// Fails when Flare asks for a copy that the tool did not offer, or when the
+/// storage refuses the file.
+fn put_with_retries<A: Api>(
+    api: &A,
+    file: &UploadFile,
+    target: &UploadTarget,
+) -> anyhow::Result<Reply<()>> {
+    let path = file.path.display();
+    let (source, size) = upload_source(file, target)?;
+
+    retry(api, || {
+        match api.put_file(&target.upload_url, source, size) {
+            Ok(status) => attempt_from_status(status, (), |()| {
+                anyhow!(
+                    "the storage refused the upload of {path} with status {status}. Run the upload again"
+                )
+            }),
+            Err(error) => attempt_from_error(error, format!("cannot upload {path}")),
+        }
+    })
+}
+
+/// Tells Flare that the file of `target` is uploaded, and tries again after a
+/// temporary failure. Returns the warnings that Flare found in the file.
+///
+/// # Errors
+///
+/// Fails when Flare refuses the request, for example when the file does not
+/// match its description.
+fn complete<A: Api>(api: &A, target: &UploadTarget) -> anyhow::Result<Reply<Vec<String>>> {
+    let request = serde_json::json!({ "debug_file_token": target.upload_token });
+    let reply = post(api, "/api/debug-files/uploads/complete", &request)?;
+
+    Ok(reply.map(|body| {
+        let response: CompleteResponse = serde_json::from_str(&body).unwrap_or_default();
+
+        response.warnings
+    }))
 }
 
 /// One try of a request.
@@ -436,6 +476,16 @@ enum Reply<T> {
     /// Flare or the storage cannot be reached, also after all retries. Holds the
     /// reason of the last failure.
     Unreachable(String),
+}
+
+impl<T> Reply<T> {
+    /// Changes the value of a request that worked with `change`.
+    fn map<U>(self, change: impl FnOnce(T) -> U) -> Reply<U> {
+        match self {
+            Self::Done(value) => Reply::Done(change(value)),
+            Self::Unreachable(reason) => Reply::Unreachable(reason),
+        }
+    }
 }
 
 /// Runs `request` until it is done or fails for good, and tries again after a
@@ -477,15 +527,52 @@ where
 fn post<A: Api, B: Serialize>(api: &A, path: &str, body: &B) -> anyhow::Result<Reply<String>> {
     let body = serde_json::to_vec(body)?;
 
-    retry(api, || match api.post(path, &body) {
-        Ok(response) if is_success(response.status) => Ok(Attempt::Done(response.body)),
-        Ok(response) if is_temporary(response.status) => {
-            Ok(Attempt::Temporary(format!("status {}", response.status)))
-        }
-        Ok(response) => bail!("Flare refused the request: {}", refusal(&response)),
-        Err(error) if is_temporary_error(&error) => Ok(Attempt::Temporary(format!("{error:#}"))),
-        Err(error) => Err(error.context("cannot send the request to Flare")),
-    })
+    let reply = retry(api, || match api.post(path, &body) {
+        Ok(response) => attempt_from_status(response.status, response, |response| {
+            anyhow!("Flare refused the request: {}", refusal(&response))
+        }),
+        Err(error) => attempt_from_error(error, "cannot send the request to Flare"),
+    })?;
+
+    Ok(reply.map(|response| response.body))
+}
+
+/// Turns the status of an answer into one try. A 2xx status gives `value`, and a
+/// status that a later try can fix is temporary.
+///
+/// # Errors
+///
+/// Fails with the error that `refused` makes from `value` for every other
+/// status, because a retry does not change the answer.
+fn attempt_from_status<T>(
+    status: u16,
+    value: T,
+    refused: impl FnOnce(T) -> anyhow::Error,
+) -> anyhow::Result<Attempt<T>> {
+    if is_success(status) {
+        Ok(Attempt::Done(value))
+    } else if is_temporary(status) {
+        Ok(Attempt::Temporary(format!("status {status}")))
+    } else {
+        Err(refused(value))
+    }
+}
+
+/// Turns a request that failed without an answer into one try. A network
+/// failure is temporary.
+///
+/// # Errors
+///
+/// Returns every other error with `context`, because it fails on every try.
+fn attempt_from_error<T, C>(error: anyhow::Error, context: C) -> anyhow::Result<Attempt<T>>
+where
+    C: fmt::Display + Send + Sync + 'static,
+{
+    if is_temporary_error(&error) {
+        Ok(Attempt::Temporary(format!("{error:#}")))
+    } else {
+        Err(error.context(context))
+    }
 }
 
 /// Network failures may work on a later try. Other errors fail every time, like
