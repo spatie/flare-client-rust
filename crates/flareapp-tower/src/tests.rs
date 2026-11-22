@@ -1,6 +1,8 @@
 use std::convert::Infallible;
+use std::panic::Location;
 
 use serde_json::{Value, json};
+use tower::service_fn;
 
 use flareapp_core::Report;
 use flareapp_core::test_support::{self, FakeTransport, block_on, json_attribute, string_value};
@@ -10,93 +12,37 @@ use super::*;
 /// Starts the Flare client with a recording transport and a tracing subscriber
 /// with the Flare layer, and runs `work`.
 fn run<W: FnOnce()>(work: W) -> FakeTransport {
-    run_configured(|config| config, work)
+    test_support::run_traced(flareapp_tracing::layer(), |config| config, work)
 }
 
-/// Like [`run`], with more settings from `configure`.
-fn run_configured<C, W>(configure: C, work: W) -> FakeTransport
-where
-    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
-    W: FnOnce(),
-{
-    test_support::run_traced(flareapp_tracing::layer(), configure, work)
+/// Sends an error report, like a handler that failed.
+fn report_error() {
+    let client = flareapp_core::current().unwrap();
+    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
 }
 
-/// A handler that reports an error while it runs, and answers with `status`.
-#[derive(Debug, Clone)]
-struct ReportingHandler {
-    status: u16,
+/// Reports an error while it handles a request, and answers with `status`.
+#[expect(
+    clippy::unused_async,
+    reason = "the report must wait for the poll, when the middleware has set the scope of the request"
+)]
+async fn report_and_answer(status: u16) -> Result<Response<()>, Infallible> {
+    report_error();
+
+    Ok(Response::builder().status(status).body(()).unwrap())
 }
 
-impl Service<Request<()>> for ReportingHandler {
-    type Response = Response<()>;
-    type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Response<()>, Infallible>> + Send>>;
+/// Sets the entry point of its request, like a GraphQL server that names the
+/// operation.
+async fn set_entry_point(_request: Request<()>) -> Result<Response<()>, Infallible> {
+    flareapp_core::configure_scope(|scope| {
+        scope.set_entry_point(
+            flareapp_core::EntryPoint::web("http://shop.test/graphql")
+                .handler_identifier("query GetUser"),
+        );
+    });
 
-    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, _request: Request<()>) -> Self::Future {
-        let status = self.status;
-
-        Box::pin(async move {
-            let client = flareapp_core::current().unwrap();
-            client.send_report(Report::new(
-                "my_app::Failed",
-                "failed",
-                std::panic::Location::caller(),
-            ));
-
-            Ok(Response::builder().status(status).body(()).unwrap())
-        })
-    }
-}
-
-/// A handler that sets the entry point of its request, like a GraphQL server
-/// that names the operation.
-#[derive(Debug, Clone)]
-struct EntryPointHandler;
-
-impl Service<Request<()>> for EntryPointHandler {
-    type Response = Response<()>;
-    type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Response<()>, Infallible>> + Send>>;
-
-    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, _request: Request<()>) -> Self::Future {
-        Box::pin(async {
-            flareapp_core::configure_scope(|scope| {
-                scope.set_entry_point(
-                    flareapp_core::EntryPoint::web("http://shop.test/graphql")
-                        .handler_identifier("query GetUser"),
-                );
-            });
-
-            Ok(Response::builder().status(200).body(()).unwrap())
-        })
-    }
-}
-
-/// A handler that fails without a response.
-#[derive(Debug, Clone)]
-struct FailingHandler;
-
-impl Service<Request<()>> for FailingHandler {
-    type Response = Response<()>;
-    type Error = &'static str;
-    type Future = std::future::Ready<Result<Response<()>, &'static str>>;
-
-    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), &'static str>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, _request: Request<()>) -> Self::Future {
-        std::future::ready(Err("connection lost"))
-    }
+    Ok(Response::new(()))
 }
 
 fn request() -> Request<()> {
@@ -114,31 +60,43 @@ fn request() -> Request<()> {
         .unwrap()
 }
 
-/// Sends `request()` to a handler that reports an error and answers with `status`,
-/// and returns the attributes of the error report.
-fn report_attributes(status: u16) -> Value {
-    let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status });
-        block_on(service.call(request())).unwrap();
-    });
+/// Sends `request()` through the middleware to `handler`, and returns what the
+/// Flare client sent.
+fn send<H, F>(handler: H) -> FakeTransport
+where
+    H: FnMut(Request<()>) -> F,
+    F: Future<Output = Result<Response<()>, Infallible>>,
+{
+    send_request(handler, request())
+}
 
-    recorder.bodies("/v1/errors")[0]["attributes"].clone()
+/// Like [`send`], for `request` instead of `request()`.
+fn send_request<H, F>(handler: H, request: Request<()>) -> FakeTransport
+where
+    H: FnMut(Request<()>) -> F,
+    F: Future<Output = Result<Response<()>, Infallible>>,
+{
+    run(|| {
+        let mut service = layer().layer(service_fn(handler));
+        block_on(service.call(request)).unwrap();
+    })
+}
+
+/// Sends `request()` to a handler that reports an error and answers with 200, and
+/// returns the attributes of the error report.
+fn report_attributes() -> Value {
+    send(|_| report_and_answer(200)).bodies("/v1/errors")[0]["attributes"].clone()
 }
 
 /// Sends `request()` to a handler that reports an error and answers with `status`,
 /// and returns the request's span.
 fn request_span(status: u16) -> Value {
-    let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status });
-        block_on(service.call(request())).unwrap();
-    });
-
-    recorder.spans().remove(0)
+    send(|_| report_and_answer(status)).spans().remove(0)
 }
 
 #[test]
 fn reports_get_the_request_data() {
-    let attributes = report_attributes(200);
+    let attributes = report_attributes();
 
     assert_eq!(attributes["http.request.method"], "GET");
     assert_eq!(
@@ -204,14 +162,14 @@ fn the_url_has_a_slash_when_the_path_is_empty() {
 
 #[test]
 fn reports_get_the_request_headers() {
-    let attributes = report_attributes(200);
+    let attributes = report_attributes();
 
     assert_eq!(attributes["http.request.headers"]["user-agent"], "curl/8.0");
 }
 
 #[test]
 fn other_services_have_no_framework() {
-    let attributes = report_attributes(200);
+    let attributes = report_attributes();
 
     assert!(attributes.get("flare.framework.name").is_none());
 }
@@ -238,12 +196,8 @@ fn other_services_have_no_route_or_framework_on_the_span() {
 
 #[test]
 fn request_spans_get_the_entry_point_a_handler_sets_on_the_scope() {
-    let recorder = run(|| {
-        let mut service = layer().layer(EntryPointHandler);
-        block_on(service.call(request())).unwrap();
-    });
+    let span = &send(set_entry_point).spans()[0];
 
-    let span = &recorder.spans()[0];
     assert_eq!(
         json_attribute(span, "flare.entry_point.handler.identifier"),
         Some(&string_value("query GetUser"))
@@ -270,13 +224,12 @@ fn reports_during_a_request_become_span_events() {
 #[test]
 fn errors_mark_the_span_as_failed() {
     let recorder = run(|| {
-        let mut service = layer().layer(FailingHandler);
-        assert!(block_on(service.call(request())).is_err());
+        let handler = service_fn(|_| async { Err::<Response<()>, _>("connection lost") });
+        let result = block_on(layer().layer(handler).call(request()));
+        assert_eq!(result.err(), Some("connection lost"));
     });
 
-    let spans = recorder.spans();
-    let span = &spans[0];
-    assert_eq!(span["status"]["code"], 2);
+    assert_eq!(recorder.spans()[0]["status"]["code"], 2);
 }
 
 /// Sends a request through an axum app with a handler that reports an error, and
@@ -297,12 +250,7 @@ fn axum_recorder() -> FakeTransport {
             .route(
                 "/users/{id}",
                 get(|| async {
-                    let client = flareapp_core::current().unwrap();
-                    client.send_report(Report::new(
-                        "my_app::Failed",
-                        "failed",
-                        std::panic::Location::caller(),
-                    ));
+                    report_error();
 
                     "ok"
                 }),
@@ -335,11 +283,7 @@ fn axum_apps_set_the_framework_on_the_resource() {
 
 #[test]
 fn other_services_leave_the_resource_framework_empty() {
-    let traces = run(|| {
-        let mut service = layer().layer(ReportingHandler { status: 200 });
-        block_on(service.call(request())).unwrap();
-    })
-    .bodies("/v1/traces");
+    let traces = send(|_| report_and_answer(200)).bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
 
     assert_eq!(json_attribute(resource, "flare.framework.name"), None);
@@ -366,15 +310,15 @@ fn axum_routes_become_the_entry_point_handler() {
 #[cfg(feature = "axum")]
 #[test]
 fn axum_connect_info_becomes_the_client_address() {
-    let recorder =
-        run(|| {
-            let mut request = request();
-            request.extensions_mut().insert(axum::extract::ConnectInfo(
-                std::net::SocketAddr::from(([192, 0, 2, 1], 51234)),
-            ));
-            let mut service = layer().layer(ReportingHandler { status: 200 });
-            block_on(service.call(request)).unwrap();
-        });
+    let mut request = request();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [192, 0, 2, 1],
+            51234,
+        ))));
+
+    let recorder = send_request(|_| report_and_answer(200), request);
 
     let report = &recorder.bodies("/v1/errors")[0]["attributes"];
     assert_eq!(report["client.address"], "192.0.2.1");
