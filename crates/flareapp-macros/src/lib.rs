@@ -6,7 +6,7 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::parse::Parser;
-use syn::{ItemFn, Lit, LitBool, LitStr, Path, ReturnType, Type};
+use syn::{Block, ItemFn, Lit, LitBool, LitStr, Path, ReturnType, Signature, Type};
 
 /// The arguments the attribute accepts, for error messages.
 const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
@@ -80,11 +80,7 @@ impl Options {
         } else if meta.path.is_ident("traces_sample_rate") {
             set_once(&mut self.traces_sample_rate, parse_rate(meta)?, meta)?;
         } else if meta.path.is_ident("debug") {
-            let debug = meta
-                .value()?
-                .parse()
-                .map_err(|error| syn::Error::new(error.span(), "expected `true` or `false`"))?;
-            set_once(&mut self.debug, debug, meta)?;
+            set_once(&mut self.debug, parse_bool(meta)?, meta)?;
         } else if meta.path.is_ident("config") {
             set_once(&mut self.config, meta.value()?.parse()?, meta)?;
         } else if meta.path.is_ident("crate") {
@@ -140,6 +136,15 @@ fn parse_rate(meta: &ParseNestedMeta<'_>) -> syn::Result<f64> {
     }
 }
 
+/// Reads `true` or `false`.
+fn parse_bool(meta: &ParseNestedMeta<'_>) -> syn::Result<LitBool> {
+    meta.value()?
+        .parse()
+        .map_err(|error| syn::Error::new(error.span(), "expected `true` or `false`"))
+}
+
+/// Returns the new `main` function, with the body from [`wrap_body`]. Fails when
+/// the function has arguments.
 fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
     if !function.sig.inputs.is_empty() {
         return Err(syn::Error::new_spanned(
@@ -162,20 +167,30 @@ fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
         block,
         ..
     } = function;
+    let body = wrap_body(&sig, &block, &krate, &config);
 
+    Ok(quote! {
+        #(#attrs)*
+        #vis #sig #body
+    })
+}
+
+/// Returns the body of the new `main` function. The body starts Flare and runs the
+/// original body. When the function returns a `Result`, the body also reports an
+/// `Err`.
+fn wrap_body(sig: &Signature, block: &Block, krate: &Path, config: &TokenStream2) -> TokenStream2 {
     // Generated code gets macro hygiene: its names can't clash with the app's, and
     // lints treat it as generated, so they only check the app's own code.
     let span = Span::mixed_site();
 
     // Without a return type, the body can stay as it is.
     let ReturnType::Type(_, return_type) = &sig.output else {
-        return Ok(quote_spanned! {span=>
-            #(#attrs)*
-            #vis #sig {
+        return quote_spanned! {span=>
+            {
                 let _flare = #krate::init(#config);
                 #block
             }
-        });
+        };
     };
 
     // With a return type, the body moves into a closure, so `return` and `?` keep
@@ -195,15 +210,14 @@ fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
         }
     });
 
-    Ok(quote_spanned! {span=>
-        #(#attrs)*
-        #vis #sig {
+    quote_spanned! {span=>
+        {
             let _flare = #krate::init(#config);
             let result: #return_type = #call;
             #report
             result
         }
-    })
+    }
 }
 
 /// Builds the config: the `config` function or `config!()`, with the attribute

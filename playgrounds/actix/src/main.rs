@@ -6,7 +6,6 @@ use std::error::Error;
 use std::fmt;
 
 use actix_web::{App, HttpResponse, HttpServer, ResponseError, web};
-use flareapp::sqlx::Pool;
 use serde_json::json;
 use sqlx::Sqlite;
 use sqlx::sqlite::SqlitePoolOptions;
@@ -14,6 +13,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
 
 use flareapp::User;
+use flareapp::sqlx::Pool;
 
 /// Loads `playgrounds/actix/.env` before Flare reads its `FLARE_*` variables.
 fn flare_config() -> flareapp::Config {
@@ -38,13 +38,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with(flareapp::tracing::layer().send_logs(tracing::Level::INFO))
         .init();
 
-    let database = database().await?;
+    let database = web::Data::new(database().await?);
     tracing::info!("listening on http://127.0.0.1:3001");
 
     HttpServer::new(move || {
         App::new()
             .wrap(flareapp::actix::middleware())
-            .app_data(web::Data::new(database.clone()))
+            .app_data(database.clone())
             .route("/", web::get().to(|| async { "ok" }))
             .route("/users/{id}", web::get().to(show_user))
             .route("/query-error", web::get().to(query_error))
@@ -103,14 +103,7 @@ async fn show_user(
     database: web::Data<Pool<Sqlite>>,
 ) -> Result<HttpResponse, actix_web::Error> {
     let id = id.into_inner();
-    let user: Option<(String, String)> =
-        sqlx::query_as("SELECT name, email FROM users WHERE id = $1")
-            .bind(id)
-            .fetch_optional(database.get_ref())
-            .await
-            .map_err(actix_web::error::ErrorInternalServerError)?;
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
-        .fetch_one(database.get_ref())
+    let (user, count) = load_user(database.get_ref(), id)
         .await
         .map_err(actix_web::error::ErrorInternalServerError)?;
 
@@ -125,6 +118,22 @@ async fn show_user(
     });
 
     Ok(HttpResponse::Ok().body(format!("{name}, one of {count} users")))
+}
+
+/// Loads one user and counts all users, with one query each.
+async fn load_user(
+    database: &Pool<Sqlite>,
+    id: i64,
+) -> Result<(Option<(String, String)>, i64), sqlx::Error> {
+    let user = sqlx::query_as("SELECT name, email FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(database)
+        .await?;
+    let (count,) = sqlx::query_as("SELECT COUNT(*) FROM users")
+        .fetch_one(database)
+        .await?;
+
+    Ok((user, count))
 }
 
 /// Returns an error, which the middleware reports because it becomes a 500.

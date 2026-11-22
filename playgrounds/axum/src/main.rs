@@ -1,6 +1,6 @@
 //! A small axum app to try the Flare client by hand.
 //!
-//! Each route triggers one SDK feature. Routes are added as the SDK grows.
+//! Each route triggers one SDK feature.
 
 use std::error::Error;
 use std::fmt;
@@ -11,7 +11,6 @@ use anyhow::Context;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::get;
-use flareapp::sqlx::Pool;
 use reqwest_middleware::ClientWithMiddleware;
 use serde_json::json;
 use sqlx::Sqlite;
@@ -20,6 +19,7 @@ use tracing::Instrument;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
 
+use flareapp::sqlx::Pool;
 use flareapp::{Level, User};
 
 /// Loads `playgrounds/axum/.env` before Flare reads its `FLARE_*` variables.

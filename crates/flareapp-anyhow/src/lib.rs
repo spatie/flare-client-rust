@@ -52,10 +52,7 @@ pub fn report_with<F: FnOnce(&mut Report)>(
         Location::caller(),
     );
 
-    let backtrace = error.backtrace();
-    let text = (backtrace.status() == BacktraceStatus::Captured).then(|| backtrace.to_string());
-
-    match text.filter(|text| flareapp_backtrace::has_source_locations(text)) {
+    match usable_backtrace(error) {
         Some(text) => report.set_frames(flareapp_backtrace::from_std_backtrace(text, &client)),
         None => report.set_frames(flareapp_backtrace::capture(&client)),
     }
@@ -63,6 +60,19 @@ pub fn report_with<F: FnOnce(&mut Report)>(
     configure(&mut report);
 
     client.send_report(report)
+}
+
+/// Returns the text of the stack trace that `anyhow` captured. Returns `None` when
+/// `anyhow` captured no stack trace, or when the stack trace has no files, like the
+/// stack trace of a stripped binary.
+fn usable_backtrace(error: &anyhow::Error) -> Option<String> {
+    let backtrace = error.backtrace();
+    if backtrace.status() != BacktraceStatus::Captured {
+        return None;
+    }
+    let text = backtrace.to_string();
+
+    flareapp_backtrace::has_source_locations(&text).then_some(text)
 }
 
 /// Returns the exception class of the root cause. A message error, made with
@@ -76,6 +86,7 @@ mod tests {
     use std::fmt;
 
     use anyhow::Context;
+
     use flareapp_core::test_support;
 
     use super::*;

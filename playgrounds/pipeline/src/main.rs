@@ -5,6 +5,10 @@
 //! reports: a handled error, an `anyhow` error and a panic. The stripped binary
 //! has no symbols, so Flare can only show the functions, files and lines of the
 //! stack traces when it found the uploaded debug file.
+//!
+//! Some functions have `#[inline(never)]`. A release build can inline a small
+//! function into its caller, and then the function has no frame of its own in a
+//! stack trace. The attribute keeps that frame, so Flare can show the function.
 
 use std::error::Error;
 use std::fmt;
@@ -35,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     run_invoices();
-    report_panic();
+    panic_on_worker_thread();
 
     // When `main` ends, `#[flareapp::main]` sends queued data before the process exits.
     Ok(())
@@ -49,10 +53,10 @@ fn run_invoices() {
     flareapp::glow(
         "invoice run started",
         Level::Info,
-        json!({ "customers": 3 }),
+        json!({ "customers": CUSTOMERS.len() }),
     );
 
-    for customer in CUSTOMERS {
+    for customer in &CUSTOMERS {
         match create_invoice(customer) {
             Ok(total) => tracing::info!(customer.name, total, "invoice created"),
             Err(error) => {
@@ -76,7 +80,7 @@ fn run_invoices() {
 }
 
 /// One customer to bill.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Customer {
     name: &'static str,
     country: &'static str,
@@ -105,7 +109,7 @@ const CUSTOMERS: [Customer; 3] = [
 /// customer has no tax rate.
 #[tracing::instrument(fields(customer = customer.name))]
 #[inline(never)]
-fn create_invoice(customer: Customer) -> Result<f64, InvoiceError> {
+fn create_invoice(customer: &Customer) -> Result<f64, InvoiceError> {
     thread::sleep(Duration::from_millis(15));
     let rate = tax_rate(customer.country)?;
     send_email(customer);
@@ -133,7 +137,7 @@ fn tax_rate(country: &str) -> Result<f64, InvoiceError> {
 }
 
 #[tracing::instrument(fields(customer = customer.name))]
-fn send_email(customer: Customer) {
+fn send_email(customer: &Customer) {
     thread::sleep(Duration::from_millis(10));
     tracing::info!(customer.name, "invoice email sent");
 }
@@ -147,7 +151,7 @@ fn load_template() -> anyhow::Result<String> {
 
 /// Panics on another thread, so the job keeps running after the panic hook
 /// reported it.
-fn report_panic() {
+fn panic_on_worker_thread() {
     let worker = thread::Builder::new()
         .name("invoice-archiver".to_owned())
         .spawn(archive_invoices);

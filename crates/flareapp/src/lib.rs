@@ -83,11 +83,23 @@ mod main_error;
 #[cfg(feature = "ureq")]
 mod ureq;
 
+use std::error::Error;
+use std::panic::Location;
+
+pub use flareapp_core::{
+    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, Request, Response, Scope,
+    ScopeFutureExt, Signal, Transport, TransportError, User, WithScope, configure_scope, flush,
+    glow, with_scope,
+};
+#[cfg(feature = "macros")]
+pub use flareapp_macros::main;
+
 /// Helpers for `#[flareapp::main]`. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::main_error::{MainError, ReportMainError};
     pub use flareapp_core::workspace_root;
+
+    pub use crate::main_error::{MainError, ReportMainError};
 
     /// Returns the first value that is set and not blank, or an empty string.
     pub fn first_set(values: &[Option<&'static str>]) -> &'static str {
@@ -99,9 +111,6 @@ pub mod __private {
             .unwrap_or("")
     }
 }
-
-#[cfg(feature = "macros")]
-pub use flareapp_macros::main;
 
 /// Sends `tracing` spans and events to Flare. See the `flareapp-tracing` crate.
 #[cfg(feature = "tracing")]
@@ -149,15 +158,6 @@ pub mod sqlx {
 pub mod anyhow {
     pub use flareapp_anyhow::{report, report_with};
 }
-
-use std::error::Error;
-use std::panic::Location;
-
-pub use flareapp_core::{
-    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, Request, Response, Scope,
-    ScopeFutureExt, Signal, Transport, TransportError, User, WithScope, configure_scope, flush,
-    glow, with_scope,
-};
 
 /// Starts Flare and returns a guard that keeps it running.
 ///
@@ -209,7 +209,7 @@ where
     E: Error + ?Sized,
     F: FnOnce(&mut Report),
 {
-    report_with_frames(|location| Report::from_error(error, location), configure)
+    capture_and_send(|location| Report::from_error(error, location), configure)
 }
 
 /// Reports a message, like a log line that needs attention.
@@ -218,7 +218,7 @@ where
 /// `before_send` dropped the report.
 #[track_caller]
 pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<ReportId> {
-    report_with_frames(
+    capture_and_send(
         |location| Report::from_message(message, level, location),
         |_| {},
     )
@@ -229,7 +229,7 @@ pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<Repor
 /// Every function that sends a report goes through here. `make_report` only runs
 /// when Flare is enabled, and gets the place where the public function was called.
 #[track_caller]
-fn report_with_frames<M, C>(make_report: M, configure: C) -> Option<ReportId>
+fn capture_and_send<M, C>(make_report: M, configure: C) -> Option<ReportId>
 where
     M: FnOnce(&'static Location<'static>) -> Report,
     C: FnOnce(&mut Report),

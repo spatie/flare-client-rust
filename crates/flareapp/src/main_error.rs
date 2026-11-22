@@ -75,7 +75,7 @@ impl<E: Error + ?Sized> ReportMainError for &MainError<'_, E> {
 impl<E: Debug + ?Sized> ReportMainError for MainError<'_, E> {
     #[track_caller]
     fn report(&self) {
-        crate::report_with_frames(
+        crate::capture_and_send(
             |location| {
                 Report::new(
                     std::any::type_name::<E>(),
