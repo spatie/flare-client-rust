@@ -226,18 +226,23 @@ impl Scope {
         if let Some(user) = &top.user {
             self.user = Some(user.clone());
         }
-        self.context.extend(top.context.clone());
+        self.context.extend(clone_entries(&top.context));
         for glow in &top.glows {
             self.add_glow(glow.clone());
         }
         for breadcrumb in &top.breadcrumbs {
             self.add_breadcrumb(breadcrumb.clone());
         }
-        self.attributes.extend(top.attributes.clone());
+        self.attributes.extend(clone_entries(&top.attributes));
         if let Some(entry_point) = &top.entry_point {
             self.entry_point = Some(entry_point.clone());
         }
     }
+}
+
+/// Returns a copy of each entry of `map`, without a copy of the whole map.
+fn clone_entries(map: &BTreeMap<String, Value>) -> impl Iterator<Item = (String, Value)> {
+    map.iter().map(|(key, value)| (key.clone(), value.clone()))
 }
 
 /// Changes the current scope.
