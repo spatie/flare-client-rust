@@ -83,11 +83,23 @@ mod main_error;
 #[cfg(feature = "ureq")]
 mod ureq;
 
+use std::error::Error;
+use std::panic::Location;
+
+pub use flareapp_core::{
+    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, Request, Response, Scope,
+    ScopeFutureExt, Signal, Transport, TransportError, User, WithScope, configure_scope, flush,
+    glow, with_scope,
+};
+#[cfg(feature = "macros")]
+pub use flareapp_macros::main;
+
 /// Helpers for `#[flareapp::main]`. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::main_error::{MainError, ReportMainError};
     pub use flareapp_core::workspace_root;
+
+    pub use crate::main_error::{MainError, ReportMainError};
 
     /// Returns the first value that is set and not blank, or an empty string.
     pub fn first_set(values: &[Option<&'static str>]) -> &'static str {
@@ -99,9 +111,6 @@ pub mod __private {
             .unwrap_or("")
     }
 }
-
-#[cfg(feature = "macros")]
-pub use flareapp_macros::main;
 
 /// Sends `tracing` spans and events to Flare. See the `flareapp-tracing` crate.
 #[cfg(feature = "tracing")]
@@ -149,15 +158,6 @@ pub mod sqlx {
 pub mod anyhow {
     pub use flareapp_anyhow::{report, report_with};
 }
-
-use std::error::Error;
-use std::panic::Location;
-
-pub use flareapp_core::{
-    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, Request, Response, Scope,
-    ScopeFutureExt, Signal, Transport, TransportError, User, WithScope, configure_scope, flush,
-    glow, with_scope,
-};
 
 /// Starts Flare and returns a guard that keeps it running.
 ///
