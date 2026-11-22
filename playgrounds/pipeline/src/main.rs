@@ -5,6 +5,10 @@
 //! reports: a handled error, an `anyhow` error and a panic. The stripped binary
 //! has no symbols, so Flare can only show the functions, files and lines of the
 //! stack traces when it found the uploaded debug file.
+//!
+//! Some functions have `#[inline(never)]`. A release build can inline a small
+//! function into its caller, and then the function has no frame of its own in a
+//! stack trace. The attribute keeps that frame, so Flare can show the function.
 
 use std::error::Error;
 use std::fmt;
