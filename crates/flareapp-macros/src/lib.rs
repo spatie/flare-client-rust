@@ -163,7 +163,7 @@ fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
         .unwrap_or_else(|| syn::parse_quote!(::flareapp));
     let config = config_expression(options, &krate);
 
-    // `modifiers` only holds the unstable `default` keyword, which `main` can't use.
+    // `modifiers` only holds the unstable `default` keyword, which `main` cannot use.
     let ItemFn {
         attrs,
         vis,

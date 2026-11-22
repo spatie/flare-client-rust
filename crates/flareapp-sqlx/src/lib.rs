@@ -36,7 +36,7 @@
 //! - On an error: the status Error, `error.type`, `db.response.status_code` for
 //!   errors of the database, and an `exception` event with the error message.
 //!
-//! The spans need the `flareapp-tracing` layer. Queries that don't run through
+//! The spans need the `flareapp-tracing` layer. Queries that do not run through
 //! a [`Pool`], like queries on `&mut *transaction` of a plain sqlx transaction,
 //! still become `query` spans from the log events of sqlx, without these
 //! attributes. See the `flareapp-tracing` docs.

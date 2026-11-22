@@ -11,7 +11,7 @@ use flareapp_core::DebugImage;
 
 /// Returns the loaded binaries and libraries that hold one of `addresses`.
 ///
-/// A binary without a debug ID is left out, because Flare can't link it to a debug
+/// A binary without a debug ID is left out, because Flare cannot link it to a debug
 /// file. On Linux, that is a binary that was built without a GNU build ID.
 ///
 /// This function is public only for a test of `flareapp-cli`. That test makes sure
@@ -24,7 +24,7 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
         let start = library.actual_load_addr().0;
         let size = library.len();
 
-        // An address before `start` wraps around to a huge number, so it doesn't match.
+        // An address before `start` wraps around to a huge number, so it does not match.
         if !addresses
             .iter()
             .any(|address| address.wrapping_sub(start) < size)

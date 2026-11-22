@@ -18,7 +18,7 @@
 //! For each request, the middleware:
 //!
 //! - **Gives the request its own scope**, so error reports get the request data, and
-//!   the user, context and breadcrumbs of one request don't mix with others.
+//!   the user, context and breadcrumbs of one request do not mix with others.
 //! - **Sets the entry point**: `web`, with the URL, and with the route like
 //!   `GET /users/{id}`. Requests also get `flare.framework.name: actix`, and so
 //!   does the resource, so Flare shows the framework with every error, log and

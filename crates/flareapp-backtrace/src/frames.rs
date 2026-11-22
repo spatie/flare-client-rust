@@ -9,7 +9,7 @@ use std::path::Path;
 
 use flareapp_core::{Frame, crate_folder, is_application_file, is_dependency};
 
-/// The file or function of a frame when it isn't known.
+/// The file or function of a frame when it is not known.
 pub(crate) const UNKNOWN: &str = "<unknown>";
 
 /// Function name prefixes of standard library frames that capture the stack trace
@@ -140,7 +140,7 @@ fn is_internal(name: &str, file: Option<&Path>) -> bool {
 }
 
 /// Splits a function name into the part before the last `::` and the function
-/// itself. `::` inside `<…>` doesn't count, and generic arguments like
+/// itself. `::` inside `<…>` does not count, and generic arguments like
 /// `create::<Order>` stay with the function.
 fn split_name(name: &str) -> (Option<&str>, &str) {
     let mut depth = 0_i32;
@@ -151,7 +151,7 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
     while let Some((index, character)) = characters.next() {
         match character {
             '<' => depth += 1,
-            // The `>` of `->` in a function type doesn't close a `<`.
+            // The `>` of `->` in a function type does not close a `<`.
             '>' if previous != '-' => depth -= 1,
             ':' if depth == 0 && characters.peek().is_some_and(|(_, next)| *next == ':') => {
                 separators.push(index);

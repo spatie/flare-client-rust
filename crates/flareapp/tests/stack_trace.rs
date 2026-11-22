@@ -85,7 +85,7 @@ fn frames_send_their_address() {
 }
 
 /// A binary on Linux only has a debug ID when the linker wrote a build ID, so this
-/// test doesn't run there.
+/// test does not run there.
 #[test]
 #[cfg(target_os = "macos")]
 fn every_address_is_inside_a_debug_image() {

@@ -5,7 +5,7 @@
 //! method lookup picks the first [`ReportMainError`] implementation that fits the
 //! error type:
 //!
-//! 1. `Box<dyn Error>` and `anyhow::Error`, which don't implement `Error`
+//! 1. `Box<dyn Error>` and `anyhow::Error`, which do not implement `Error`
 //!    themselves.
 //! 2. Any type that implements `Error`.
 //! 3. Any other type, with its `Debug` text as the message.
@@ -30,7 +30,7 @@ pub trait ReportMainError {
     fn report(&self);
 }
 
-// Step 1: error types that don't implement `Error`, but hold one.
+// Step 1: error types that do not implement `Error`, but hold one.
 impl ReportMainError for &&MainError<'_, Box<dyn Error>> {
     #[track_caller]
     fn report(&self) {

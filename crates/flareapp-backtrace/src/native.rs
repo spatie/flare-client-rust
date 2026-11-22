@@ -30,7 +30,7 @@ const PANIC_START_PREFIXES: &[&str] = &[
     "__rustc::rust_begin_unwind",
 ];
 
-/// A captured stack trace that isn't resolved yet.
+/// A captured stack trace that is not resolved yet.
 #[derive(Debug)]
 pub struct Backtrace {
     pub(crate) inner: backtrace::Backtrace,

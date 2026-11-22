@@ -130,7 +130,7 @@ fn parse_location(location: &str) -> (&str, Option<u32>, Option<u32>) {
     }
 }
 
-/// Splits `text:number` at the last `:`. Returns `None` when `text` doesn't end
+/// Splits `text:number` at the last `:`. Returns `None` when `text` does not end
 /// with a number.
 fn split_number(text: &str) -> Option<(&str, u32)> {
     let (rest, number) = text.rsplit_once(':')?;
