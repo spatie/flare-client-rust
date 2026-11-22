@@ -1,0 +1,5 @@
+error: the argument `environment` is set more than once
+ --> tests/ui/fail/duplicate_argument.rs:1:43
+  |
+1 | #[flareapp::main(environment = "staging", environment = "production")]
+  |                                           ^^^^^^^^^^^

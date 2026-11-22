@@ -24,7 +24,7 @@ const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
 ///
 /// - Configuration comes from the environment variables or the `.env` file (see
 ///   `flareapp::Config::new`), the name and version of your crate, and these
-///   arguments:
+///   arguments, each at most once:
 ///   - `environment = "production"`
 ///   - `traces_sample_rate = 0.1`
 ///   - `debug = true`
@@ -71,20 +71,20 @@ struct Options {
 impl Options {
     fn parse(&mut self, meta: &ParseNestedMeta<'_>) -> syn::Result<()> {
         if meta.path.is_ident("environment") {
-            self.environment = Some(meta.value()?.parse()?);
+            set_once(&mut self.environment, meta.value()?.parse()?, meta)?;
         } else if meta.path.is_ident("traces_sample_rate") {
-            self.traces_sample_rate = Some(parse_rate(meta)?);
+            set_once(&mut self.traces_sample_rate, parse_rate(meta)?, meta)?;
         } else if meta.path.is_ident("debug") {
-            let value = meta.value()?;
-            self.debug =
-                Some(value.parse().map_err(|error| {
-                    syn::Error::new(error.span(), "expected `true` or `false`")
-                })?);
+            let debug = meta
+                .value()?
+                .parse()
+                .map_err(|error| syn::Error::new(error.span(), "expected `true` or `false`"))?;
+            set_once(&mut self.debug, debug, meta)?;
         } else if meta.path.is_ident("config") {
-            self.config = Some(meta.value()?.parse()?);
+            set_once(&mut self.config, meta.value()?.parse()?, meta)?;
         } else if meta.path.is_ident("crate") {
             let path: LitStr = meta.value()?.parse()?;
-            self.krate = Some(path.parse()?);
+            set_once(&mut self.krate, path.parse()?, meta)?;
         } else {
             let name = meta.path.to_token_stream().to_string();
             return Err(meta.error(format!(
@@ -94,6 +94,21 @@ impl Options {
 
         Ok(())
     }
+}
+
+/// Stores `value` in `slot`. Fails when the attribute sets the same argument
+/// twice, because the last value would otherwise win without a warning.
+fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta<'_>) -> syn::Result<()> {
+    if slot.is_some() {
+        let name = meta.path.to_token_stream().to_string();
+        return Err(syn::Error::new_spanned(
+            &meta.path,
+            format!("the argument `{name}` is set more than once"),
+        ));
+    }
+    *slot = Some(value);
+
+    Ok(())
 }
 
 /// Reads a sample rate like `0.1` or `1`, between 0 and 1.
