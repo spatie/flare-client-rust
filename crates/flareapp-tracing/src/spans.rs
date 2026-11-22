@@ -204,8 +204,8 @@ impl SpanData {
         );
     }
 
-    /// Adds a report as an `exception` span event. A panic also marks the span as
-    /// failed.
+    /// Adds a report as an `exception` span event. An unhandled report, like a
+    /// panic, also marks the span as failed.
     pub(crate) fn add_exception(&mut self, report: &Report) {
         if !self.sampled {
             return;

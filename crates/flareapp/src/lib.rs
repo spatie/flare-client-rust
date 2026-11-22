@@ -44,10 +44,11 @@
 //!
 //! # How data is sent
 //!
-//! Logs and traces are sent as OTLP/JSON, the standard format of OpenTelemetry. A
-//! background thread collects them and sends them in batches, so your code never
-//! waits for the network. When a request fails, it is tried again a few times, with
-//! a longer wait before each new try.
+//! Logs and traces are sent as OTLP, the standard format of OpenTelemetry, encoded
+//! as protobuf. [`Config::otlp_protocol`] switches to OTLP/JSON. A background
+//! thread collects them and sends them in batches, so your code never waits for the
+//! network. When a request fails, the thread tries it again up to 3 times, and waits
+//! longer before each new try.
 //!
 //! # Features
 //!

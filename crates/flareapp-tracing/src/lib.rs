@@ -146,6 +146,10 @@ use crate::spans::SpanData;
 use crate::sqlx::Query;
 
 /// Creates the Flare layer. Add it to your `tracing_subscriber` registry.
+///
+/// This function also registers a global listener for error reports. An error
+/// report that the app sends inside a traced span then becomes an `exception`
+/// event on that span.
 pub fn layer() -> FlareLayer {
     flareapp_core::set_report_listener(propagation::record_report);
 
