@@ -97,7 +97,7 @@ fn record_outcome(span: &Span, result: &reqwest_middleware::Result<Response>) {
             (status.is_client_error() || status.is_server_error())
                 .then(|| status.as_str().to_owned())
         }
-        Err(error) => Some(error_type(error).to_owned()),
+        Err(error) => Some(error_kind(error).to_owned()),
     };
     if let Some(error_type) = error_type {
         span.record("otel.status_code", "error");
@@ -106,7 +106,7 @@ fn record_outcome(span: &Span, result: &reqwest_middleware::Result<Response>) {
 }
 
 /// Returns a short name for why a call got no response, for `error.type`.
-fn error_type(error: &reqwest_middleware::Error) -> &'static str {
+fn error_kind(error: &reqwest_middleware::Error) -> &'static str {
     let reqwest_middleware::Error::Reqwest(error) = error else {
         return OTHER;
     };
