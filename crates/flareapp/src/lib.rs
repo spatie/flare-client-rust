@@ -320,7 +320,7 @@ mod config_tests {
 mod tests {
     use std::time::Duration;
 
-    use flareapp_core::Client;
+    use flareapp_core::{Client, StartError};
     use flareapp_otlp::{LogRecord, Severity};
 
     use super::*;
@@ -331,7 +331,11 @@ mod tests {
         let config = Config::new()
             .debug(true)
             .default_transport(ureq::UreqTransport::new);
-        let client = Client::start(config).expect("set FLARE_KEY");
+        let client = match Client::start(config) {
+            Ok(client) => client,
+            Err(StartError::NoApiKey) => panic!("set FLARE_KEY to run this test"),
+            Err(error) => panic!("Flare did not start: {error}"),
+        };
 
         client.send_log(
             module_path!(),
