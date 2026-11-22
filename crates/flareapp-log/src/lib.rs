@@ -113,9 +113,9 @@ impl Logger {
 
     /// Installs this logger as the global `log` logger.
     ///
-    /// With a destination logger, every level is let through, because the
-    /// destination decides what it prints. Without one, only the levels Flare
-    /// needs are let through.
+    /// With a destination logger, this logger lets every level through, because the
+    /// destination decides what it prints. Without a destination, this logger lets
+    /// through only the levels that the Flare client needs.
     ///
     /// # Errors
     ///
@@ -184,8 +184,8 @@ impl Logger {
     }
 }
 
-/// Whether a record at `level` is as serious as `minimum`, or more serious.
-/// `None` means the feature is off.
+/// Returns `true` when a record at `level` is as serious as `minimum`, or more
+/// serious. A `None` minimum means that the feature is off.
 fn wanted(level: Level, minimum: Option<Level>) -> bool {
     // In `log`, a more serious level is a smaller value: Error < Warn < Info.
     minimum.is_some_and(|minimum| level <= minimum)
