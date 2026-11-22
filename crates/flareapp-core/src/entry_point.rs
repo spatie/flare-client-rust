@@ -58,6 +58,17 @@ enum EntryPointKind {
     Queue,
 }
 
+impl EntryPointKind {
+    /// Returns the name that Flare uses for the kind, like `web`.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Cli => "cli",
+            Self::Queue => "queue",
+        }
+    }
+}
+
 impl EntryPoint {
     /// Creates a web request entry point. `url` is the full URL of the request.
     pub fn web<S: Into<String>>(url: S) -> Self {
@@ -151,20 +162,20 @@ impl EntryPoint {
     /// Used by the Flare integrations. Not part of the public API.
     #[doc(hidden)]
     pub fn attributes(&self) -> Vec<(&'static str, String)> {
-        let kind = match self.kind {
-            EntryPointKind::Web => "web",
-            EntryPointKind::Cli => "cli",
-            EntryPointKind::Queue => "queue",
-        };
-
         let mut attributes = vec![
-            ("flare.entry_point.type", kind.to_owned()),
+            ("flare.entry_point.type", self.kind.as_str().to_owned()),
             ("flare.entry_point.value", self.value.clone()),
         ];
         let handler = [
-            ("flare.entry_point.handler.identifier", self.identifier()),
+            (
+                "flare.entry_point.handler.identifier",
+                self.handler_identifier_or_default(),
+            ),
             ("flare.entry_point.handler.name", self.handler_name.clone()),
-            ("flare.entry_point.handler.type", self.type_of_handler()),
+            (
+                "flare.entry_point.handler.type",
+                self.handler_type_or_default(),
+            ),
         ];
         attributes.extend(
             handler
@@ -175,13 +186,13 @@ impl EntryPoint {
         attributes
     }
 
-    fn identifier(&self) -> Option<String> {
+    fn handler_identifier_or_default(&self) -> Option<String> {
         self.handler_identifier
             .clone()
-            .or_else(|| self.default_identifier())
+            .or_else(|| self.default_handler_identifier())
     }
 
-    fn default_identifier(&self) -> Option<String> {
+    fn default_handler_identifier(&self) -> Option<String> {
         match self.kind {
             EntryPointKind::Web => Some(url_path(&self.value).to_owned()),
             EntryPointKind::Cli => executable_name().map(str::to_owned),
@@ -189,7 +200,7 @@ impl EntryPoint {
         }
     }
 
-    fn type_of_handler(&self) -> Option<String> {
+    fn handler_type_or_default(&self) -> Option<String> {
         self.handler_type
             .clone()
             .or_else(|| self.default_handler_type())
