@@ -634,4 +634,390 @@ mod tests {
     fn urls_without_secrets_stay_the_same() {
         assert_eq!(redact_url("/orders?page=2"), "/orders?page=2");
     }
+
+    /// The span and the scope of a request, as the web integrations send them.
+    mod into_span_and_scope {
+        use std::panic::Location;
+
+        use serde_json::{Value, json};
+        use tracing::Instrument;
+
+        use flareapp_core::test_support::{
+            self, FakeTransport, block_on, json_attribute, string_value,
+        };
+        use flareapp_core::{Config, Report, ScopeFutureExt};
+
+        use super::*;
+
+        /// Returns the details of `GET /users/7?sig=secret&tab=orders` on
+        /// `shop.test`, an axum request with the route `/users/{id}`. Call this
+        /// function while the Flare client runs, because [`client_address`] reads
+        /// the config.
+        fn details() -> RequestDetails {
+            let mut details = RequestDetails {
+                method: "GET".to_owned(),
+                url: "http://shop.test/users/7?sig=secret&tab=orders".to_owned(),
+                path: "/users/7".to_owned(),
+                query: Some("sig=secret&tab=orders".to_owned()),
+                scheme: "http".to_owned(),
+                host: Some("shop.test".to_owned()),
+                route: Some("/users/{id}".to_owned()),
+                client_address: client_address(IpAddr::from([192, 0, 2, 1])),
+                framework: Some("axum"),
+                ..RequestDetails::default()
+            };
+            details.read_headers([
+                ("user-agent", b"curl/8.0".as_slice()),
+                ("authorization", b"Bearer secret".as_slice()),
+                ("x-forwarded-for", b"192.0.2.1".as_slice()),
+                (
+                    "traceparent",
+                    b"00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01".as_slice(),
+                ),
+            ]);
+
+            details
+        }
+
+        /// Handles a request the way the web integrations do. The handler runs in
+        /// the span and the scope of the request, and reports an error. The response
+        /// has the status `status`. Returns what the Flare client sent.
+        fn handle<D: FnOnce() -> RequestDetails>(details: D, status: u16) -> FakeTransport {
+            handle_configured(|config| config, details, status)
+        }
+
+        /// Like [`handle`], with more settings from `configure`.
+        fn handle_configured<C, D>(configure: C, details: D, status: u16) -> FakeTransport
+        where
+            C: FnOnce(Config) -> Config,
+            D: FnOnce() -> RequestDetails,
+        {
+            test_support::run_traced(flareapp_tracing::layer(), configure, || {
+                let (span, scope) = details().into_span_and_scope();
+                let handler = async {
+                    let client = flareapp_core::current().unwrap();
+                    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
+                };
+                block_on(handler.instrument(span.clone()).with_flare_scope(scope));
+                record_status(&span, status);
+            })
+        }
+
+        fn request_span(transport: &FakeTransport) -> Value {
+            transport.spans().remove(0)
+        }
+
+        fn report_attributes(transport: &FakeTransport) -> Value {
+            transport.bodies("/v1/errors")[0]["attributes"].clone()
+        }
+
+        #[test]
+        fn the_span_is_named_after_the_method_and_the_route() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(span["name"], "GET /users/{id}");
+        }
+
+        #[test]
+        fn the_span_of_a_request_without_a_route_is_named_after_the_method() {
+            let span = request_span(&handle(
+                || RequestDetails {
+                    route: None,
+                    ..details()
+                },
+                200,
+            ));
+
+            assert_eq!(span["name"], "GET");
+        }
+
+        #[test]
+        fn the_span_is_a_server_span() {
+            assert_eq!(request_span(&handle(details, 200))["kind"], 2);
+        }
+
+        #[test]
+        fn the_span_is_a_request_span() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                json_attribute(&span, "flare.span_type"),
+                Some(&string_value("request"))
+            );
+        }
+
+        #[test]
+        fn the_span_gets_the_route() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                json_attribute(&span, "http.route"),
+                Some(&string_value("/users/{id}"))
+            );
+        }
+
+        /// Returns the span of a `PURGE` request, a method that OpenTelemetry does
+        /// not know.
+        fn unknown_method_span() -> Value {
+            request_span(&handle(
+                || RequestDetails {
+                    method: "PURGE".to_owned(),
+                    ..details()
+                },
+                200,
+            ))
+        }
+
+        #[test]
+        fn the_span_of_an_unknown_method_is_named_http() {
+            assert_eq!(unknown_method_span()["name"], "HTTP /users/{id}");
+        }
+
+        #[test]
+        fn the_span_of_an_unknown_method_has_the_method_other() {
+            assert_eq!(
+                json_attribute(&unknown_method_span(), "http.request.method"),
+                Some(&string_value("_OTHER"))
+            );
+        }
+
+        #[test]
+        fn the_span_of_an_unknown_method_keeps_the_original_method() {
+            assert_eq!(
+                json_attribute(&unknown_method_span(), "http.request.method_original"),
+                Some(&string_value("PURGE"))
+            );
+        }
+
+        #[test]
+        fn the_span_continues_the_trace_of_the_traceparent_header() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(span["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
+        }
+
+        #[test]
+        fn the_span_of_the_caller_is_the_parent() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(span["parentSpanId"], "051a2b3c4d5e6f70");
+        }
+
+        #[test]
+        fn the_span_gets_the_request_headers() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                json_attribute(&span, "http.request.header.user-agent"),
+                Some(&json!({ "arrayValue": { "values": [string_value("curl/8.0")] } }))
+            );
+        }
+
+        #[test]
+        fn the_span_gets_sensitive_headers_redacted() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                json_attribute(&span, "http.request.header.authorization"),
+                Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED>")] } }))
+            );
+        }
+
+        #[test]
+        fn the_span_gets_the_user_agent() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                json_attribute(&span, "user_agent.original"),
+                Some(&string_value("curl/8.0"))
+            );
+        }
+
+        #[test]
+        fn the_span_gets_the_client_address() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                json_attribute(&span, "client.address"),
+                Some(&string_value("192.0.2.1"))
+            );
+        }
+
+        #[test]
+        fn the_span_gets_the_redacted_url() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                json_attribute(&span, "url.full"),
+                Some(&string_value(
+                    "http://shop.test/users/7?sig=REDACTED&tab=orders"
+                ))
+            );
+        }
+
+        #[test]
+        fn the_span_gets_the_redacted_url_as_web_entry_point() {
+            let span = request_span(&handle(details, 200));
+
+            assert_eq!(
+                (
+                    json_attribute(&span, "flare.entry_point.type"),
+                    json_attribute(&span, "flare.entry_point.value"),
+                ),
+                (
+                    Some(&string_value("web")),
+                    Some(&string_value(
+                        "http://shop.test/users/7?sig=REDACTED&tab=orders"
+                    )),
+                )
+            );
+        }
+
+        #[test]
+        fn the_span_of_a_request_without_a_route_is_listed_under_the_method_and_path() {
+            let span = request_span(&handle(
+                || RequestDetails {
+                    route: None,
+                    ..details()
+                },
+                200,
+            ));
+
+            assert_eq!(
+                json_attribute(&span, "flare.entry_point.handler.identifier"),
+                Some(&string_value("GET /users/7"))
+            );
+        }
+
+        #[test]
+        fn the_span_gets_the_response_status() {
+            let span = request_span(&handle(details, 404));
+
+            assert_eq!(
+                json_attribute(&span, "http.response.status_code"),
+                Some(&json!({ "intValue": 404 }))
+            );
+        }
+
+        #[test]
+        fn client_errors_leave_the_span_status_unset() {
+            assert_eq!(request_span(&handle(details, 404))["status"]["code"], 0);
+        }
+
+        #[test]
+        fn server_errors_mark_the_span_as_failed() {
+            assert_eq!(request_span(&handle(details, 500))["status"]["code"], 2);
+        }
+
+        #[test]
+        fn the_scope_gets_the_redacted_url() {
+            let attributes = report_attributes(&handle(details, 200));
+
+            assert_eq!(
+                attributes["url.full"],
+                "http://shop.test/users/7?sig=REDACTED&tab=orders"
+            );
+        }
+
+        #[test]
+        fn the_scope_gets_the_redacted_query() {
+            let attributes = report_attributes(&handle(details, 200));
+
+            assert_eq!(attributes["url.query"], "sig=REDACTED&tab=orders");
+        }
+
+        #[test]
+        fn the_scope_gets_sensitive_headers_redacted() {
+            let attributes = report_attributes(&handle(details, 200));
+
+            assert_eq!(
+                attributes["http.request.headers"]["authorization"],
+                "<CENSORED>"
+            );
+        }
+
+        #[test]
+        fn the_scope_gets_the_redacted_url_as_web_entry_point() {
+            let attributes = report_attributes(&handle(details, 200));
+
+            assert_eq!(
+                (
+                    &attributes["flare.entry_point.type"],
+                    &attributes["flare.entry_point.value"]
+                ),
+                (
+                    &json!("web"),
+                    &json!("http://shop.test/users/7?sig=REDACTED&tab=orders")
+                )
+            );
+        }
+
+        #[test]
+        fn the_scope_gets_the_route_of_the_framework_as_entry_point_handler() {
+            let attributes = report_attributes(&handle(details, 200));
+
+            assert_eq!(
+                (
+                    &attributes["flare.entry_point.handler.identifier"],
+                    &attributes["flare.entry_point.handler.type"]
+                ),
+                (&json!("GET /users/{id}"), &json!("axum_route"))
+            );
+        }
+
+        #[test]
+        fn the_scope_of_a_request_without_a_route_is_listed_under_the_method_and_path() {
+            let attributes = report_attributes(&handle(
+                || RequestDetails {
+                    route: None,
+                    ..details()
+                },
+                200,
+            ));
+
+            assert_eq!(
+                attributes["flare.entry_point.handler.identifier"],
+                "GET /users/7"
+            );
+        }
+
+        /// Handles a request while the config censors the IP addresses of clients.
+        fn censored_request() -> FakeTransport {
+            handle_configured(|config| config.censor_client_ips(true), details, 200)
+        }
+
+        #[test]
+        fn censored_client_addresses_are_left_out_of_the_scope() {
+            let attributes = report_attributes(&censored_request());
+
+            assert_eq!(attributes.get("client.address"), None);
+        }
+
+        #[test]
+        fn censored_client_addresses_are_left_out_of_the_span() {
+            let span = request_span(&censored_request());
+
+            assert_eq!(json_attribute(&span, "client.address"), None);
+        }
+
+        #[test]
+        fn censoring_redacts_the_client_ip_headers_of_the_scope() {
+            let attributes = report_attributes(&censored_request());
+
+            assert_eq!(
+                attributes["http.request.headers"]["x-forwarded-for"],
+                "<CENSORED>"
+            );
+        }
+
+        #[test]
+        fn censoring_redacts_the_client_ip_headers_of_the_span() {
+            let span = request_span(&censored_request());
+
+            assert_eq!(
+                json_attribute(&span, "http.request.header.x-forwarded-for"),
+                Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED>")] } }))
+            );
+        }
+    }
 }

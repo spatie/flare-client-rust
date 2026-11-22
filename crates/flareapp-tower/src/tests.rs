@@ -210,37 +210,6 @@ fn reports_get_the_request_headers() {
 }
 
 #[test]
-fn sensitive_headers_are_redacted() {
-    let attributes = report_attributes(200);
-
-    assert_eq!(
-        attributes["http.request.headers"]["authorization"],
-        "<CENSORED>"
-    );
-}
-
-#[test]
-fn reports_get_the_url_as_web_entry_point() {
-    let attributes = report_attributes(200);
-
-    assert_eq!(attributes["flare.entry_point.type"], "web");
-    assert_eq!(
-        attributes["flare.entry_point.value"],
-        "http://shop.test/users/7?tab=orders"
-    );
-}
-
-#[test]
-fn reports_without_a_route_are_listed_under_the_method_and_path() {
-    let attributes = report_attributes(200);
-
-    assert_eq!(
-        attributes["flare.entry_point.handler.identifier"],
-        "GET /users/7"
-    );
-}
-
-#[test]
 fn other_services_have_no_framework() {
     let attributes = report_attributes(200);
 
@@ -252,64 +221,6 @@ fn requests_continue_the_incoming_trace() {
     let span = request_span(200);
 
     assert_eq!(span["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
-    assert_eq!(span["parentSpanId"], "051a2b3c4d5e6f70");
-}
-
-#[test]
-fn request_spans_are_request_server_spans() {
-    let span = request_span(200);
-
-    // Without a route, the name has no path, because a path gives every user a
-    // span name of its own.
-    assert_eq!(span["name"], "GET");
-    assert_eq!(span["kind"], 2);
-    assert_eq!(
-        json_attribute(&span, "flare.span_type"),
-        Some(&string_value("request"))
-    );
-}
-
-/// Sends a `PURGE` request, a method that OpenTelemetry does not know, and returns
-/// the request's span.
-fn unknown_method_span() -> Value {
-    let recorder = run(|| {
-        let mut service = layer().layer(ReportingHandler { status: 200 });
-        let request = Request::builder()
-            .method("PURGE")
-            .uri("/cache")
-            .body(())
-            .unwrap();
-        block_on(service.call(request)).unwrap();
-    });
-
-    recorder.spans().remove(0)
-}
-
-#[test]
-fn request_spans_with_an_unknown_method_are_named_http() {
-    let span = unknown_method_span();
-
-    assert_eq!(span["name"], "HTTP");
-}
-
-#[test]
-fn request_spans_with_an_unknown_method_have_the_method_other() {
-    let span = unknown_method_span();
-
-    assert_eq!(
-        json_attribute(&span, "http.request.method"),
-        Some(&string_value("_OTHER"))
-    );
-}
-
-#[test]
-fn request_spans_with_an_unknown_method_keep_the_original_method() {
-    let span = unknown_method_span();
-
-    assert_eq!(
-        json_attribute(&span, "http.request.method_original"),
-        Some(&string_value("PURGE"))
-    );
 }
 
 #[test]
@@ -322,20 +233,6 @@ fn other_services_have_no_route_or_framework_on_the_span() {
             json_attribute(&span, "flare.framework.name")
         ),
         (None, None)
-    );
-}
-
-#[test]
-fn request_spans_get_the_url_as_web_entry_point() {
-    let span = request_span(200);
-
-    assert_eq!(
-        json_attribute(&span, "flare.entry_point.type"),
-        Some(&string_value("web"))
-    );
-    assert_eq!(
-        json_attribute(&span, "flare.entry_point.value"),
-        Some(&string_value("http://shop.test/users/7?tab=orders"))
     );
 }
 
@@ -354,48 +251,13 @@ fn request_spans_get_the_entry_point_a_handler_sets_on_the_scope() {
 }
 
 #[test]
-fn request_spans_without_a_route_are_listed_under_the_method_and_path() {
-    let span = request_span(200);
-
-    assert_eq!(
-        json_attribute(&span, "flare.entry_point.handler.identifier"),
-        Some(&string_value("GET /users/7"))
-    );
-}
-
-#[test]
-fn request_spans_get_the_user_agent() {
-    let span = request_span(200);
-
-    assert_eq!(
-        json_attribute(&span, "user_agent.original"),
-        Some(&string_value("curl/8.0"))
-    );
-}
-
-#[test]
-fn request_spans_get_the_request_headers() {
-    let span = request_span(200);
-
-    assert_eq!(
-        json_attribute(&span, "http.request.header.user-agent"),
-        Some(&json!({ "arrayValue": { "values": [string_value("curl/8.0")] } }))
-    );
-    assert_eq!(
-        json_attribute(&span, "http.request.header.authorization"),
-        Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED>")] } }))
-    );
-}
-
-#[test]
-fn server_errors_mark_the_span_as_failed() {
+fn request_spans_get_the_response_status() {
     let span = request_span(500);
 
     assert_eq!(
         json_attribute(&span, "http.response.status_code"),
         Some(&json!({ "intValue": 500 }))
     );
-    assert_eq!(span["status"]["code"], 2);
 }
 
 #[test]
@@ -501,50 +363,19 @@ fn axum_routes_become_the_entry_point_handler() {
     assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
 }
 
-/// Sends `request()` from the client `192.0.2.1`, as axum's `ConnectInfo` gives
-/// it, and returns what the Flare client sent.
 #[cfg(feature = "axum")]
-fn send_from_client(censor_client_ips: bool) -> FakeTransport {
-    run_configured(
-        |config| config.censor_client_ips(censor_client_ips),
-        || {
+#[test]
+fn axum_connect_info_becomes_the_client_address() {
+    let recorder =
+        run(|| {
             let mut request = request();
             request.extensions_mut().insert(axum::extract::ConnectInfo(
                 std::net::SocketAddr::from(([192, 0, 2, 1], 51234)),
             ));
             let mut service = layer().layer(ReportingHandler { status: 200 });
             block_on(service.call(request)).unwrap();
-        },
-    )
-}
-
-#[cfg(feature = "axum")]
-#[test]
-fn axum_connect_info_becomes_the_client_address() {
-    let recorder = send_from_client(false);
+        });
 
     let report = &recorder.bodies("/v1/errors")[0]["attributes"];
     assert_eq!(report["client.address"], "192.0.2.1");
-    let spans = recorder.spans();
-    let span = &spans[0];
-    assert_eq!(
-        json_attribute(span, "client.address"),
-        Some(&string_value("192.0.2.1"))
-    );
-}
-
-#[cfg(feature = "axum")]
-#[test]
-fn client_addresses_can_be_censored() {
-    let recorder = send_from_client(true);
-
-    let report = &recorder.bodies("/v1/errors")[0]["attributes"];
-    assert!(report.get("client.address").is_none());
-    assert_eq!(
-        report["http.request.headers"]["x-forwarded-for"],
-        "<CENSORED>"
-    );
-    let spans = recorder.spans();
-    let span = &spans[0];
-    assert_eq!(json_attribute(span, "client.address"), None);
 }

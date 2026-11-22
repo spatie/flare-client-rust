@@ -17,5 +17,8 @@ flareapp-tracing.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+flareapp-core = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true
