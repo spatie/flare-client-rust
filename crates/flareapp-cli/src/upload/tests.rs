@@ -203,22 +203,43 @@ fn offers_the_compressed_copy_only_when_it_is_smaller() {
     let tiny = folder.path().join("tiny.debug");
     std::fs::write(&large, "debug info ".repeat(10_000)).unwrap();
     std::fs::write(&tiny, "abc").unwrap();
-    let temp_folder = folder.path().join("upload");
-    std::fs::create_dir(&temp_folder).unwrap();
 
-    let files = describe(
-        &[
-            object(large.to_str().unwrap(), DEBUG_ID),
-            object(tiny.to_str().unwrap(), OTHER_DEBUG_ID),
-        ],
-        &temp_folder,
-    )
+    let prepared = prepare(&[
+        object(large.to_str().unwrap(), DEBUG_ID),
+        object(tiny.to_str().unwrap(), OTHER_DEBUG_ID),
+    ])
     .unwrap();
 
+    let files = &prepared.files;
     let copy = files[0].zstd.as_ref().unwrap();
-    assert_eq!(copy.path, temp_folder.join("0.zst"));
+    assert!(copy.path.ends_with("0.zst"), "{}", copy.path.display());
     assert!(copy.size < files[0].size);
     assert_eq!(files[1].zstd, None);
+}
+
+#[test]
+fn keeps_the_compressed_copies_while_the_prepared_files_exist() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.debug");
+    std::fs::write(&path, "debug info ".repeat(10_000)).unwrap();
+
+    let prepared = prepare(&[object(path.to_str().unwrap(), DEBUG_ID)]).unwrap();
+
+    let copy = prepared.files[0].zstd.as_ref().unwrap();
+    assert!(copy.path.is_file(), "{}", copy.path.display());
+}
+
+#[test]
+fn removes_the_compressed_copies_when_the_prepared_files_are_dropped() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.debug");
+    std::fs::write(&path, "debug info ".repeat(10_000)).unwrap();
+    let prepared = prepare(&[object(path.to_str().unwrap(), DEBUG_ID)]).unwrap();
+    let copy = prepared.files[0].zstd.clone().unwrap();
+
+    drop(prepared);
+
+    assert!(!copy.path.exists(), "{}", copy.path.display());
 }
 
 #[test]
@@ -231,16 +252,14 @@ fn groups_the_objects_of_one_file() {
     let universal = universal.to_str().unwrap();
     let other = other.to_str().unwrap();
 
-    let files = describe(
-        &[
-            object(universal, DEBUG_ID),
-            object(other, OTHER_DEBUG_ID),
-            object(universal, OTHER_DEBUG_ID),
-        ],
-        folder.path(),
-    )
+    let prepared = prepare(&[
+        object(universal, DEBUG_ID),
+        object(other, OTHER_DEBUG_ID),
+        object(universal, OTHER_DEBUG_ID),
+    ])
     .unwrap();
 
+    let files = &prepared.files;
     let debug_ids: Vec<Vec<String>> = files
         .iter()
         .map(|file| file.debug_ids.iter().map(ToString::to_string).collect())
@@ -258,7 +277,7 @@ fn refuses_a_file_with_too_many_debug_ids() {
         .map(|index| object("app", &format!("1c877035-9424-3a67-aa37-{index:012x}")))
         .collect();
 
-    let error = describe(&objects, Path::new("unused")).unwrap_err();
+    let error = prepare(&objects).unwrap_err();
 
     assert!(error.to_string().contains("33 debug IDs"), "{error}");
 }

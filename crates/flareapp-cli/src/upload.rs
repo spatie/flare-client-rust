@@ -30,6 +30,7 @@ use debugid::DebugId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tempfile::TempDir;
 use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::debug_file::DebugObject;
@@ -74,26 +75,37 @@ pub(crate) struct UploadFile {
     pub(crate) zstd: Option<CompressedCopy>,
 }
 
-/// A copy of a debug file, compressed with zstd, in the temporary folder of the
-/// upload.
+/// A copy of a debug file, compressed with zstd, in the temporary folder of
+/// [`Prepared`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompressedCopy {
     pub(crate) path: PathBuf,
     pub(crate) size: u64,
 }
 
-/// Groups the objects that discovery found by their file. Reads the size and
-/// SHA-256 of each file, and writes a copy compressed with zstd to `temp_folder`.
-/// The copies must stay there until the upload is done.
+/// The files to upload, with the temporary folder that holds their compressed
+/// copies.
+///
+/// The copies exist as long as this value exists. Dropping it removes the folder,
+/// so the files cannot outlive their copies.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    pub(crate) files: Vec<UploadFile>,
+    _copies: TempDir,
+}
+
+/// Prepares the objects that discovery found for the upload. Groups the objects
+/// by their file, reads the size and SHA-256 of each file, and writes a copy
+/// compressed with zstd to a new temporary folder.
 ///
 /// # Errors
 ///
-/// Fails when a file can't be read, a copy can't be written, or a file has more
-/// debug IDs than Flare accepts.
-pub(crate) fn describe(
-    objects: &[DebugObject],
-    temp_folder: &Path,
-) -> anyhow::Result<Vec<UploadFile>> {
+/// Fails when the temporary folder cannot be created, a file cannot be read, a
+/// copy cannot be written, or a file has more debug IDs than Flare accepts.
+pub(crate) fn prepare(objects: &[DebugObject]) -> anyhow::Result<Prepared> {
+    let copies = tempfile::tempdir().context("cannot create a temporary folder")?;
+    let temp_folder = copies.path();
+
     let mut grouped: Vec<(PathBuf, Vec<DebugId>)> = Vec::new();
     for object in objects {
         match grouped.iter_mut().find(|(path, _)| *path == object.path) {
@@ -102,7 +114,7 @@ pub(crate) fn describe(
         }
     }
 
-    grouped
+    let files = grouped
         .into_iter()
         .enumerate()
         .map(|(index, (path, debug_ids))| {
@@ -130,7 +142,12 @@ pub(crate) fn describe(
                 }),
             })
         })
-        .collect()
+        .collect::<anyhow::Result<_>>()?;
+
+    Ok(Prepared {
+        files,
+        _copies: copies,
+    })
 }
 
 /// What [`read_file`] learns about a file.
