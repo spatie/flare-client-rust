@@ -16,7 +16,7 @@ use flareapp_otlp::{AnyValue, Resource};
 use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report, ResolvedReport};
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
-use crate::scope::{Breadcrumb, Glow};
+use crate::scope::{Breadcrumb, Glow, User};
 
 /// Flare rejects error bodies above 550,000 bytes, so we stay a bit below that.
 const MAX_REPORT_BYTES: usize = 512 * 1024;
@@ -245,19 +245,7 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     attributes.extend(report.scope.attributes.clone());
 
     if let Some(user) = &report.scope.user {
-        attributes.insert("user.id".to_owned(), Value::from(user.id.as_str()));
-        if let Some(email) = &user.email {
-            attributes.insert("user.email".to_owned(), Value::from(email.as_str()));
-        }
-        if let Some(name) = &user.name {
-            attributes.insert("user.full_name".to_owned(), Value::from(name.as_str()));
-        }
-        if !user.attributes.is_empty() {
-            attributes.insert(
-                "user.attributes".to_owned(),
-                to_object(user.attributes.clone()),
-            );
-        }
+        insert_user_attributes(&mut attributes, user);
     }
 
     let mut context = report.scope.context.clone();
@@ -269,6 +257,23 @@ fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     attributes.extend(report.attributes.clone());
 
     attributes
+}
+
+/// Adds the `user.*` attributes of `user` to `attributes`.
+fn insert_user_attributes(attributes: &mut Map<String, Value>, user: &User) {
+    attributes.insert("user.id".to_owned(), Value::from(user.id.as_str()));
+    if let Some(email) = &user.email {
+        attributes.insert("user.email".to_owned(), Value::from(email.as_str()));
+    }
+    if let Some(name) = &user.name {
+        attributes.insert("user.full_name".to_owned(), Value::from(name.as_str()));
+    }
+    if !user.attributes.is_empty() {
+        attributes.insert(
+            "user.attributes".to_owned(),
+            to_object(user.attributes.clone()),
+        );
+    }
 }
 
 fn to_object(map: BTreeMap<String, Value>) -> Value {
