@@ -94,7 +94,6 @@ pedantic = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 must_use_candidate = "allow"
 similar_names = "allow"
-struct_excessive_bools = "allow"
 multiple_crate_versions = "allow"
 unwrap_used = "warn"
 expect_used = "warn"

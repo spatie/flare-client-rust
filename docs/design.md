@@ -523,7 +523,6 @@ pedantic = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 must_use_candidate = "allow"
 similar_names = "allow"
-struct_excessive_bools = "allow"
 multiple_crate_versions = "allow"
 unwrap_used = "warn"
 expect_used = "warn"
@@ -548,10 +547,9 @@ needless_collect = "warn"
 
 Why these:
 
-- **`pedantic`**: production-ready idiom checks. Clippy lints its own code with it. We allow 3 noisy lints:
+- **`pedantic`**: production-ready idiom checks. Clippy lints its own code with it. We allow 2 noisy lints:
   - `must_use_candidate` fires on every getter.
   - `similar_names` gives false alarms on short names.
-  - `struct_excessive_bools`: a config struct is naturally full of bools.
 - **No-panic lints** (`unwrap_used`, `panic`, `indexing_slicing`, `string_slice`, …): an SDK must never crash the host app.
 - **No output** (`print_stdout`, `print_stderr`, `dbg_macro`): a library must not write to the host's stdout or stderr.
 - **`allow_attributes` + reason**: use `#[expect(lint, reason = "…")]` instead of `#[allow]`. `#[expect]` warns when it is no longer needed, so stale suppressions don't pile up.

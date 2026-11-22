@@ -19,6 +19,10 @@ const PEEK_SIZE: u64 = 4096;
 
 /// One object in a file, with the facts that Flare uses to match it to a report.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate fact about the file, not a mode"
+)]
 pub(crate) struct DebugFile {
     pub(crate) path: PathBuf,
     pub(crate) format: FileFormat,
