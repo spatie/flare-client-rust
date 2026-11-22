@@ -24,8 +24,8 @@ use flareapp_core::{Scope, web_entry_point};
 use flareapp_otlp::{AnyValue, ArrayValue};
 use flareapp_tracing::SpanExt;
 
-/// Headers whose values are replaced with `<CENSORED>`. The same defaults as the
-/// PHP client.
+/// Headers whose values are always redacted. The list has the same defaults as
+/// the PHP client.
 const REDACTED_HEADERS: &[&str] = &[
     "authorization",
     "cookie",
@@ -36,7 +36,8 @@ const REDACTED_HEADERS: &[&str] = &[
 ];
 
 /// Headers that proxies use to pass on the IP address of the client. They are
-/// redacted when client IPs are censored.
+/// redacted when
+/// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on.
 const CLIENT_IP_HEADERS: &[&str] = &[
     "forwarded",
     "x-forwarded-for",
@@ -61,6 +62,13 @@ const REDACTED_QUERY_KEYS: &[&str] = &[
 
 /// The value that replaces a redacted part of a URL, as OpenTelemetry asks.
 const REDACTED: &str = "REDACTED";
+
+/// The value that replaces a redacted header.
+///
+/// Headers follow the Flare PHP client, which replaces the value of a redacted
+/// header with a placeholder like `<CENSORED:string>`. URLs follow
+/// OpenTelemetry, which asks for [`REDACTED`] in `url.full`.
+const CENSORED: &str = "<CENSORED>";
 
 /// The parts of a request that Flare sends. A web integration reads them from
 /// its framework's request type.
@@ -352,8 +360,9 @@ pub fn record_failure(span: &Span) {
     span.record("otel.status_code", "error");
 }
 
-/// Returns all headers, with sensitive values replaced. A header that appears more
-/// than once is joined with `, `.
+/// Returns all headers, with sensitive values redacted. The value of a sensitive
+/// header becomes `<CENSORED>`. A header that appears more than once is joined
+/// with `, `.
 ///
 /// The names must be lowercase, which is how the `http` crate stores them.
 pub fn redact_headers<'a, I>(headers: I) -> RedactedHeaders
@@ -368,7 +377,7 @@ where
         if REDACTED_HEADERS.contains(&name)
             || (censors_client_ips && CLIENT_IP_HEADERS.contains(&name))
         {
-            redacted.insert(name.to_owned(), "<CENSORED>".to_owned());
+            redacted.insert(name.to_owned(), CENSORED.to_owned());
             continue;
         }
 
@@ -427,8 +436,8 @@ pub fn redact_url(url: &str) -> String {
     redacted
 }
 
-/// Replaces the user name and password in the start of a URL, the part before
-/// the query.
+/// Redacts the user name and password in `start`, the part of a URL before the
+/// `?`.
 fn redact_user_info(start: &str) -> String {
     let Some((scheme, rest)) = start.split_once("://") else {
         return start.to_owned();
