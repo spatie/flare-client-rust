@@ -378,6 +378,9 @@ impl ResolvedReport {
     }
 }
 
+/// The exception class of an error without a name. Flare needs a non-empty one.
+pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
+
 /// Returns the exception class for an error: its Rust type name.
 ///
 /// A `dyn Error` has no type name at runtime. Then we use the name at the start
@@ -393,9 +396,6 @@ fn exception_class<E: Error + ?Sized>(error: &E) -> String {
         .unwrap_or(FALLBACK_EXCEPTION_CLASS)
         .to_owned()
 }
-
-/// The exception class of an error without a name. Flare needs a non-empty one.
-pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
 /// Returns the exception class for an error whose type is hidden, like the error
 /// in a `Box<dyn Error>` or the root cause of an `anyhow::Error`.
