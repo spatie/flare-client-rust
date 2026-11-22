@@ -18,7 +18,13 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 flareapp-core = { workspace = true, features = ["testing"] }
+tracing-subscriber = { workspace = true, features = ["registry"] }
+
+[[bench]]
+name = "request"
+harness = false
 
 [lints]
 workspace = true

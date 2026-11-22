@@ -16,8 +16,13 @@ flareapp-otlp.workspace = true
 log.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 flareapp-core = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
+
+[[bench]]
+name = "logger"
+harness = false
 
 [lints]
 workspace = true

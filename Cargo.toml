@@ -73,6 +73,7 @@ uuid = { version = "1.26.1", default-features = false }
 walkdir = "2.5.0"
 zstd = "0.14.4"
 
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 insta = { version = "1.49.0", features = ["json"] }
 
 # Release builds of the playground need module paths in function names, so the
