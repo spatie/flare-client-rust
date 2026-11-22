@@ -54,8 +54,9 @@ impl Query {
             .unwrap_or_default()
     }
 
-    /// Returns the query as a finished OTLP span. The caller sets its ids.
-    pub(crate) fn into_span(self) -> Span {
+    /// Returns the query as a finished OTLP span in the trace `trace_id`, as a
+    /// child of the span `parent_span_id`. The span gets a new span id.
+    pub(crate) fn into_span(self, trace_id: TraceId, parent_span_id: SpanId) -> Span {
         let text = self.text().to_owned();
 
         let end = now_unix_nanos();
@@ -68,9 +69,9 @@ impl Query {
         // Flare's PHP client also names query spans after their SQL. sqlx binds
         // values as parameters, so the SQL has no values in it.
         let mut span = Span::new(
-            TraceId::random(),
+            trace_id,
             SpanId::random(),
-            None,
+            Some(parent_span_id),
             text.clone(),
             SpanKind::Client,
             start,

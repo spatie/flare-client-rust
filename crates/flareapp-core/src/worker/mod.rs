@@ -28,7 +28,7 @@ use self::exporter::Exporter;
 pub(crate) use self::retry::RetryPolicy;
 use crate::config::Config;
 use crate::debug::flare_debug;
-use crate::report::Report;
+use crate::report::{Report, ResolvedReport};
 use crate::resource;
 use crate::transport::Transport;
 
@@ -77,7 +77,7 @@ pub(crate) struct Worker {
     exporter: Exporter,
     logs: Batcher<Log>,
     traces: Batcher<Trace>,
-    reports: Batcher<Report>,
+    reports: Batcher<ResolvedReport>,
     flush_waiters: Vec<FlushWaiter>,
     /// How many messages the queue holds.
     queue_capacity: usize,
@@ -143,9 +143,8 @@ impl Worker {
         match message {
             Message::Log(record) => enqueue(&mut self.logs, record, now, self.debug),
             Message::Trace(spans) => enqueue(&mut self.traces, Trace(spans), now, self.debug),
-            Message::Report(mut report) => {
-                report.resolve_frames();
-                enqueue(&mut self.reports, *report, now, self.debug);
+            Message::Report(report) => {
+                enqueue(&mut self.reports, report.resolve_frames(), now, self.debug);
             }
             Message::Framework(name, version) => self.exporter.set_framework(name, version),
             Message::Flush(waiter) => {

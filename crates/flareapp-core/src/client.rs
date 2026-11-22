@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::error::Error;
 use std::fmt;
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -76,57 +78,78 @@ struct WorkerThread {
     stopped: Receiver<()>,
 }
 
+/// The reason why [`Client::start`] did not start a client.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StartError {
+    /// No API key is set, so the Flare client is disabled.
+    NoApiKey,
+    /// The config has no [`Transport`](crate::Transport) to send requests with.
+    NoTransport,
+    /// The operating system did not start the worker thread.
+    Spawn(io::Error),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoApiKey => "no API key set",
+            Self::NoTransport => "no transport set",
+            Self::Spawn(_) => "could not start the worker thread",
+        })
+    }
+}
+
+impl Error for StartError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Spawn(error) => Some(error),
+            Self::NoApiKey | Self::NoTransport => None,
+        }
+    }
+}
+
 impl Client {
     /// Starts the worker thread and returns a client that sends to it.
     ///
-    /// Returns `None` when Flare can't send anything: when no API key is set, when
-    /// no transport is set, or when the thread can't be started.
-    pub fn start(mut config: Config) -> Option<Self> {
-        let Some(api_key) = config.api_key_if_set().map(str::to_owned) else {
-            flare_debug!(config.debug, WARN, "no API key set, Flare is disabled");
-            return None;
-        };
-
-        let Some(transport) = config.transport.take() else {
-            flare_debug!(config.debug, WARN, "no transport set, Flare is disabled");
-            return None;
-        };
+    /// # Errors
+    ///
+    /// Returns a [`StartError`] when the Flare client cannot send anything: when
+    /// no API key is set, when no transport is set, or when the operating system
+    /// does not start the worker thread.
+    pub fn start(mut config: Config) -> Result<Self, StartError> {
+        let api_key = config
+            .api_key_if_set()
+            .map(str::to_owned)
+            .ok_or(StartError::NoApiKey)?;
+        let transport = config.transport.take().ok_or(StartError::NoTransport)?;
 
         let worker = Worker::new(&config, transport, &api_key);
         let (sender, messages) = mpsc::sync_channel(config.queue_capacity);
         let (stop_signal, stopped) = mpsc::sync_channel(1);
 
-        let spawned = thread::Builder::new()
+        let handle = thread::Builder::new()
             .name(WORKER_THREAD_NAME.to_owned())
             .spawn(move || {
                 IS_WORKER_THREAD.set(true);
                 worker.run(&messages);
                 let _ = stop_signal.send(());
-            });
+            })
+            .map_err(StartError::Spawn)?;
 
-        match spawned {
-            Ok(handle) => Some(Self {
-                sender,
-                debug: config.debug,
-                shutdown_timeout: config.shutdown_timeout,
-                before_send: config.before_send,
-                app_crates: config.app_crates,
-                application_path: config.application_path,
-                workspace_root: config.workspace_root,
-                traces_sample_rate: config.traces_sample_rate,
-                censor_client_ips: config.censor_client_ips,
-                has_framework: AtomicBool::new(config.framework.is_some()),
-                worker: Mutex::new(Some(WorkerThread { handle, stopped })),
-            }),
-            Err(error) => {
-                flare_debug!(
-                    config.debug,
-                    ERROR,
-                    "could not start the worker thread: {error}"
-                );
-                None
-            }
-        }
+        Ok(Self {
+            sender,
+            debug: config.debug,
+            shutdown_timeout: config.shutdown_timeout,
+            before_send: config.before_send,
+            app_crates: config.app_crates,
+            application_path: config.application_path,
+            workspace_root: config.workspace_root,
+            traces_sample_rate: config.traces_sample_rate,
+            censor_client_ips: config.censor_client_ips,
+            has_framework: AtomicBool::new(config.framework.is_some()),
+            worker: Mutex::new(Some(WorkerThread { handle, stopped })),
+        })
     }
 
     /// Queues a log record for sending. Returns right away.
@@ -382,7 +405,18 @@ pub fn active_client() -> Option<Arc<Client>> {
 /// The config needs a [`Transport`](crate::Transport). The `flareapp` crate sets
 /// its default HTTP client before it calls this function.
 pub fn init(config: Config) -> Guard {
-    let client = Client::start(config).map(Arc::new);
+    let debug = config.debug;
+    let client = match Client::start(config) {
+        Ok(client) => Some(Arc::new(client)),
+        Err(StartError::Spawn(error)) => {
+            flare_debug!(debug, ERROR, "could not start the worker thread: {error}");
+            None
+        }
+        Err(error) => {
+            flare_debug!(debug, WARN, "{error}, Flare is disabled");
+            None
+        }
+    };
 
     CLIENT
         .write()
@@ -501,7 +535,30 @@ mod tests {
     fn is_disabled_without_an_api_key() {
         let transport = FakeTransport::default();
 
-        assert!(Client::start(config(&transport).api_key("")).is_none());
+        let started = Client::start(config(&transport).api_key(""));
+
+        assert!(matches!(started, Err(StartError::NoApiKey)));
+    }
+
+    #[test]
+    fn does_not_start_without_a_transport() {
+        let started = Client::start(Config::new().api_key("test-key"));
+
+        assert!(matches!(started, Err(StartError::NoTransport)));
+    }
+
+    #[test]
+    fn start_errors_say_what_is_missing() {
+        assert_eq!(StartError::NoApiKey.to_string(), "no API key set");
+    }
+
+    #[test]
+    fn a_spawn_error_keeps_the_error_of_the_operating_system_as_its_source() {
+        let error = StartError::Spawn(io::Error::other("no threads left"));
+
+        let source = error.source().map(ToString::to_string);
+
+        assert_eq!(source.as_deref(), Some("no threads left"));
     }
 
     #[test]

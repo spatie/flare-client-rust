@@ -296,7 +296,6 @@ mod tests {
 
     use super::*;
     use crate::entry_point::SpanEntryPoint;
-    use crate::report::encode_report;
     use crate::scope::with_scope;
     use crate::test_support::{attribute, serial};
 
@@ -313,10 +312,9 @@ mod tests {
     fn report_json(line: &LogLine) -> Value {
         let mut report = line.to_report(&[]);
         report.resolve_entry_point();
-        report.resolve_frames();
         let resource = Resource::new(Vec::new());
 
-        let body = encode_report(&report, &resource).unwrap();
+        let body = report.resolve_frames().encode(&resource).unwrap();
 
         serde_json::from_slice(&body).unwrap()
     }

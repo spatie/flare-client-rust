@@ -43,7 +43,7 @@ const FLAG_IS_REMOTE: u32 = 0x200;
 
 /// The finished spans of one trace in this process. They wait here until the
 /// local root closes, and then go out together.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TraceBuffer {
     spans: Mutex<Vec<Span>>,
     /// How many spans of this trace were started, including the root.
@@ -51,6 +51,25 @@ pub(crate) struct TraceBuffer {
 }
 
 impl TraceBuffer {
+    /// Creates the buffer of a new trace. The root span counts as started.
+    fn new() -> Self {
+        Self {
+            spans: Mutex::new(Vec::new()),
+            started: AtomicUsize::new(1),
+        }
+    }
+
+    /// Counts a new span of this trace. Returns `false` when the trace already
+    /// has [`MAX_SPANS_PER_TRACE`] spans, so the new span is not recorded.
+    fn start_span(&self) -> bool {
+        self.started.fetch_add(1, Ordering::Relaxed) < MAX_SPANS_PER_TRACE
+    }
+
+    /// Returns `true` when no span of this trace started after the root.
+    fn has_only_root(&self) -> bool {
+        self.started.load(Ordering::Relaxed) == 1
+    }
+
     pub(crate) fn take(&self) -> Vec<Span> {
         mem::take(&mut *self.spans.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -64,12 +83,14 @@ impl TraceBuffer {
 }
 
 /// What a child span needs from its parent. The layer copies it out, so the parent
-/// isn't locked while the child records its fields.
+/// is not locked while the child records its fields.
 #[derive(Debug)]
 pub(crate) struct Parent {
     trace_id: TraceId,
     span_id: SpanId,
     sampled: bool,
+    /// `true` when the trace had room for the child, see [`TraceBuffer::start_span`].
+    has_room: bool,
     trace: Arc<TraceBuffer>,
 }
 
@@ -78,21 +99,53 @@ pub(crate) struct Parent {
 pub(crate) struct SpanData {
     pub(crate) trace_id: TraceId,
     pub(crate) span_id: SpanId,
-    pub(crate) parent_span_id: Option<SpanId>,
-    /// The parent span is in another process. It came from a `traceparent` header.
-    pub(crate) parent_is_remote: bool,
     pub(crate) sampled: bool,
-    /// The first span of the trace in this process. Closing it sends the trace.
-    pub(crate) is_local_root: bool,
+    role: Role,
     pub(crate) trace: Arc<TraceBuffer>,
-    /// The entry point of the nested scope the span last exited from. Only a
-    /// sampled local root keeps it.
-    pub(crate) nested_entry_point: Option<EntryPoint>,
     /// Queries of `flareapp-sqlx` that run inside this span, with the id of their
     /// query span. See [`SpanData::expect_query`].
     expected_queries: Vec<(String, SpanId)>,
     /// The details that become the OTLP span. `None` when the span isn't sent.
     recording: Option<Recording>,
+}
+
+/// The place of a span in its trace, in this process.
+#[derive(Debug)]
+enum Role {
+    /// The first span of the trace in this process. Closing this span sends the
+    /// trace.
+    LocalRoot {
+        /// The span of the incoming request, from its `traceparent` header.
+        /// `None` when the trace starts in this process.
+        remote_parent: Option<SpanId>,
+        /// The entry point of the nested scope that the span last exited from.
+        /// The layer keeps it only when the trace is sampled.
+        nested_entry_point: Option<EntryPoint>,
+    },
+    /// A span below the local root, with a parent span in this process.
+    Child { parent_span_id: SpanId },
+}
+
+impl Role {
+    /// Returns the id of the parent span, or `None` for a local root without a
+    /// remote parent.
+    fn parent_span_id(&self) -> Option<SpanId> {
+        match self {
+            Self::LocalRoot { remote_parent, .. } => *remote_parent,
+            Self::Child { parent_span_id } => Some(*parent_span_id),
+        }
+    }
+
+    /// Returns `true` when the parent span is in another process.
+    fn has_remote_parent(&self) -> bool {
+        matches!(
+            self,
+            Self::LocalRoot {
+                remote_parent: Some(_),
+                ..
+            }
+        )
+    }
 }
 
 /// The OTLP span that is being built, with what the layer needs to finish it.
@@ -107,30 +160,37 @@ impl SpanData {
     /// Starts a trace. A root span always records its details, so a remote parent
     /// that arrives later can still turn sampling on.
     pub(crate) fn root(attributes: &Attributes<'_>, sample_rate: f64) -> Self {
-        let trace = Arc::new(TraceBuffer::default());
-        trace.started.fetch_add(1, Ordering::Relaxed);
+        let trace = Arc::new(TraceBuffer::new());
         let trace_id = TraceId::random();
         let span_id = SpanId::random();
 
         Self {
             trace_id,
             span_id,
-            parent_span_id: None,
-            parent_is_remote: false,
             sampled: fastrand::f64() < sample_rate,
-            is_local_root: true,
+            role: Role::LocalRoot {
+                remote_parent: None,
+                nested_entry_point: None,
+            },
             trace,
-            nested_entry_point: None,
             expected_queries: Vec::new(),
             recording: Some(Recording::new(trace_id, span_id, None, attributes)),
         }
     }
 
+    /// Counts a new child span of this span, and returns what the child needs
+    /// from this span.
+    ///
+    /// The count happens while the caller holds the lock of this span.
+    /// [`SpanData::set_remote_parent`] also needs the lock of the root span. So
+    /// `set_remote_parent` either changes the trace id before a child of the root
+    /// copies the trace id, or sees the child and changes nothing.
     pub(crate) fn as_parent(&self) -> Parent {
         Parent {
             trace_id: self.trace_id,
             span_id: self.span_id,
             sampled: self.sampled,
+            has_room: self.trace.start_span(),
             trace: Arc::clone(&self.trace),
         }
     }
@@ -138,24 +198,55 @@ impl SpanData {
     /// Starts a child span. It shares the trace and the sampling decision of its
     /// parent.
     pub(crate) fn child(parent: &Parent, attributes: &Attributes<'_>) -> Self {
-        let started = parent.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
-        let records = parent.sampled && started <= MAX_SPANS_PER_TRACE;
-
+        let records = parent.sampled && parent.has_room;
         let span_id = SpanId::random();
 
         Self {
             trace_id: parent.trace_id,
             span_id,
-            parent_span_id: Some(parent.span_id),
-            parent_is_remote: false,
             sampled: parent.sampled,
-            is_local_root: false,
+            role: Role::Child {
+                parent_span_id: parent.span_id,
+            },
             trace: Arc::clone(&parent.trace),
-            nested_entry_point: None,
             expected_queries: Vec::new(),
             recording: records.then(|| {
                 Recording::new(parent.trace_id, span_id, Some(parent.span_id), attributes)
             }),
+        }
+    }
+
+    /// Returns `true` when the span is the first span of its trace in this process.
+    fn is_local_root(&self) -> bool {
+        matches!(self.role, Role::LocalRoot { .. })
+    }
+
+    /// Returns `true` when closing this span sends the trace: the span is the
+    /// local root, and the trace is sampled.
+    pub(crate) fn sends_trace(&self) -> bool {
+        self.sampled && self.is_local_root()
+    }
+
+    /// Keeps the entry point of the nested scope that the span exits from. The
+    /// nested scope of a request usually ends before the root span closes, so
+    /// the layer reads the entry point back with
+    /// [`SpanData::take_nested_entry_point`]. Does nothing on a child span.
+    pub(crate) fn set_nested_entry_point(&mut self, entry_point: EntryPoint) {
+        if let Role::LocalRoot {
+            nested_entry_point, ..
+        } = &mut self.role
+        {
+            *nested_entry_point = Some(entry_point);
+        }
+    }
+
+    /// Takes out the entry point that [`SpanData::set_nested_entry_point`] kept.
+    pub(crate) fn take_nested_entry_point(&mut self) -> Option<EntryPoint> {
+        match &mut self.role {
+            Role::LocalRoot {
+                nested_entry_point, ..
+            } => nested_entry_point.take(),
+            Role::Child { .. } => None,
         }
     }
 
@@ -289,25 +380,32 @@ impl SpanData {
         }
     }
 
-    /// Makes an incoming request's span the parent of this root span. Only works
-    /// before the root has children. The caller's sampling decision wins.
+    /// Makes the span of an incoming request the parent of this root span. The
+    /// sampling decision of the remote service replaces the decision of this span.
+    ///
+    /// Returns `false` and changes nothing when this span is not a local root, or
+    /// when it already has children.
     pub(crate) fn set_remote_parent(&mut self, parent: &RemoteParent) -> bool {
-        if !self.is_local_root || self.trace.started.load(Ordering::Relaxed) > 1 {
+        let Role::LocalRoot { remote_parent, .. } = &mut self.role else {
+            return false;
+        };
+        if !self.trace.has_only_root() {
             return false;
         }
 
+        *remote_parent = Some(parent.span_id);
         self.trace_id = parent.trace_id;
-        self.parent_span_id = Some(parent.span_id);
-        self.parent_is_remote = true;
         self.sampled = parent.sampled;
 
         true
     }
 
-    /// Turns the closed span into an OTLP span and puts it in the trace's buffer.
-    /// Does nothing when the span isn't sent. A local root adds `entry_point` as
-    /// attributes, and other spans ignore it.
-    pub(crate) fn finish(&mut self, entry_point: Option<EntryPoint>) {
+    /// Turns the closed span into an OTLP span and puts it in the buffer of the
+    /// trace. Does nothing when the span is not sent.
+    ///
+    /// `entry_point` becomes attributes of the span. Pass it only for a span that
+    /// sends the trace, see [`SpanData::sends_trace`].
+    pub(crate) fn finish(&mut self, entry_point: Option<&EntryPoint>) {
         if !self.sampled {
             return;
         }
@@ -315,22 +413,22 @@ impl SpanData {
             return;
         };
 
-        let entry_point = entry_point.filter(|_| self.is_local_root);
-        let mut span = recording.into_span(self.is_local_root, entry_point.as_ref());
+        let mut span = recording.into_span(self.is_local_root(), entry_point);
         // A remote parent can change these after the span started.
         span.trace_id = self.trace_id;
-        span.parent_span_id = self.parent_span_id;
-        span.flags = flags(self.parent_is_remote);
+        span.parent_span_id = self.role.parent_span_id();
+        span.flags = flags(self.role.has_remote_parent());
         span.end_time_unix_nano = now_unix_nanos();
 
         self.trace.push(span);
     }
 
     /// Adds a span that ended before the layer heard of it, like a sqlx query, as
-    /// a child of this span. The span gets its ids from this span.
+    /// a child of this span. `span` must already have the trace id of this span,
+    /// and this span as its parent.
     pub(crate) fn add_finished_child(&self, span: Span) {
-        let started = self.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
-        if !self.sampled || started > MAX_SPANS_PER_TRACE {
+        let has_room = self.trace.start_span();
+        if !self.sampled || !has_room {
             return;
         }
 
@@ -339,9 +437,6 @@ impl SpanData {
             status_is_explicit: false,
         };
         let mut span = recording.into_span(false, None);
-        span.trace_id = self.trace_id;
-        span.span_id = SpanId::random();
-        span.parent_span_id = Some(self.span_id);
         span.flags = flags(false);
 
         self.trace.push(span);
@@ -590,6 +685,48 @@ mod tests {
             ),
             status_is_explicit: false,
         }
+    }
+
+    fn root() -> SpanData {
+        SpanData {
+            trace_id: TraceId::random(),
+            span_id: SpanId::random(),
+            sampled: true,
+            role: Role::LocalRoot {
+                remote_parent: None,
+                nested_entry_point: None,
+            },
+            trace: Arc::new(TraceBuffer::new()),
+            expected_queries: Vec::new(),
+            recording: Some(recording()),
+        }
+    }
+
+    /// A new child copies the trace id of the root in `as_parent`. A remote
+    /// parent that arrives after that must not change the trace id.
+    #[test]
+    fn a_root_takes_no_remote_parent_after_a_child_copied_its_ids() {
+        let mut root = root();
+        let _parent = root.as_parent();
+
+        let accepted = root.set_remote_parent(&RemoteParent {
+            trace_id: TraceId::random(),
+            span_id: SpanId::random(),
+            sampled: true,
+        });
+
+        assert!(!accepted);
+    }
+
+    #[test]
+    fn the_root_counts_toward_the_span_limit_of_a_trace() {
+        let trace = TraceBuffer::new();
+
+        let children = (0..MAX_SPANS_PER_TRACE + 10)
+            .filter(|_| trace.start_span())
+            .count();
+
+        assert_eq!(children, MAX_SPANS_PER_TRACE - 1);
     }
 
     #[test]

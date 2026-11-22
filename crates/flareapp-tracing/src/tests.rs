@@ -1471,6 +1471,19 @@ fn a_remote_parent_is_ignored_once_the_root_has_children() {
 }
 
 #[test]
+fn a_child_span_cannot_take_a_remote_parent() {
+    let mut accepted = true;
+
+    run_traced(1.0, layer(), || {
+        let _root = tracing::info_span!("request").entered();
+        accepted = tracing::info_span!("call")
+            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+    });
+
+    assert!(!accepted);
+}
+
+#[test]
 fn an_unsampled_caller_turns_the_trace_off() {
     let traceparent = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-00";
 

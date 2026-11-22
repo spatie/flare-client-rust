@@ -309,12 +309,15 @@ where
             return;
         };
         let mut extensions = span.extensions_mut();
-        if let Some(data) = extensions.get_mut::<SpanData>()
-            && data.is_local_root
-            && data.sampled
-            && let Some(entry_point) = flareapp_core::nested_entry_point()
-        {
-            data.nested_entry_point = Some(entry_point);
+        let Some(data) = extensions
+            .get_mut::<SpanData>()
+            .filter(|data| data.sends_trace())
+        else {
+            return;
+        };
+
+        if let Some(entry_point) = flareapp_core::nested_entry_point() {
+            data.set_nested_entry_point(entry_point);
         }
     }
 
@@ -325,23 +328,22 @@ where
         let Some(mut data) = span.extensions_mut().remove::<SpanData>() else {
             return;
         };
+        if !data.sends_trace() {
+            data.finish(None);
+            return;
+        }
 
         // The nested scope of the request is usually gone by now, so the entry
         // point it had while the span ran comes first.
-        let entry_point = (data.is_local_root && data.sampled).then(|| {
-            data.nested_entry_point
-                .take()
-                .or_else(flareapp_core::nested_entry_point)
-                .unwrap_or_else(|| {
-                    flareapp_core::resolve_entry_point(entry_spans::closest_entry_point(&span))
-                })
-        });
-        data.finish(entry_point);
+        let entry_point = data
+            .take_nested_entry_point()
+            .or_else(flareapp_core::nested_entry_point)
+            .unwrap_or_else(|| {
+                flareapp_core::resolve_entry_point(entry_spans::closest_entry_point(&span))
+            });
+        data.finish(Some(&entry_point));
 
-        if data.is_local_root
-            && data.sampled
-            && let Some(client) = flareapp_core::current()
-        {
+        if let Some(client) = flareapp_core::current() {
             client.send_trace(data.trace.take());
         }
     }
@@ -373,7 +375,7 @@ where
         {
             query_span_id = data.take_expected_query(query.text());
             if query_span_id.is_none() && !data.is_database_span() {
-                data.add_finished_child(query.into_span());
+                data.add_finished_child(query.into_span(data.trace_id, data.span_id));
             }
         }
 

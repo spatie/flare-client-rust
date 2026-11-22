@@ -9,27 +9,29 @@ use std::fmt;
 use std::io;
 use std::mem;
 use std::panic::Location;
+use std::slice;
 
 use serde_json::Value;
 
 use flareapp_otlp::now_unix_nanos;
 
-pub(crate) use self::encode::{encode_report, to_json};
+pub(crate) use self::encode::to_json;
 use crate::entry_point::{EntryPoint, current_span_entry_point, resolve_entry_point};
 use crate::level::Level;
 use crate::scope::Scope;
 use crate::source_path;
 
-/// Whether the code that made a report already looked for the entry point of its
-/// `tracing` span.
+/// Records whether the code that made the report already searched the `tracing`
+/// spans for an entry point.
 ///
-/// A log line looks it up when it is captured, and that lookup can find no span
-/// on purpose, like for an event with `parent: None`. So the report must not look
-/// at the current span again. A report from app code never looked.
+/// The `tracing` and `log` integrations search when they capture a log line. That
+/// search can find no span on purpose, for example for an event with
+/// `parent: None`. A report from such a line must not search the current span
+/// again. A report that app code makes has not searched yet.
 #[derive(Debug, Clone)]
 enum SpanLookup {
-    NotLooked,
-    Looked(Option<EntryPoint>),
+    NotSearched,
+    Searched(Option<EntryPoint>),
 }
 
 /// The id of one report, a random UUID. Flare calls it the tracking UUID.
@@ -155,13 +157,6 @@ pub trait ResolveFrames: Send + fmt::Debug {
     fn resolve(self: Box<Self>, location: &Frame) -> StackTrace;
 }
 
-/// The stack trace of a report, before or after the worker resolved it.
-#[derive(Debug)]
-enum Frames {
-    Unresolved(Box<dyn ResolveFrames>),
-    Resolved(StackTrace),
-}
-
 /// One error, panic or message, on its way to Flare.
 #[derive(Debug)]
 pub struct Report {
@@ -175,7 +170,9 @@ pub struct Report {
     /// The place where the report was made. It is the only frame when no stack
     /// trace is available.
     location: Frame,
-    frames: Frames,
+    /// The captured stack trace. The worker thread resolves it with
+    /// [`Report::resolve_frames`].
+    frames: Option<Box<dyn ResolveFrames>>,
     context: BTreeMap<String, Value>,
     attributes: BTreeMap<String, Value>,
     scope: Scope,
@@ -210,11 +207,11 @@ impl Report {
             handled: true,
             seen_at_unix_nano: now_unix_nanos(),
             location,
-            frames: Frames::Resolved(StackTrace::default()),
+            frames: None,
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
-            span_lookup: SpanLookup::NotLooked,
+            span_lookup: SpanLookup::NotSearched,
             entry_point: None,
             application_path: None,
         }
@@ -288,7 +285,7 @@ impl Report {
 
     /// Sets the stack trace. The worker thread resolves it before sending.
     pub fn set_frames<R: ResolveFrames + 'static>(&mut self, frames: R) {
-        self.frames = Frames::Unresolved(Box::new(frames));
+        self.frames = Some(Box::new(frames));
     }
 
     /// Adds the scope and the application path, just before the report is queued.
@@ -304,7 +301,6 @@ impl Report {
         self.scope = scope;
         self.application_path = application_path;
 
-        // The frames are not resolved yet: the worker thread does that later.
         if self.location.is_application_frame {
             self.location.file = source_path::absolute(workspace_root, &self.location.file);
         }
@@ -317,44 +313,60 @@ impl Report {
     /// [`Report::attach`] can't tell a nested scope from the app-wide scope, and
     /// the two rank differently.
     pub(crate) fn resolve_entry_point(&mut self) {
-        let span = match mem::replace(&mut self.span_lookup, SpanLookup::NotLooked) {
-            SpanLookup::Looked(span) => span,
-            SpanLookup::NotLooked => current_span_entry_point(),
+        let span = match mem::replace(&mut self.span_lookup, SpanLookup::NotSearched) {
+            SpanLookup::Searched(span) => span,
+            SpanLookup::NotSearched => current_span_entry_point(),
         };
         self.entry_point = Some(resolve_entry_point(span));
     }
 
     /// Records the entry point that the caller found for the closest `tracing`
     /// span, or `None` when there is no such span. [`Report::resolve_entry_point`]
-    /// then doesn't look at the current span again.
+    /// then does not search the current span again.
     pub(crate) fn set_span_entry_point(&mut self, entry_point: Option<EntryPoint>) {
-        self.span_lookup = SpanLookup::Looked(entry_point);
+        self.span_lookup = SpanLookup::Searched(entry_point);
     }
 
-    /// Turns a captured stack trace into frames.
-    pub(crate) fn resolve_frames(&mut self) {
-        self.frames = match mem::replace(&mut self.frames, Frames::Resolved(StackTrace::default()))
-        {
-            Frames::Unresolved(frames) => Frames::Resolved(frames.resolve(&self.location)),
-            resolved @ Frames::Resolved(_) => resolved,
-        };
-    }
+    /// Turns the captured stack trace into frames, and returns the report that
+    /// the worker thread can encode. Resolving is slow, so only the worker thread
+    /// calls this function.
+    pub(crate) fn resolve_frames(mut self) -> ResolvedReport {
+        let stack_trace = self
+            .frames
+            .take()
+            .map_or_else(StackTrace::default, |frames| frames.resolve(&self.location));
 
+        ResolvedReport {
+            report: self,
+            stack_trace,
+        }
+    }
+}
+
+/// A report whose stack trace the worker thread resolved.
+///
+/// Only a resolved report can be encoded, so a report never goes out without its
+/// frames. [`Report::resolve_frames`] creates it.
+#[derive(Debug)]
+pub(crate) struct ResolvedReport {
+    report: Report,
+    stack_trace: StackTrace,
+}
+
+impl ResolvedReport {
     /// Returns the frames. Without a stack trace, the place where the report was
     /// made is the only frame.
     fn frames(&self) -> &[Frame] {
-        match &self.frames {
-            Frames::Resolved(stack_trace) if !stack_trace.frames.is_empty() => &stack_trace.frames,
-            _ => std::slice::from_ref(&self.location),
+        if self.stack_trace.frames.is_empty() {
+            slice::from_ref(&self.report.location)
+        } else {
+            &self.stack_trace.frames
         }
     }
 
     /// Returns the binaries and libraries that hold the addresses of the frames.
     fn debug_images(&self) -> &[DebugImage] {
-        match &self.frames {
-            Frames::Resolved(stack_trace) => &stack_trace.debug_images,
-            Frames::Unresolved(_) => &[],
-        }
+        &self.stack_trace.debug_images
     }
 }
 
@@ -555,10 +567,17 @@ mod tests {
 
         let mut report = Report::new("Panic", "boom", Location::caller());
         report.set_frames(NoFrames);
-        report.resolve_frames();
+        let resolved = report.resolve_frames();
 
-        assert_eq!(report.frames().len(), 1);
-        assert!(report.frames()[0].file.ends_with("mod.rs"));
+        assert_eq!(resolved.frames().len(), 1);
+        assert!(resolved.frames()[0].file.ends_with("mod.rs"));
+    }
+
+    #[test]
+    fn a_report_without_a_stack_trace_has_no_debug_images() {
+        let report = Report::new("Panic", "boom", Location::caller());
+
+        assert_eq!(report.resolve_frames().debug_images(), []);
     }
 
     fn located_at(file: &str, is_application_frame: bool) -> Report {
@@ -581,11 +600,11 @@ mod tests {
         let mut report = located_at("crates/app/src/main.rs", true);
 
         report.attach(Scope::default(), None, Some("/code/shop"));
-        report.resolve_frames();
+        let resolved = report.resolve_frames();
 
         // `Path` compares components, so the `\` that Windows joins with matches `/`.
         assert_eq!(
-            Path::new(&report.frames()[0].file),
+            Path::new(&resolved.frames()[0].file),
             Path::new("/code/shop/crates/app/src/main.rs")
         );
     }
@@ -596,7 +615,7 @@ mod tests {
 
         report.attach(Scope::default(), None, Some("/code/shop"));
 
-        assert_eq!(report.frames()[0].file, "<unknown>");
+        assert_eq!(report.resolve_frames().frames()[0].file, "<unknown>");
     }
 
     #[test]
@@ -606,7 +625,7 @@ mod tests {
         report.attach(Scope::default(), None, Some("/code/shop"));
 
         assert_eq!(
-            report.frames()[0].file,
+            report.resolve_frames().frames()[0].file,
             "/cargo/registry/src/axum-0.8.9/src/lib.rs"
         );
     }

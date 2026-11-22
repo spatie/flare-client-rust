@@ -11,7 +11,7 @@ use flareapp_otlp::{
 
 use super::retry::RetryPolicy;
 use crate::config::{Config, OtlpProtocol};
-use crate::report::{Report, encode_report};
+use crate::report::ResolvedReport;
 use crate::time::later;
 use crate::transport::Signal;
 
@@ -98,7 +98,7 @@ fn by_target<'a>(scope: &InstrumentationScope, logs: &'a [Log]) -> Vec<ScopeLogs
 }
 
 // Error reports go out right away, one per request.
-impl Batchable for Report {
+impl Batchable for ResolvedReport {
     const SIGNAL: Signal = Signal::Errors;
     const MIN_INTERVAL: Duration = Duration::ZERO;
     const BATCH_SIZE: Option<usize> = Some(1);
@@ -112,7 +112,7 @@ impl Batchable for Report {
     ) -> serde_json::Result<Vec<u8>> {
         records
             .first()
-            .map_or_else(|| Ok(Vec::new()), |report| encode_report(report, resource))
+            .map_or_else(|| Ok(Vec::new()), |report| report.encode(resource))
     }
 
     fn content_type(_protocol: OtlpProtocol) -> &'static str {
@@ -153,25 +153,33 @@ pub(super) struct Batcher<T> {
     batch_size: usize,
     interval: Duration,
     min_interval: Duration,
-    /// When the waiting records started to wait: when the first one arrived, or
-    /// when the last request was sent. `None` when nothing waits.
-    oldest: Option<Instant>,
+    /// When the records started to wait, and the planned retry of the current
+    /// batch. `None` when no records wait.
+    waiting: Option<Waiting>,
     /// When the last request was sent.
     last_sent: Option<Instant>,
     /// How many times, and how long after, a failed batch is tried again.
     retry_policy: RetryPolicy,
+    /// How many of the oldest records the current flush still waits for. The
+    /// batcher sends these records without waiting for the batch interval.
+    /// Records that arrive after the flush wait for the interval as usual.
+    flush_remaining: usize,
+}
+
+/// The state of a batcher while records wait.
+struct Waiting {
+    /// When the records started to wait: when the first one arrived, or when the
+    /// last request was sent.
+    since: Instant,
     /// Set when the current batch failed and has to be tried again later.
     retry: Option<Retry>,
-    /// How many of the oldest records a flush waits for. They are sent without
-    /// waiting for the batch interval. Records that arrive later are not.
-    flushing: usize,
 }
 
 /// A planned new try of the current batch.
 struct Retry {
     /// How many retries happened before this one.
     attempt: u32,
-    /// The batch may not be sent before this time.
+    /// The batch must not be sent before this time.
     not_before: Instant,
 }
 
@@ -183,11 +191,10 @@ impl<T: Batchable> Batcher<T> {
             batch_size: T::BATCH_SIZE.unwrap_or(config.batch_size),
             interval: T::INTERVAL.unwrap_or(config.batch_interval),
             min_interval: T::MIN_INTERVAL,
-            oldest: None,
+            waiting: None,
             last_sent: None,
             retry_policy: config.retry,
-            retry: None,
-            flushing: 0,
+            flush_remaining: 0,
         }
     }
 }
@@ -201,11 +208,13 @@ impl<T> Batcher<T> {
         let mut dropped = false;
         if self.records.len() >= self.capacity {
             dropped = self.records.pop_front().is_some();
-            self.flushing = self.flushing.saturating_sub(1);
+            self.flush_remaining = self.flush_remaining.saturating_sub(1);
         }
 
         if self.records.is_empty() {
-            self.oldest = Some(now);
+            // A planned retry stays when a full batcher dropped its only record.
+            let retry = self.waiting.take().and_then(|waiting| waiting.retry);
+            self.waiting = Some(Waiting { since: now, retry });
         }
         self.records.push_back(record);
 
@@ -214,12 +223,12 @@ impl<T> Batcher<T> {
 
     /// Starts a flush: the records that wait now are sent right away.
     pub(super) fn flush(&mut self) {
-        self.flushing = self.records.len();
+        self.flush_remaining = self.records.len();
     }
 
     /// Returns `true` when the records of the last flush are sent.
     pub(super) fn is_flushed(&self) -> bool {
-        self.flushing == 0
+        self.flush_remaining == 0
     }
 
     /// Returns `true` when a flush has nothing more to wait for before
@@ -228,29 +237,30 @@ impl<T> Batcher<T> {
     pub(super) fn is_flush_done_by(&self, deadline: Instant) -> bool {
         self.is_flushed()
             || self
-                .retry
+                .waiting
                 .as_ref()
+                .and_then(|waiting| waiting.retry.as_ref())
                 .is_some_and(|retry| retry.not_before >= deadline)
     }
 
-    /// Returns when the next batch may be sent, or `None` when nothing waits.
+    /// Returns when the next batch can be sent, or `None` when nothing waits.
     ///
-    /// Records of a flush may be sent right away, unless a retry is planned.
+    /// Records of a flush can be sent right away, unless a retry is planned.
     pub(super) fn next_send_at(&self) -> Option<Instant> {
-        let oldest = self.oldest?;
+        let waiting = self.waiting.as_ref()?;
 
-        if let Some(retry) = &self.retry {
+        if let Some(retry) = &waiting.retry {
             return Some(retry.not_before);
         }
 
-        if self.flushing > 0 {
-            return Some(oldest);
+        if self.flush_remaining > 0 {
+            return Some(waiting.since);
         }
 
         let ready_at = if self.records.len() >= self.batch_size {
-            oldest
+            waiting.since
         } else {
-            later(oldest, self.interval)
+            later(waiting.since, self.interval)
         };
 
         let allowed_at = self
@@ -275,28 +285,30 @@ impl<T> Batcher<T> {
     pub(super) fn remove(&mut self, count: usize, now: Instant) {
         let count = count.min(self.records.len());
         self.records.drain(..count);
-        self.flushing = self.flushing.saturating_sub(count);
-        self.retry = None;
+        self.flush_remaining = self.flush_remaining.saturating_sub(count);
         self.last_sent = Some(now);
-        self.oldest = if self.records.is_empty() {
-            None
-        } else {
-            Some(now)
-        };
+        self.waiting = (!self.records.is_empty()).then_some(Waiting {
+            since: now,
+            retry: None,
+        });
     }
 
     /// Plans a new try of the current batch.
     ///
-    /// Returns `false` when all retries are used up. The caller then drops the batch.
+    /// Returns `false` when no records wait, or when all retries are used up. The
+    /// caller then drops the batch.
     pub(super) fn schedule_retry(&mut self, now: Instant, retry_after: Option<Duration>) -> bool {
+        let Some(waiting) = &mut self.waiting else {
+            return false;
+        };
         let policy = &self.retry_policy;
-        let attempt = self.retry.as_ref().map_or(0, |retry| retry.attempt + 1);
+        let attempt = waiting.retry.as_ref().map_or(0, |retry| retry.attempt + 1);
 
         if attempt >= policy.max_retries {
             return false;
         }
 
-        self.retry = Some(Retry {
+        waiting.retry = Some(Retry {
             attempt,
             not_before: later(now, policy.delay(attempt, retry_after)),
         });
