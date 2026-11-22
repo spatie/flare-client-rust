@@ -57,8 +57,9 @@ pub(crate) enum Message {
     /// Adds the framework to the resource: its name, and its version when known.
     Framework(String, Option<String>),
     /// Asks the worker to send everything that was queued before it now. The
-    /// worker sends `true` on `done` when that is sent, and `false` when the rest
-    /// can only be retried after `deadline`. It gives up when `deadline` has passed.
+    /// worker sends `true` on `flushed_sender` when that is sent, and `false`
+    /// when the rest can only be retried after `deadline`. It gives up when
+    /// `deadline` has passed.
     Flush(FlushWaiter),
     /// Stops the worker thread. Records that still wait are dropped.
     Shutdown,
@@ -66,7 +67,7 @@ pub(crate) enum Message {
 
 /// A caller of `flush` that waits for the worker thread to send everything.
 pub(crate) struct FlushWaiter {
-    pub(crate) done: SyncSender<bool>,
+    pub(crate) flushed_sender: SyncSender<bool>,
     pub(crate) deadline: Instant,
 }
 
@@ -190,7 +191,7 @@ impl Worker {
 
             if done {
                 // The caller may have stopped waiting already. That is fine.
-                let _ = waiter.done.try_send(sent_all);
+                let _ = waiter.flushed_sender.try_send(sent_all);
                 return false;
             }
 

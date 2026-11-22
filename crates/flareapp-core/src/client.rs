@@ -123,14 +123,14 @@ impl Client {
 
         let worker = Worker::new(&config, transport, api_key);
         let (sender, messages) = mpsc::sync_channel(config.queue_capacity);
-        let (stop_signal, stopped) = mpsc::sync_channel(1);
+        let (stopped_sender, stopped) = mpsc::sync_channel(1);
 
         let handle = thread::Builder::new()
             .name(WORKER_THREAD_NAME.to_owned())
             .spawn(move || {
                 IS_WORKER_THREAD.set(true);
                 worker.run(&messages);
-                let _ = stop_signal.send(());
+                let _ = stopped_sender.send(());
             })
             .map_err(StartError::Spawn)?;
 
@@ -298,10 +298,14 @@ impl Client {
     /// Same as [`Client::flush`], but with an end time instead of a duration.
     /// Returns an error when the flush request could not be queued.
     fn flush_until(&self, deadline: Instant) -> Result<bool, QueueError> {
-        let (done, finished) = mpsc::sync_channel(1);
-        self.send_until(Message::Flush(FlushWaiter { done, deadline }), deadline)?;
+        let (flushed_sender, flushed) = mpsc::sync_channel(1);
+        let waiter = FlushWaiter {
+            flushed_sender,
+            deadline,
+        };
+        self.send_until(Message::Flush(waiter), deadline)?;
 
-        Ok(finished
+        Ok(flushed
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or(false))
     }
