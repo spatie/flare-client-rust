@@ -170,6 +170,7 @@ mod tests {
             let response =
                 format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
             stream.write_all(response.as_bytes()).unwrap();
+
             traceparent
         });
 

@@ -146,6 +146,7 @@ where
             async move {
                 let result = future.await;
                 finish(&request_span, &result, report_server_errors);
+
                 result
             }
             .instrument(span)

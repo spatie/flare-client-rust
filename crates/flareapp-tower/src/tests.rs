@@ -68,6 +68,7 @@ impl Service<Request<()>> for ReportingHandler {
                 "failed",
                 std::panic::Location::caller(),
             ));
+
             Ok(Response::builder().status(status).body(()).unwrap())
         })
     }
@@ -95,6 +96,7 @@ impl Service<Request<()>> for EntryPointHandler {
                         .handler_identifier("query GetUser"),
                 );
             });
+
             Ok(Response::builder().status(200).body(()).unwrap())
         })
     }
@@ -468,6 +470,7 @@ fn axum_recorder() -> FakeTransport {
                         "failed",
                         std::panic::Location::caller(),
                     ));
+
                     "ok"
                 }),
             )

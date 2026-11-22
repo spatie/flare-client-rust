@@ -77,6 +77,7 @@ fn every_trace_keeps_its_query_span_under_load() {
                 let tasks: Vec<_> = (0..TASKS)
                     .map(|_| {
                         let pool = pool.clone();
+
                         tokio::spawn(async move {
                             for _ in 0..QUERIES_PER_TASK {
                                 async {

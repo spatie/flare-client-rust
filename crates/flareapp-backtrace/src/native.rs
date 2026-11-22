@@ -250,6 +250,7 @@ mod tests {
         assert!(frames.len() > 1);
         assert!(frames.iter().all(|frame| {
             let class = frame.class.as_deref().unwrap_or_default();
+
             !class.starts_with("backtrace::") && !class.starts_with("flareapp_backtrace::")
         }));
     }
