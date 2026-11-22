@@ -181,13 +181,12 @@ impl Worker {
     fn answer_flush_waiters(&mut self, now: Instant) {
         let sent_all =
             self.logs.is_flushed() && self.traces.is_flushed() && self.reports.is_flushed();
-        let (logs, traces, reports) = (&self.logs, &self.traces, &self.reports);
 
         self.flush_waiters.retain(|waiter| {
             let deadline = waiter.deadline;
-            let done = logs.is_flush_done_by(deadline)
-                && traces.is_flush_done_by(deadline)
-                && reports.is_flush_done_by(deadline);
+            let done = self.logs.is_flush_done_by(deadline)
+                && self.traces.is_flush_done_by(deadline)
+                && self.reports.is_flush_done_by(deadline);
 
             if done {
                 // The caller may have stopped waiting already. That is fine.
