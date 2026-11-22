@@ -42,9 +42,11 @@ impl ResolveFrames for TextBacktrace {
 /// A stripped binary prints only names, and they mean nothing. That text also never
 /// holds addresses, so [`capture`](crate::capture) gives Flare more to work with.
 pub fn has_source_locations(text: &str) -> bool {
-    parse_std_backtrace(text, None)
-        .iter()
-        .any(|symbol| symbol.file.is_some())
+    text.lines()
+        .map(str::trim)
+        // A location line belongs to the function line above it.
+        .skip_while(|line| function_name(line).is_none())
+        .any(|line| line.starts_with("at "))
 }
 
 /// One function in a printed stack trace.
@@ -75,9 +77,7 @@ fn parse_std_backtrace(text: &str, current_dir: Option<&Path>) -> Vec<TextSymbol
                 symbol.line = line;
                 symbol.column = column;
             }
-        } else if let Some((number, name)) = line.split_once(": ")
-            && number.bytes().all(|byte| byte.is_ascii_digit())
-        {
+        } else if let Some(name) = function_name(line) {
             symbols.push(TextSymbol {
                 name: name.to_owned(),
                 file: None,
@@ -88,6 +88,16 @@ fn parse_std_backtrace(text: &str, current_dir: Option<&Path>) -> Vec<TextSymbol
     }
 
     symbols
+}
+
+/// Returns the function name of a numbered line, like `3: my_app::load_config`.
+fn function_name(line: &str) -> Option<&str> {
+    let (number, name) = line.split_once(": ")?;
+
+    number
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then_some(name)
 }
 
 /// Turns a path that the standard library printed relative to the working folder,
@@ -197,6 +207,15 @@ mod tests {
     fn text_of_a_stripped_binary_has_no_source_locations() {
         let text = "   0: __mh_execute_header
    1: __mh_execute_header
+";
+
+        assert!(!has_source_locations(text));
+    }
+
+    #[test]
+    fn a_location_above_the_first_function_is_not_a_source_location() {
+        let text = "             at ./src/main.rs:12:9
+   0: __mh_execute_header
 ";
 
         assert!(!has_source_locations(text));
