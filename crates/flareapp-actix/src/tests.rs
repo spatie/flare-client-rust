@@ -1,5 +1,6 @@
 use std::fmt;
 
+use actix_web::http::Method;
 use actix_web::test as actix_test;
 use actix_web::{App, HttpResponse, ResponseError, web};
 use serde_json::{Value, json};
@@ -9,17 +10,19 @@ use flareapp_core::test_support::{self, FakeTransport, json_attribute, string_va
 use super::*;
 
 /// Starts the Flare client with a recording transport and a tracing subscriber
-/// with the Flare layer, and runs `work` on an actix runtime. `configure` adds
-/// more settings.
-fn run<C, W, F>(configure: C, work: W) -> FakeTransport
+/// with the Flare layer, and runs `work` on an actix runtime.
+fn run<W, F>(work: W) -> FakeTransport
 where
-    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
     W: FnOnce() -> F,
     F: Future<Output = ()>,
 {
-    test_support::run_traced(flareapp_tracing::layer(), configure, || {
-        actix_web::rt::System::new().block_on(work());
-    })
+    test_support::run_traced(
+        flareapp_tracing::layer(),
+        |config| config,
+        || {
+            actix_web::rt::System::new().block_on(work());
+        },
+    )
 }
 
 /// An error of the app, which actix turns into a 500 response.
@@ -57,20 +60,12 @@ async fn export_orders() -> Result<HttpResponse, Error> {
     Err(io::Error::other("disk full").into())
 }
 
-/// Sends a request for `path` through an app with the middleware.
-fn send(middleware: Middleware, path: &str) -> FakeTransport {
-    send_configured(|config| config, middleware, path)
-}
-
-/// Like [`send`], with more settings from `configure`. The request comes from the
-/// client `192.0.2.1`.
-fn send_configured<C>(configure: C, middleware: Middleware, path: &str) -> FakeTransport
-where
-    C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
-{
+/// Sends a `method` request for `path` from the client `192.0.2.1` through an app
+/// with `middleware`.
+fn send(middleware: Middleware, method: Method, path: &str) -> FakeTransport {
     let path = path.to_owned();
 
-    run(configure, || async move {
+    run(|| async move {
         let app = actix_test::init_service(
             App::new()
                 .wrap(middleware)
@@ -81,11 +76,6 @@ where
         )
         .await;
 
-        let method = if path.ends_with("/pay") {
-            actix_web::http::Method::POST
-        } else {
-            actix_web::http::Method::GET
-        };
         let request = actix_test::TestRequest::default()
             .method(method)
             .uri(&path)
@@ -103,12 +93,15 @@ where
     })
 }
 
+/// Sends a `GET` request for `path` to a handler that reports an error, and
+/// returns the attributes of the error report.
 fn report_attributes(path: &str) -> Value {
-    send(middleware(), path).bodies("/v1/errors")[0]["attributes"].clone()
+    send(middleware(), Method::GET, path).bodies("/v1/errors")[0]["attributes"].clone()
 }
 
-fn request_span(path: &str) -> Value {
-    send(middleware(), path).spans().remove(0)
+/// Sends a `method` request for `path`, and returns the request's span.
+fn request_span(method: Method, path: &str) -> Value {
+    send(middleware(), method, path).spans().remove(0)
 }
 
 #[test]
@@ -137,7 +130,7 @@ fn reports_of_a_url_with_an_empty_query_have_no_query() {
 
 #[test]
 fn the_resource_gets_the_framework() {
-    let traces = send(middleware(), "/users/7").bodies("/v1/traces");
+    let traces = send(middleware(), Method::GET, "/users/7").bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
 
     assert_eq!(
@@ -176,14 +169,14 @@ fn reports_get_the_framework() {
 
 #[test]
 fn requests_continue_the_incoming_trace() {
-    let span = request_span("/users/7");
+    let span = request_span(Method::GET, "/users/7");
 
     assert_eq!(span["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
 }
 
 #[test]
 fn server_errors_are_reported() {
-    let reports = send(middleware(), "/orders/7/pay").bodies("/v1/errors");
+    let reports = send(middleware(), Method::POST, "/orders/7/pay").bodies("/v1/errors");
 
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0]["exceptionClass"], "PaymentFailed");
@@ -193,7 +186,7 @@ fn server_errors_are_reported() {
 
 #[test]
 fn io_errors_of_handlers_are_named_after_their_std_type() {
-    let reports = send(middleware(), "/exports").bodies("/v1/errors");
+    let reports = send(middleware(), Method::GET, "/exports").bodies("/v1/errors");
 
     let class = reports[0]["exceptionClass"].as_str().unwrap();
     assert!(class.ends_with("io::error::Error"), "{class}");
@@ -201,7 +194,7 @@ fn io_errors_of_handlers_are_named_after_their_std_type() {
 
 #[test]
 fn request_spans_get_the_response_status() {
-    let span = request_span("/orders/7/pay");
+    let span = request_span(Method::POST, "/orders/7/pay");
 
     assert_eq!(
         json_attribute(&span, "http.response.status_code"),
@@ -211,14 +204,14 @@ fn request_spans_get_the_response_status() {
 
 #[test]
 fn server_error_reports_become_span_events() {
-    let span = request_span("/orders/7/pay");
+    let span = request_span(Method::POST, "/orders/7/pay");
 
     assert_eq!(span["events"][0]["name"], "Exception - PaymentFailed");
 }
 
 #[test]
 fn client_errors_are_not_reported() {
-    let recorder = send(middleware(), "/orders/7");
+    let recorder = send(middleware(), Method::GET, "/orders/7");
 
     assert_eq!(recorder.bodies("/v1/errors"), Vec::<Value>::new());
 }
@@ -233,20 +226,17 @@ async fn refuse(
 
 #[test]
 fn client_errors_of_inner_middleware_leave_the_span_status_unset() {
-    let recorder = run(
-        |config| config,
-        || async {
-            let app = actix_test::init_service(
-                App::new()
-                    .wrap(actix_web::middleware::from_fn(refuse))
-                    .wrap(middleware())
-                    .route("/users/{id}", web::get().to(show_user)),
-            )
-            .await;
-            let request = actix_test::TestRequest::get().uri("/users/7").to_request();
-            let _ = actix_test::try_call_service(&app, request).await;
-        },
-    );
+    let recorder = run(|| async {
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(actix_web::middleware::from_fn(refuse))
+                .wrap(middleware())
+                .route("/users/{id}", web::get().to(show_user)),
+        )
+        .await;
+        let request = actix_test::TestRequest::get().uri("/users/7").to_request();
+        let _ = actix_test::try_call_service(&app, request).await;
+    });
 
     let spans = recorder.spans();
     let span = &spans[0];
@@ -259,7 +249,11 @@ fn client_errors_of_inner_middleware_leave_the_span_status_unset() {
 
 #[test]
 fn reporting_server_errors_can_be_turned_off() {
-    let recorder = send(middleware().report_server_errors(false), "/orders/7/pay");
+    let recorder = send(
+        middleware().report_server_errors(false),
+        Method::POST,
+        "/orders/7/pay",
+    );
 
     assert_eq!(recorder.bodies("/v1/errors"), Vec::<Value>::new());
 }
