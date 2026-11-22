@@ -4,13 +4,15 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Instant;
 
+use tracing::Level;
+
 use flareapp_otlp::{ExportKind, InstrumentationScope, KeyValue, PartialSuccess, Resource};
 
 use super::batcher::{Batchable, Batcher};
 use super::retry::{Outcome, classify};
 use crate::config::{Config, OtlpProtocol};
-use crate::debug::flare_debug;
-use crate::transport::{Request, Signal, Transport, TransportError};
+use crate::debug::{self, flare_debug};
+use crate::transport::{Request, Response, Signal, Transport, TransportError};
 use crate::{SDK_NAME, SDK_VERSION, resource};
 
 /// The largest JSON body we send. A batch that is bigger is split in half until
@@ -162,45 +164,59 @@ impl Exporter {
         let result = panic::catch_unwind(AssertUnwindSafe(|| self.transport.send(&request)))
             .unwrap_or_else(|_| Err(TransportError::new("the transport panicked")));
         let outcome = classify(&result);
-
-        if self.debug {
-            match (&result, &outcome) {
-                (Ok(response), Outcome::Sent) => {
-                    if let Some(partial) = self.partial_success(signal, &response.body) {
-                        flare_debug!(
-                            true,
-                            WARN,
-                            "{signal:?} partly rejected: {} rejected. {}",
-                            partial.rejected,
-                            partial.message
-                        );
-                    } else {
-                        flare_debug!(true, DEBUG, "sent {signal:?} ({})", response.status);
-                    }
-                }
-                (Ok(response), Outcome::Rejected) => {
-                    flare_debug!(
-                        true,
-                        ERROR,
-                        "{signal:?} failed with {}: {}",
-                        response.status,
-                        String::from_utf8_lossy(&response.body)
-                    );
-                }
-                (Ok(response), _) => {
-                    flare_debug!(
-                        true,
-                        WARN,
-                        "{signal:?} failed with {}: {}",
-                        response.status,
-                        String::from_utf8_lossy(&response.body)
-                    );
-                }
-                (Err(error), _) => flare_debug!(true, WARN, "{signal:?} failed: {error}"),
-            }
-        }
+        self.print_result(signal, &result, outcome);
 
         outcome
+    }
+
+    /// Prints the result of one request when debug output is on.
+    fn print_result(
+        &self,
+        signal: Signal,
+        result: &Result<Response, TransportError>,
+        outcome: Outcome,
+    ) {
+        if !self.debug {
+            return;
+        }
+        let response = match result {
+            Ok(response) => response,
+            Err(error) => {
+                debug::print(Level::WARN, format_args!("{signal:?} failed: {error}"));
+                return;
+            }
+        };
+
+        if outcome != Outcome::Sent {
+            let level = if outcome == Outcome::Rejected {
+                Level::ERROR
+            } else {
+                Level::WARN
+            };
+            debug::print(
+                level,
+                format_args!(
+                    "{signal:?} failed with {}: {}",
+                    response.status,
+                    String::from_utf8_lossy(&response.body)
+                ),
+            );
+            return;
+        }
+
+        match self.partial_success(signal, &response.body) {
+            Some(partial) => debug::print(
+                Level::WARN,
+                format_args!(
+                    "{signal:?} partly rejected: {} rejected. {}",
+                    partial.rejected, partial.message
+                ),
+            ),
+            None => debug::print(
+                Level::DEBUG,
+                format_args!("sent {signal:?} ({})", response.status),
+            ),
+        }
     }
 
     /// Reads the partial success from the body of an OTLP response. The response
