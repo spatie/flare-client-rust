@@ -3,6 +3,8 @@
 
 #![expect(clippy::unwrap_used, reason = "a panic is a clear failure in a test")]
 
+use std::sync::LazyLock;
+
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
 use tracing::Instrument;
@@ -12,10 +14,10 @@ use flareapp_core::test_support::{self, json_attribute, span_named, string_value
 
 const QUERY: &str = "SELECT name FROM users WHERE id = $1";
 
-/// Runs one query on an in-memory SQLite database, inside a `checkout` span, and
-/// returns the spans Flare got. Call it once per test binary: it sets the global
-/// subscriber.
-fn query_spans() -> Vec<Value> {
+/// The spans that Flare got for one query on an in-memory SQLite database, inside
+/// a `checkout` span. The query runs once per test binary, because it sets the
+/// global subscriber.
+static SPANS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let transport = test_support::run(
         |config| config.traces_sample_rate(1.0),
         || {
@@ -52,21 +54,27 @@ fn query_spans() -> Vec<Value> {
     );
 
     transport.spans()
-}
+});
 
 #[test]
 fn sqlx_queries_become_query_spans() {
-    let spans = query_spans();
-    let root = span_named(&spans, "checkout");
-    let query = span_named(&spans, QUERY);
-
-    assert_eq!(query["parentSpanId"], root["spanId"]);
     assert_eq!(
-        json_attribute(query, "flare.span_type"),
+        json_attribute(span_named(&SPANS, QUERY), "flare.span_type"),
         Some(&string_value("query"))
     );
+}
+
+#[test]
+fn sqlx_queries_are_children_of_the_current_span() {
+    let root = span_named(&SPANS, "checkout");
+
+    assert_eq!(span_named(&SPANS, QUERY)["parentSpanId"], root["spanId"]);
+}
+
+#[test]
+fn sqlx_queries_have_the_returned_rows() {
     assert_eq!(
-        json_attribute(query, "db.response.returned_rows"),
+        json_attribute(span_named(&SPANS, QUERY), "db.response.returned_rows"),
         Some(&json!({ "intValue": 1 }))
     );
 }
