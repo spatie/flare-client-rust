@@ -7,8 +7,9 @@ use crate::transport::{Response, TransportError};
 
 /// The settings for trying a failed request again.
 ///
-/// The policy follows the OTLP/HTTP rules: the wait doubles after every failed try, with some
-/// randomness added, unless the server sends a `Retry-After` header.
+/// The policy follows the OTLP/HTTP rules: the wait doubles after every failed
+/// try, with some randomness added, unless the server sends a `Retry-After`
+/// header.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RetryPolicy {
     /// How many times a request is tried again before its batch is dropped.

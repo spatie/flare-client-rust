@@ -284,7 +284,8 @@ mod tests {
         );
     }
 
-    /// Starts Flare with a recording transport and runs `work` in its own scope.
+    /// Starts the Flare client with a recording transport and runs `work` in its
+    /// own scope.
     fn run<W: FnOnce()>(work: W) -> FakeTransport {
         test_support::run(|config| config, || flareapp_core::with_scope(|_| {}, work))
     }

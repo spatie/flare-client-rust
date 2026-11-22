@@ -73,6 +73,10 @@ impl TraceBuffer {
         self.started.load(Ordering::Relaxed) == 1
     }
 
+    /// Takes out the finished spans, to send them.
+    ///
+    /// A panic in another thread poisons the lock. The spans inside stay valid,
+    /// so the layer keeps using them.
     pub(crate) fn take(&self) -> Vec<Span> {
         mem::take(&mut *self.spans.lock().unwrap_or_else(PoisonError::into_inner))
     }

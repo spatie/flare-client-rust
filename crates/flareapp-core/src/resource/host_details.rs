@@ -25,7 +25,7 @@ struct Os {
     description: Option<String>,
 }
 
-/// Returns the host details that could be found, as resource attributes.
+/// Returns the host details that were found, as resource attributes.
 pub(super) fn attributes() -> Vec<KeyValue> {
     let mut attributes = Vec::new();
 

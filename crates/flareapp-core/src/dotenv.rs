@@ -8,7 +8,7 @@
 #[derive(Debug, Default)]
 pub(crate) struct DotenvFile {
     variables: Vec<(String, String)>,
-    /// Why the file could not be read completely, when it has an error.
+    /// Why the file was not read completely, when it has an error.
     error: Option<String>,
 }
 
@@ -63,7 +63,7 @@ impl DotenvFile {
             .map(|(_, value)| value.clone())
     }
 
-    /// Returns why the file could not be read completely.
+    /// Returns why the file was not read completely.
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }

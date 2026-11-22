@@ -141,7 +141,8 @@ impl Worker {
                 }
             }
 
-            // Send the reports first, because the process can end soon after a panic.
+            // Send the reports first, because the process can end soon after a
+            // panic.
             self.exporter.send_due(&mut self.reports, now);
             self.exporter.send_due(&mut self.logs, now);
             self.exporter.send_due(&mut self.traces, now);

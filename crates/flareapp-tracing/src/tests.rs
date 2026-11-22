@@ -5,7 +5,8 @@ use flareapp_core::test_support::{self, FakeTransport};
 
 use super::*;
 
-/// Starts Flare with a recording transport and runs `work` with `layer`.
+/// Starts the Flare client with a recording transport and runs `work` with
+/// `layer`.
 fn run<W: FnOnce()>(layer: FlareLayer, work: W) -> FakeTransport {
     run_traced(0.0, layer, work)
 }
@@ -1393,7 +1394,7 @@ fn unhandled_reports_mark_the_span_as_failed() {
 }
 
 /// Continues a remote trace in a `request` span with a `call` child. Returns the
-/// spans Flare got, and the `traceparent` that `call` would send.
+/// spans Flare got, and the `traceparent` that `call` sends.
 fn continued_trace() -> (Vec<Value>, Option<String>) {
     let traceparent = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
     let mut outgoing = None;

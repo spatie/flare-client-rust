@@ -303,7 +303,7 @@ impl Client {
     }
 
     /// Same as [`Client::flush`], but with an end time instead of a duration.
-    /// Returns an error when the flush request could not be queued.
+    /// Returns an error when the flush request did not reach the queue.
     fn flush_until(&self, deadline: Instant) -> Result<bool, QueueError> {
         let (flushed_sender, flushed) = mpsc::sync_channel(1);
         let waiter = FlushWaiter {
@@ -337,6 +337,7 @@ impl Client {
 
         let _ = self.sender.try_send(Message::Shutdown);
 
+        // A poisoned lock is fine here, for the same reason as in `read_client`.
         let Some(worker) = self
             .worker
             .lock()

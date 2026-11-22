@@ -1,5 +1,5 @@
-//! One log line from a logging integration, and what Flare makes of it: an OTLP
-//! log record, a breadcrumb, or an error report.
+//! One log line from a logging integration, and what the Flare client makes of
+//! it: an OTLP log record, a breadcrumb, or an error report.
 //!
 //! The `tracing` and `log` integrations both turn their log lines into a
 //! [`LogLine`], so the conversion lives in one place.
@@ -342,7 +342,7 @@ mod tests {
         line
     }
 
-    /// Turns the line into an error report, and returns the JSON Flare would get.
+    /// Turns the line into an error report, and returns the JSON that Flare gets.
     fn report_json(line: &LogLine) -> Value {
         let mut report = line.to_report(&[]);
         report.resolve_entry_point();

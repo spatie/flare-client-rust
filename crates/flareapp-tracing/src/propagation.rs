@@ -86,8 +86,8 @@ pub trait SpanExt: sealed::Sealed {
     /// receiving service continues this trace. Returns `None` when tracing is off.
     fn traceparent(&self) -> Option<String>;
 
-    /// Sets an attribute on the span that Flare sends, or replaces it when the span
-    /// already has one with that key.
+    /// Sets an attribute on the span that the Flare client sends, or replaces the
+    /// attribute when the span already has one with that key.
     ///
     /// A `tracing` span only takes fields with names that are fixed when the code
     /// compiles. Use this for other names, like one attribute per request header.
@@ -109,8 +109,8 @@ pub trait SpanExt: sealed::Sealed {
     /// attributes. Use this method to skip the work for attributes that Flare
     /// drops.
     ///
-    /// Returns `false` when the Flare client does not trace the span. That is the case
-    /// without the Flare layer, without a running Flare client, and when
+    /// Returns `false` when the Flare client does not trace the span. That is the
+    /// case without the Flare layer, without a running Flare client, and when
     /// `traces_sample_rate` is 0. It is also the case for a span below the level
     /// of [`FlareLayer::spans`](crate::FlareLayer::spans), and for a child span in
     /// a trace that is not sampled. A root span keeps its details also when it is
@@ -202,7 +202,8 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
 }
 
 /// Adds a report as an `exception` event to the closest traced span.
-/// [`layer`](crate::layer) registers this function with `flareapp_core::set_report_listener`.
+/// [`layer`](crate::layer) registers this function with
+/// `flareapp_core::set_report_listener`.
 pub(crate) fn record_report(report: &Report) {
     with_closest_span_data(&Span::current(), |data| data.add_exception(report));
 }
@@ -264,8 +265,8 @@ mod tests {
 
     const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
 
-    /// Starts Flare with `sample_rate` and the Flare layer, and returns whether
-    /// Flare records a new root span.
+    /// Starts the Flare client with `sample_rate` and the Flare layer, and returns
+    /// `true` when the layer records a new root span.
     fn root_span_is_recorded(sample_rate: f64) -> bool {
         let mut recorded = false;
         test_support::run(
