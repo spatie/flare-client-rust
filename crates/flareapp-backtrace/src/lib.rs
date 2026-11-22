@@ -45,6 +45,20 @@ pub use text::{TextBacktrace, has_source_locations};
 /// Captures the stack trace of the current thread.
 ///
 /// Uses the client's settings to decide later which frames are application code.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::panic::Location;
+///
+/// use flareapp_core::Report;
+///
+/// if let Some(client) = flareapp_core::current() {
+///     let mut report = Report::new("PaymentFailed", "card declined", Location::caller());
+///     report.set_frames(flareapp_backtrace::capture(&client));
+///     client.send_report(report);
+/// }
+/// ```
 pub fn capture(client: &Client) -> Backtrace {
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
