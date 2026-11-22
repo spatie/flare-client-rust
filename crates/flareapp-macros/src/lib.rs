@@ -80,11 +80,7 @@ impl Options {
         } else if meta.path.is_ident("traces_sample_rate") {
             set_once(&mut self.traces_sample_rate, parse_rate(meta)?, meta)?;
         } else if meta.path.is_ident("debug") {
-            let debug = meta
-                .value()?
-                .parse()
-                .map_err(|error| syn::Error::new(error.span(), "expected `true` or `false`"))?;
-            set_once(&mut self.debug, debug, meta)?;
+            set_once(&mut self.debug, parse_bool(meta)?, meta)?;
         } else if meta.path.is_ident("config") {
             set_once(&mut self.config, meta.value()?.parse()?, meta)?;
         } else if meta.path.is_ident("crate") {
@@ -138,6 +134,13 @@ fn parse_rate(meta: &ParseNestedMeta<'_>) -> syn::Result<f64> {
             "the sample rate must be between 0.0 and 1.0",
         ))
     }
+}
+
+/// Reads `true` or `false`.
+fn parse_bool(meta: &ParseNestedMeta<'_>) -> syn::Result<LitBool> {
+    meta.value()?
+        .parse()
+        .map_err(|error| syn::Error::new(error.span(), "expected `true` or `false`"))
 }
 
 fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
