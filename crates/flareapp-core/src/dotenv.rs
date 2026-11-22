@@ -2,7 +2,7 @@
 //! settings from there without the app loading the file first.
 //!
 //! The values are kept in memory only. They are never written to the process
-//! environment, so the environment of the app doesn't change.
+//! environment, so the environment of the app does not change.
 
 /// The variables of a `.env` file, in the order of the file.
 #[derive(Debug, Default)]
@@ -34,7 +34,7 @@ impl DotenvFile {
     }
 
     /// Reads variables until the end of the file, or until the first line that
-    /// can't be parsed.
+    /// cannot be parsed.
     #[cfg(feature = "dotenv")]
     fn read<I>(variables: I) -> Self
     where

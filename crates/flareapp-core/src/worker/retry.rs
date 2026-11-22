@@ -42,7 +42,7 @@ impl RetryPolicy {
                 .min(self.max_delay);
 
             // Wait between 50% and 100% of the backoff. Many clients that failed at
-            // the same moment then don't all retry at the same moment.
+            // the same moment then do not all retry at the same moment.
             backoff.mul_f64(fastrand::f64().mul_add(0.5, 0.5))
         })
     }

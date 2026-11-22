@@ -436,7 +436,7 @@ fn exception_class<E: Error + ?Sized>(error: &E) -> String {
 /// Rust has no type name for these at runtime. `std::io::Error` is common enough to
 /// recognize. Other errors get the name at the start of their `Debug` output: the
 /// struct or enum variant name for derived `Debug`, or a path like `reqwest::Error`
-/// that some crates print. Returns `None` when that output doesn't start with a
+/// that some crates print. Returns `None` when that output does not start with a
 /// name, like a quoted message.
 pub fn erased_exception_class(error: &(dyn Error + 'static)) -> Option<String> {
     if error.is::<io::Error>() {

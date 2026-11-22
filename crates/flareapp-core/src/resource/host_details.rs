@@ -93,12 +93,12 @@ fn is_usable(ip: IpAddr) -> bool {
 
 /// Reads the OS from the os-release file, which Linux distributions have.
 ///
-/// This doesn't use the `os_info` crate, because on Linux it first runs
+/// This does not use the `os_info` crate, because on Linux it first runs
 /// `lsb_release`, which takes about 100 ms on Ubuntu 22.04.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn detect_os() -> Os {
     // `os-release(5)` asks to read `/usr/lib/os-release` when `/etc/os-release`
-    // doesn't exist.
+    // does not exist.
     ["/etc/os-release", "/usr/lib/os-release"]
         .iter()
         .find_map(|path| fs::read_to_string(path).ok())

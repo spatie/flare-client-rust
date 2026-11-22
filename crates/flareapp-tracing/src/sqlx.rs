@@ -1,6 +1,6 @@
 //! Turns the query events of sqlx into `query` spans.
 //!
-//! sqlx doesn't create spans. After each query, it sends one `tracing` event with
+//! sqlx does not create spans. After each query, it sends one `tracing` event with
 //! the target `sqlx::query`. sqlx 0.7, 0.8 and 0.9 give that event these fields:
 //!
 //! - `summary`: the first four words of the SQL, with ` …` when the SQL is longer.
@@ -33,7 +33,7 @@ pub(crate) struct Query {
 }
 
 impl Query {
-    /// Reads the query from a sqlx event. Returns `None` when the event doesn't
+    /// Reads the query from a sqlx event. Returns `None` when the event does not
     /// have the SQL, for example because a new sqlx version renamed the fields.
     pub(crate) fn read(event: &Event<'_>) -> Option<Self> {
         let mut query = Self::default();

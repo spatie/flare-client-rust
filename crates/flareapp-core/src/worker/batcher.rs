@@ -120,7 +120,7 @@ impl Batchable for ResolvedReport {
     }
 }
 
-/// All finished spans of one trace. Flare drops a span when its parent isn't in
+/// All finished spans of one trace. Flare drops a span when its parent is not in
 /// the same request, so a trace is never split over two requests.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trace(pub(crate) Vec<Span>);
