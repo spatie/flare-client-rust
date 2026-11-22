@@ -332,8 +332,8 @@ fn describe_batch<A: Api, W: Write>(
     };
 
     let response = match post(api, "/api/debug-files/uploads", &request)? {
-        Ok(response) => response,
-        Err(failure) => {
+        Reply::Done(response) => response,
+        Reply::Unreachable(failure) => {
             writeln!(
                 out,
                 "warning: Flare can't be reached ({failure}). The debug files were not uploaded."
@@ -387,7 +387,7 @@ fn upload_file<A: Api, W: Write>(
             Err(error) => Err(error.context(format!("cannot upload {path}"))),
         }
     })?;
-    if let Err(failure) = uploaded {
+    if let Reply::Unreachable(failure) = uploaded {
         writeln!(
             out,
             "warning: the storage can't be reached ({failure}). {path} was not uploaded."
@@ -397,8 +397,8 @@ fn upload_file<A: Api, W: Write>(
 
     let request = serde_json::json!({ "debug_file_token": target.upload_token });
     let response = match post(api, "/api/debug-files/uploads/complete", &request)? {
-        Ok(response) => response,
-        Err(failure) => {
+        Reply::Done(response) => response,
+        Reply::Unreachable(failure) => {
             writeln!(
                 out,
                 "warning: Flare can't be reached ({failure}). {path} was uploaded, but Flare \
@@ -426,41 +426,55 @@ enum Attempt<T> {
     Temporary(String),
 }
 
+/// How a request ended after all its tries.
+///
+/// A refusal of Flare or the storage is not a `Reply`. The functions that return
+/// a `Reply` return an `Err` for a refusal, because a refusal fails the command.
+enum Reply<T> {
+    /// The request worked.
+    Done(T),
+    /// Flare or the storage cannot be reached, also after all retries. Holds the
+    /// reason of the last failure.
+    Unreachable(String),
+}
+
 /// Runs `request` until it is done or fails for good, and tries again after a
-/// temporary failure. Returns `Err` with the last failure when all tries failed.
-fn retry<A, T, F>(api: &A, mut request: F) -> anyhow::Result<Result<T, String>>
+/// temporary failure.
+///
+/// The first try runs at once. Each retry first waits for its delay from
+/// [`RETRY_DELAYS`], so the last try does not wait after it fails.
+///
+/// # Errors
+///
+/// Fails when `request` fails for good, for example when Flare refuses it.
+fn retry<A, T, F>(api: &A, mut request: F) -> anyhow::Result<Reply<T>>
 where
     A: Api,
     F: FnMut() -> anyhow::Result<Attempt<T>>,
 {
-    let mut failure = String::new();
-    let waits = RETRY_DELAYS.iter().map(|delay| Some(api.scale(*delay)));
-
-    for wait in waits.chain([None]) {
-        match request()? {
-            Attempt::Done(value) => return Ok(Ok(value)),
-            Attempt::Temporary(reason) => failure = reason,
+    let mut attempt = request()?;
+    for delay in RETRY_DELAYS {
+        if let Attempt::Done(_) = attempt {
+            break;
         }
-        if let Some(wait) = wait {
-            thread::sleep(wait);
-        }
+        thread::sleep(api.scale(delay));
+        attempt = request()?;
     }
 
-    Ok(Err(failure))
+    Ok(match attempt {
+        Attempt::Done(value) => Reply::Done(value),
+        Attempt::Temporary(reason) => Reply::Unreachable(reason),
+    })
 }
 
 /// Sends `body` to `path` of the Flare API, and tries again after a temporary
-/// failure. Returns the body of the answer, or `Err` with the last failure when
-/// Flare can't be reached.
+/// failure. Returns the body of the answer, or [`Reply::Unreachable`] when Flare
+/// cannot be reached.
 ///
 /// # Errors
 ///
 /// Fails when Flare refuses the request.
-fn post<A: Api, B: Serialize>(
-    api: &A,
-    path: &str,
-    body: &B,
-) -> anyhow::Result<Result<String, String>> {
+fn post<A: Api, B: Serialize>(api: &A, path: &str, body: &B) -> anyhow::Result<Reply<String>> {
     let body = serde_json::to_vec(body)?;
 
     retry(api, || match api.post(path, &body) {

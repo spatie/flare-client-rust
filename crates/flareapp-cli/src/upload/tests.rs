@@ -20,6 +20,7 @@ struct FakeApi {
     put_answers: RefCell<VecDeque<anyhow::Result<u16>>>,
     posts: RefCell<Vec<(String, Value)>>,
     puts: RefCell<Vec<(String, PathBuf, u64)>>,
+    waits: RefCell<Vec<Duration>>,
 }
 
 impl FakeApi {
@@ -84,7 +85,9 @@ impl Api for FakeApi {
             .expect("an answer for each upload")
     }
 
-    fn scale(&self, _delay: Duration) -> Duration {
+    fn scale(&self, delay: Duration) -> Duration {
+        self.waits.borrow_mut().push(delay);
+
         Duration::ZERO
     }
 }
@@ -524,6 +527,18 @@ fn an_unreachable_flare_does_not_fail() {
         output,
         "warning: Flare can't be reached (status 503). The debug files were not uploaded.\n"
     );
+}
+
+#[test]
+fn waits_before_each_retry_and_not_after_the_last_try() {
+    let api = FakeApi::default();
+
+    retry(&api, || {
+        Ok(Attempt::<()>::Temporary("status 503".to_owned()))
+    })
+    .unwrap();
+
+    assert_eq!(*api.waits.borrow(), RETRY_DELAYS);
 }
 
 #[test]
