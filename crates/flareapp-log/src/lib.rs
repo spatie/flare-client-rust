@@ -245,7 +245,8 @@ fn severity(level: Level) -> Severity {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::{Value, json};
 
@@ -256,7 +257,7 @@ mod tests {
     /// A destination logger that counts the records it gets.
     #[derive(Debug, Clone, Default)]
     struct Counter {
-        count: Arc<Mutex<usize>>,
+        count: Arc<AtomicUsize>,
     }
 
     impl Log for Counter {
@@ -265,7 +266,7 @@ mod tests {
         }
 
         fn log(&self, _record: &Record<'_>) {
-            *self.count.lock().unwrap() += 1;
+            self.count.fetch_add(1, Ordering::Relaxed);
         }
 
         fn flush(&self) {}
@@ -295,7 +296,7 @@ mod tests {
 
         run(|| log(&logger, Level::Debug, "hello"));
 
-        assert_eq!(*counter.count.lock().unwrap(), 1);
+        assert_eq!(counter.count.load(Ordering::Relaxed), 1);
     }
 
     /// Returns the log records Flare got.
