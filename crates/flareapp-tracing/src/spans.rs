@@ -659,23 +659,32 @@ impl Recording {
 
 /// Parses an `otel.kind` value in any case, like `server` or `Consumer`.
 pub(crate) fn parse_kind(kind: &str) -> Option<SpanKind> {
-    match kind.to_ascii_lowercase().as_str() {
-        "internal" => Some(SpanKind::Internal),
-        "server" => Some(SpanKind::Server),
-        "client" => Some(SpanKind::Client),
-        "producer" => Some(SpanKind::Producer),
-        "consumer" => Some(SpanKind::Consumer),
-        _ => None,
-    }
+    const KINDS: [(&str, SpanKind); 5] = [
+        ("internal", SpanKind::Internal),
+        ("server", SpanKind::Server),
+        ("client", SpanKind::Client),
+        ("producer", SpanKind::Producer),
+        ("consumer", SpanKind::Consumer),
+    ];
+
+    KINDS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(kind))
+        .map(|&(_, span_kind)| span_kind)
 }
 
+/// Parses an `otel.status_code` value in any case, like `error` or `Ok`.
 fn parse_status_code(code: &str) -> Option<StatusCode> {
-    match code.to_ascii_lowercase().as_str() {
-        "unset" => Some(StatusCode::Unset),
-        "ok" => Some(StatusCode::Ok),
-        "error" => Some(StatusCode::Error),
-        _ => None,
-    }
+    const CODES: [(&str, StatusCode); 3] = [
+        ("unset", StatusCode::Unset),
+        ("ok", StatusCode::Ok),
+        ("error", StatusCode::Error),
+    ];
+
+    CODES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(code))
+        .map(|&(_, status_code)| status_code)
 }
 
 #[cfg(test)]
