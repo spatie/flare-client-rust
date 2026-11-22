@@ -71,10 +71,7 @@ pub(crate) fn detect(config: &Config) -> Resource {
     }
 
     if let Some((name, version)) = &config.framework {
-        attributes.push(KeyValue::new("flare.framework.name", name.clone()));
-        if let Some(version) = version {
-            attributes.push(KeyValue::new("flare.framework.version", version.clone()));
-        }
+        attributes.extend(framework_attributes(name.clone(), version.clone()));
     }
 
     if let Some(name) = executable_name {
@@ -89,6 +86,18 @@ pub(crate) fn detect(config: &Config) -> Resource {
     }
 
     Resource::new(attributes)
+}
+
+/// Returns the resource attributes of the framework that the app runs on:
+/// `flare.framework.name`, and `flare.framework.version` when the version is
+/// known.
+pub(crate) fn framework_attributes(name: String, version: Option<String>) -> Vec<KeyValue> {
+    let mut attributes = vec![KeyValue::new("flare.framework.name", name)];
+    if let Some(version) = version {
+        attributes.push(KeyValue::new("flare.framework.version", version));
+    }
+
+    attributes
 }
 
 /// Converts Rust's name for a CPU architecture to the name OpenTelemetry uses,

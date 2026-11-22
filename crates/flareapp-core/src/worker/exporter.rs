@@ -77,11 +77,7 @@ impl Exporter {
     /// Adds the framework to the resource, as `flare.framework.name` and
     /// `flare.framework.version`.
     pub(super) fn set_framework(&mut self, name: String, version: Option<String>) {
-        let mut attributes = vec![KeyValue::new("flare.framework.name", name)];
-        if let Some(version) = version {
-            attributes.push(KeyValue::new("flare.framework.version", version));
-        }
-        self.set_resource_attributes(attributes);
+        self.set_resource_attributes(resource::framework_attributes(name, version));
     }
 
     /// Sends batches from `batcher`, one after the other, for as long as a batch is due.
