@@ -1767,6 +1767,24 @@ fn expected_sqlx_queries_are_not_doubled_and_log_to_their_span() {
 }
 
 #[test]
+fn expected_sqlx_queries_match_without_the_whitespace_around_the_sql() {
+    let recorder = run_sampled(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let query = tracing::info_span!("query", db.system.name = "sqlite");
+        expect_sqlx_event(&query, "\n  SELECT 1\n");
+        tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
+        drop(query);
+    });
+
+    let names: Vec<Value> = recorder
+        .spans()
+        .iter()
+        .map(|span| span["name"].clone())
+        .collect();
+    assert_eq!(names, ["query", "checkout"]);
+}
+
+#[test]
 fn sqlx_queries_outside_a_trace_send_nothing() {
     let recorder = run_sampled(1.0, layer(), || {
         tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
