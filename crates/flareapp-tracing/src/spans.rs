@@ -43,7 +43,7 @@ const FLAG_IS_REMOTE: u32 = 0x200;
 
 /// The finished spans of one trace in this process. They wait here until the
 /// local root closes, and then go out together.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TraceBuffer {
     spans: Mutex<Vec<Span>>,
     /// How many spans of this trace were started, including the root.
@@ -51,6 +51,25 @@ pub(crate) struct TraceBuffer {
 }
 
 impl TraceBuffer {
+    /// Creates the buffer of a new trace. The root span counts as started.
+    fn new() -> Self {
+        Self {
+            spans: Mutex::new(Vec::new()),
+            started: AtomicUsize::new(1),
+        }
+    }
+
+    /// Counts a new span of this trace. Returns `false` when the trace already
+    /// has [`MAX_SPANS_PER_TRACE`] spans, so the new span is not recorded.
+    fn start_span(&self) -> bool {
+        self.started.fetch_add(1, Ordering::Relaxed) < MAX_SPANS_PER_TRACE
+    }
+
+    /// Returns `true` when no span of this trace started after the root.
+    fn has_only_root(&self) -> bool {
+        self.started.load(Ordering::Relaxed) == 1
+    }
+
     pub(crate) fn take(&self) -> Vec<Span> {
         mem::take(&mut *self.spans.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -139,8 +158,7 @@ impl SpanData {
     /// Starts a trace. A root span always records its details, so a remote parent
     /// that arrives later can still turn sampling on.
     pub(crate) fn root(attributes: &Attributes<'_>, sample_rate: f64) -> Self {
-        let trace = Arc::new(TraceBuffer::default());
-        trace.started.fetch_add(1, Ordering::Relaxed);
+        let trace = Arc::new(TraceBuffer::new());
         let trace_id = TraceId::random();
         let span_id = SpanId::random();
 
@@ -170,8 +188,8 @@ impl SpanData {
     /// Starts a child span. It shares the trace and the sampling decision of its
     /// parent.
     pub(crate) fn child(parent: &Parent, attributes: &Attributes<'_>) -> Self {
-        let started = parent.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
-        let records = parent.sampled && started <= MAX_SPANS_PER_TRACE;
+        let has_room = parent.trace.start_span();
+        let records = parent.sampled && has_room;
 
         let span_id = SpanId::random();
 
@@ -363,7 +381,7 @@ impl SpanData {
         let Role::LocalRoot { remote_parent, .. } = &mut self.role else {
             return false;
         };
-        if self.trace.started.load(Ordering::Relaxed) > 1 {
+        if !self.trace.has_only_root() {
             return false;
         }
 
@@ -400,8 +418,8 @@ impl SpanData {
     /// Adds a span that ended before the layer heard of it, like a sqlx query, as
     /// a child of this span. The span gets its ids from this span.
     pub(crate) fn add_finished_child(&self, span: Span) {
-        let started = self.trace.started.fetch_add(1, Ordering::Relaxed) + 1;
-        if !self.sampled || started > MAX_SPANS_PER_TRACE {
+        let has_room = self.trace.start_span();
+        if !self.sampled || !has_room {
             return;
         }
 
@@ -661,6 +679,17 @@ mod tests {
             ),
             status_is_explicit: false,
         }
+    }
+
+    #[test]
+    fn the_root_counts_toward_the_span_limit_of_a_trace() {
+        let trace = TraceBuffer::new();
+
+        let children = (0..MAX_SPANS_PER_TRACE + 10)
+            .filter(|_| trace.start_span())
+            .count();
+
+        assert_eq!(children, MAX_SPANS_PER_TRACE - 1);
     }
 
     #[test]
