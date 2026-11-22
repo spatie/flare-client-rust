@@ -327,6 +327,12 @@ mod config_tests {
             first_set(&[None, Some(" "), Some("abc"), Some("def")]),
             "abc"
         );
+    }
+
+    #[test]
+    fn first_set_is_empty_when_no_value_is_set() {
+        let first_set = crate::__private::first_set;
+
         assert_eq!(first_set(&[None, Some("")]), "");
     }
 }

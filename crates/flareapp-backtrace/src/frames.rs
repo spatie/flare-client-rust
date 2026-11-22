@@ -382,6 +382,12 @@ mod tests {
         let app_crates = ["my_app".to_owned()];
 
         assert!(is_application_frame("my_app::main", None, &app_crates));
+    }
+
+    #[test]
+    fn other_crates_are_not_application_code_when_the_file_is_unknown() {
+        let app_crates = ["my_app".to_owned()];
+
         assert!(!is_application_frame("tokio::run", None, &app_crates));
     }
 
@@ -471,6 +477,14 @@ mod tests {
             Some(billing),
             &["my_billing".to_owned()]
         ));
+    }
+
+    #[test]
+    fn dependencies_without_the_mark_are_not_application_code() {
+        let billing = Path::new(
+            "/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/my-billing-1.2.0/src/lib.rs",
+        );
+
         assert!(!is_application_frame("charge", Some(billing), &[]));
     }
 

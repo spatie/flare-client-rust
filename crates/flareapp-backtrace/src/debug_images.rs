@@ -138,6 +138,10 @@ mod tests {
     #[test]
     fn a_binary_without_a_path_has_no_code_file() {
         assert_eq!(code_file(OsStr::new("")), None);
+    }
+
+    #[test]
+    fn a_binary_with_a_path_has_that_path_as_code_file() {
         assert_eq!(
             code_file(OsStr::new("/usr/lib/libc.so.6")).as_deref(),
             Some("/usr/lib/libc.so.6")

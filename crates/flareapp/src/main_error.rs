@@ -151,12 +151,8 @@ mod tests {
         let reports = reports_of(main);
 
         assert_eq!(reports.len(), 1);
-        assert!(
-            reports[0]["exceptionClass"]
-                .as_str()
-                .unwrap()
-                .ends_with("io::error::Error")
-        );
+        let class = reports[0]["exceptionClass"].as_str().unwrap();
+        assert!(class.ends_with("io::error::Error"), "{class}");
         assert_eq!(reports[0]["message"], "disk full");
     }
 
@@ -171,12 +167,8 @@ mod tests {
 
         let reports = reports_of(main);
 
-        assert!(
-            reports[0]["exceptionClass"]
-                .as_str()
-                .unwrap()
-                .ends_with("io::error::Error")
-        );
+        let class = reports[0]["exceptionClass"].as_str().unwrap();
+        assert!(class.ends_with("io::error::Error"), "{class}");
     }
 
     #[test]
@@ -188,12 +180,8 @@ mod tests {
 
         let reports = reports_of(main);
 
-        assert!(
-            reports[0]["exceptionClass"]
-                .as_str()
-                .unwrap()
-                .ends_with("ExitCode")
-        );
+        let class = reports[0]["exceptionClass"].as_str().unwrap();
+        assert!(class.ends_with("ExitCode"), "{class}");
         assert_eq!(reports[0]["message"], "ExitCode(3)");
     }
 
