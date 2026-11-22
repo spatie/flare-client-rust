@@ -461,14 +461,29 @@ fn redact_user_info(start: &str) -> String {
 /// parameters replaced by `REDACTED`. The names match exactly, as OpenTelemetry
 /// asks.
 pub fn redact_query(query: &str) -> String {
+    let has_signed_parameter = query
+        .split('&')
+        .any(|parameter| signed_key(parameter).is_some());
+    if !has_signed_parameter {
+        return query.to_owned();
+    }
+
     query
         .split('&')
-        .map(|parameter| match parameter.split_once('=') {
-            Some((key, _)) if REDACTED_QUERY_KEYS.contains(&key) => format!("{key}={REDACTED}"),
-            _ => parameter.to_owned(),
+        .map(|parameter| match signed_key(parameter) {
+            Some(key) => format!("{key}={REDACTED}"),
+            None => parameter.to_owned(),
         })
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// Returns the name of a URL parameter, like `sig` in `sig=abc`, when the value
+/// of the parameter must be redacted.
+fn signed_key(parameter: &str) -> Option<&str> {
+    let (key, _) = parameter.split_once('=')?;
+
+    REDACTED_QUERY_KEYS.contains(&key).then_some(key)
 }
 
 #[cfg(test)]
