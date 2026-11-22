@@ -21,16 +21,17 @@ use crate::level::Level;
 use crate::scope::Scope;
 use crate::source_path;
 
-/// Whether the code that made a report already looked for the entry point of its
-/// `tracing` span.
+/// Records whether the code that made the report already searched the `tracing`
+/// spans for an entry point.
 ///
-/// A log line looks it up when it is captured, and that lookup can find no span
-/// on purpose, like for an event with `parent: None`. So the report must not look
-/// at the current span again. A report from app code never looked.
+/// The `tracing` and `log` integrations search when they capture a log line. That
+/// search can find no span on purpose, for example for an event with
+/// `parent: None`. A report from such a line must not search the current span
+/// again. A report that app code makes has not searched yet.
 #[derive(Debug, Clone)]
 enum SpanLookup {
-    NotLooked,
-    Looked(Option<EntryPoint>),
+    NotSearched,
+    Searched(Option<EntryPoint>),
 }
 
 /// The id of one report, a random UUID. Flare calls it the tracking UUID.
@@ -210,7 +211,7 @@ impl Report {
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
-            span_lookup: SpanLookup::NotLooked,
+            span_lookup: SpanLookup::NotSearched,
             entry_point: None,
             application_path: None,
         }
@@ -312,18 +313,18 @@ impl Report {
     /// [`Report::attach`] can't tell a nested scope from the app-wide scope, and
     /// the two rank differently.
     pub(crate) fn resolve_entry_point(&mut self) {
-        let span = match mem::replace(&mut self.span_lookup, SpanLookup::NotLooked) {
-            SpanLookup::Looked(span) => span,
-            SpanLookup::NotLooked => current_span_entry_point(),
+        let span = match mem::replace(&mut self.span_lookup, SpanLookup::NotSearched) {
+            SpanLookup::Searched(span) => span,
+            SpanLookup::NotSearched => current_span_entry_point(),
         };
         self.entry_point = Some(resolve_entry_point(span));
     }
 
     /// Records the entry point that the caller found for the closest `tracing`
     /// span, or `None` when there is no such span. [`Report::resolve_entry_point`]
-    /// then doesn't look at the current span again.
+    /// then does not search the current span again.
     pub(crate) fn set_span_entry_point(&mut self, entry_point: Option<EntryPoint>) {
-        self.span_lookup = SpanLookup::Looked(entry_point);
+        self.span_lookup = SpanLookup::Searched(entry_point);
     }
 
     /// Turns the captured stack trace into frames, and returns the report that
