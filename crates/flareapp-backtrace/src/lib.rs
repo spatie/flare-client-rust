@@ -88,7 +88,7 @@ const INTERNAL_CRATES: &[&str] = &[
 #[derive(Debug)]
 pub struct Backtrace {
     inner: backtrace::Backtrace,
-    frames: FrameBuilder,
+    frame_builder: FrameBuilder,
     /// Whether the stack trace was captured in a panic hook. See [`capture_panic`].
     in_panic_hook: bool,
 }
@@ -101,7 +101,7 @@ pub struct TextBacktrace {
     /// The working folder when the text was printed. The standard library prints
     /// paths inside it as relative paths, like `./src/main.rs`.
     current_dir: Option<PathBuf>,
-    frames: FrameBuilder,
+    frame_builder: FrameBuilder,
 }
 
 /// Turns function names and source locations into Flare frames, using the client's
@@ -117,7 +117,7 @@ struct FrameBuilder {
 pub fn capture(client: &Client) -> Backtrace {
     Backtrace {
         inner: backtrace::Backtrace::new_unresolved(),
-        frames: FrameBuilder::new(client),
+        frame_builder: FrameBuilder::new(client),
         in_panic_hook: false,
     }
 }
@@ -146,7 +146,7 @@ pub fn from_std_backtrace(text: String, client: &Client) -> TextBacktrace {
     TextBacktrace {
         text,
         current_dir: env::current_dir().ok(),
-        frames: FrameBuilder::new(client),
+        frame_builder: FrameBuilder::new(client),
     }
 }
 
@@ -179,7 +179,7 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
             return;
         }
 
-        if let Some(debug_id) = library.debug_id().as_ref().and_then(debug_id) {
+        if let Some(debug_id) = library.debug_id().as_ref().and_then(to_debug_id) {
             images.push(DebugImage {
                 debug_id: debug_id.to_string(),
                 image_addr: start,
@@ -199,7 +199,7 @@ fn code_file(name: &OsStr) -> Option<String> {
 
 /// Turns the ID of a loaded binary into the debug ID of its debug file. This must
 /// give the same result as `symbolic`, which reads the ID from the debug file.
-fn debug_id(id: &SharedLibraryId) -> Option<DebugId> {
+fn to_debug_id(id: &SharedLibraryId) -> Option<DebugId> {
     let debug_id = match id {
         SharedLibraryId::Uuid(bytes) => DebugId::from_uuid(Uuid::from_bytes(*bytes)),
         SharedLibraryId::GnuBuildId(build_id) => {
@@ -237,7 +237,7 @@ impl ResolveFrames for Backtrace {
             .into_iter()
             .skip_while(|function| is_internal(&function.name, function.file))
             .map(|function| {
-                self.frames.frame(
+                self.frame_builder.frame(
                     &function.name,
                     function.file,
                     function.line,
@@ -263,7 +263,7 @@ impl ResolveFrames for Backtrace {
 
         StackTrace {
             debug_images: debug_images(&addresses),
-            frames: with_location_on_top(frames, self.frames.location_frame(location)),
+            frames: with_location_on_top(frames, self.frame_builder.location_frame(location)),
         }
     }
 }
@@ -348,7 +348,7 @@ impl ResolveFrames for TextBacktrace {
             })
             .skip_while(|symbol| is_internal(&symbol.name, symbol.file.as_deref().map(Path::new)))
             .map(|symbol| {
-                self.frames.frame(
+                self.frame_builder.frame(
                     &symbol.name,
                     symbol.file.as_deref().map(Path::new),
                     symbol.line,
@@ -1058,7 +1058,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            debug_id(&id).unwrap().to_string(),
+            to_debug_id(&id).unwrap().to_string(),
             "f12a7db2-03d7-370d-a820-107402c0c6e7"
         );
     }
@@ -1071,7 +1071,7 @@ mod tests {
         ]);
 
         assert_eq!(
-            debug_id(&id).unwrap().to_string(),
+            to_debug_id(&id).unwrap().to_string(),
             "87a973a3-84e7-838e-3260-432328995b69"
         );
     }
@@ -1081,7 +1081,7 @@ mod tests {
         let id = SharedLibraryId::GnuBuildId(vec![0xa3, 0x73, 0xa9, 0x87]);
 
         assert_eq!(
-            debug_id(&id).unwrap().to_string(),
+            to_debug_id(&id).unwrap().to_string(),
             "87a973a3-0000-0000-0000-000000000000"
         );
     }
@@ -1094,7 +1094,7 @@ mod tests {
         ];
 
         assert_eq!(
-            debug_id(&SharedLibraryId::PdbSignature(guid, 10))
+            to_debug_id(&SharedLibraryId::PdbSignature(guid, 10))
                 .unwrap()
                 .to_string(),
             "87a973a3-84e7-838e-3260-432328995b69-a"
@@ -1103,12 +1103,12 @@ mod tests {
 
     #[test]
     fn a_pe_signature_has_no_debug_id() {
-        assert_eq!(debug_id(&SharedLibraryId::PeSignature(1, 2)), None);
+        assert_eq!(to_debug_id(&SharedLibraryId::PeSignature(1, 2)), None);
     }
 
     #[test]
     fn an_empty_build_id_has_no_debug_id() {
-        assert_eq!(debug_id(&SharedLibraryId::GnuBuildId(Vec::new())), None);
+        assert_eq!(to_debug_id(&SharedLibraryId::GnuBuildId(Vec::new())), None);
     }
 
     #[test]
@@ -1129,7 +1129,7 @@ mod tests {
     fn resolves_a_real_stack_trace() {
         let backtrace = Box::new(Backtrace {
             inner: backtrace::Backtrace::new_unresolved(),
-            frames: FrameBuilder {
+            frame_builder: FrameBuilder {
                 app_crates: vec!["flareapp_backtrace".to_owned()],
             },
             in_panic_hook: false,
@@ -1166,7 +1166,7 @@ mod tests {
         Box::new(TextBacktrace {
             text: text.to_owned(),
             current_dir: current_dir.map(PathBuf::from),
-            frames: no_app_crates(),
+            frame_builder: no_app_crates(),
         })
     }
 
