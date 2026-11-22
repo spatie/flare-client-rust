@@ -15,7 +15,7 @@ const OTHER_DEBUG_ID: &str = "8d6a8e1d-6b1c-3f4b-9a51-2f0c1b0e7c44";
 /// Answers requests from lists of prepared answers, and remembers the requests.
 #[derive(Default)]
 struct FakeApi {
-    answers: RefCell<VecDeque<anyhow::Result<HttpResponse>>>,
+    post_answers: RefCell<VecDeque<anyhow::Result<HttpResponse>>>,
     put_answers: RefCell<VecDeque<anyhow::Result<u16>>>,
     posts: RefCell<Vec<(String, Value)>>,
     puts: RefCell<Vec<(String, PathBuf, u64)>>,
@@ -24,7 +24,7 @@ struct FakeApi {
 
 impl FakeApi {
     fn answer(self, status: u16, body: &Value) -> Self {
-        self.answers.borrow_mut().push_back(Ok(HttpResponse {
+        self.post_answers.borrow_mut().push_back(Ok(HttpResponse {
             status,
             body: body.to_string(),
         }));
@@ -35,14 +35,14 @@ impl FakeApi {
     /// Fails the next request, as if the network broke.
     fn fail(self, error: &str) -> Self {
         let error = ureq::Error::Io(io::Error::other(error.to_owned()));
-        self.answers.borrow_mut().push_back(Err(error.into()));
+        self.post_answers.borrow_mut().push_back(Err(error.into()));
 
         self
     }
 
     /// Fails the next request with an error that a retry doesn't fix.
     fn fail_for_good(self, error: ureq::Error) -> Self {
-        self.answers.borrow_mut().push_back(Err(error.into()));
+        self.post_answers.borrow_mut().push_back(Err(error.into()));
 
         self
     }
@@ -67,7 +67,7 @@ impl Api for FakeApi {
         let body = serde_json::from_slice(body).unwrap();
         self.posts.borrow_mut().push((path.to_owned(), body));
 
-        self.answers
+        self.post_answers
             .borrow_mut()
             .pop_front()
             .expect("an answer for each request")
@@ -84,7 +84,7 @@ impl Api for FakeApi {
             .expect("an answer for each upload")
     }
 
-    fn scale(&self, delay: Duration) -> Duration {
+    fn retry_delay(&self, delay: Duration) -> Duration {
         self.waits.borrow_mut().push(delay);
 
         Duration::ZERO

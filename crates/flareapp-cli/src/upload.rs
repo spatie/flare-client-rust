@@ -518,7 +518,7 @@ where
         if let Attempt::Done(_) = attempt {
             break;
         }
-        thread::sleep(api.scale(delay));
+        thread::sleep(api.retry_delay(delay));
         attempt = request()?;
     }
 
@@ -644,9 +644,9 @@ pub(crate) trait Api {
     /// the status.
     fn put_file(&self, url: &str, path: &Path, size: u64) -> anyhow::Result<u16>;
 
-    /// Returns how long to wait instead of `delay` before a retry. Tests return
-    /// zero.
-    fn scale(&self, delay: Duration) -> Duration {
+    /// Returns the wait before a retry. `delay` is the wait from
+    /// [`RETRY_DELAYS`]. Tests return zero, so they do not wait.
+    fn retry_delay(&self, delay: Duration) -> Duration {
         delay
     }
 }
