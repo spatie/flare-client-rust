@@ -85,7 +85,8 @@ impl Exporter {
     /// Sends batches from `batcher`, one after the other, for as long as a batch is due.
     pub(super) fn send_due<T: Batchable>(&self, batcher: &mut Batcher<T>, now: Instant) {
         while batcher.next_send_at().is_some_and(|send_at| send_at <= now) {
-            match self.encode(batcher.batch()) {
+            let (body, count) = match self.encode(batcher.batch()) {
+                Encoded::Body { body, count } => (body, count),
                 Encoded::Skip { count, reason } => {
                     flare_debug!(
                         self.debug,
@@ -94,24 +95,23 @@ impl Exporter {
                         T::SIGNAL
                     );
                     batcher.remove(count, now);
+                    continue;
                 }
-                Encoded::Body { body, count } => {
-                    match self.send(T::SIGNAL, T::content_type(self.protocol), body) {
-                        Outcome::Sent | Outcome::Rejected => batcher.remove(count, now),
-                        Outcome::Retry(retry_after) => {
-                            if !batcher.schedule_retry(now, retry_after) {
-                                flare_debug!(
-                                    self.debug,
-                                    ERROR,
-                                    "gave up sending {count} {:?} record(s)",
-                                    T::SIGNAL
-                                );
-                                batcher.remove(count, now);
-                            }
-                        }
-                    }
+            };
+
+            let outcome = self.send(T::SIGNAL, T::content_type(self.protocol), body);
+            if let Outcome::Retry(retry_after) = outcome {
+                if batcher.schedule_retry(now, retry_after) {
+                    continue;
                 }
+                flare_debug!(
+                    self.debug,
+                    ERROR,
+                    "gave up sending {count} {:?} record(s)",
+                    T::SIGNAL
+                );
             }
+            batcher.remove(count, now);
         }
     }
 
