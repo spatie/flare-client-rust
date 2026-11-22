@@ -9,9 +9,11 @@
 //!     .build();
 //! ```
 //!
-//! Each call gets an `http_client` span, and a `traceparent` header so the
-//! receiving service continues the trace. Without tracing, calls are sent as they
-//! are. The URL on the span has no user name, password or URL signature, see
+//! Each call gets an `http_client` span, and a `traceparent` header so that the
+//! receiving service continues the trace. When tracing is off, the middleware
+//! sends the call unchanged.
+//!
+//! The URL on the span has no user name, password or URL signature. See
 //! `flareapp_web::redact_url`.
 //!
 //! With another HTTP client, add the header yourself with
@@ -56,7 +58,7 @@ fn client_span(request: &Request) -> Span {
     let method = known_method(original_method);
     let url = request.url();
     // OpenTelemetry names client spans after the method, unless a URL template
-    // is known. The host or the path would make many span names.
+    // is known. A name with the host or the path gives many span names.
     let name = if method == OTHER { "HTTP" } else { method };
 
     tracing::info_span!(
@@ -180,8 +182,8 @@ mod tests {
             .build()
     }
 
-    /// Starts Flare with tracing, runs `call` inside a `checkout` span, and returns
-    /// the spans Flare got.
+    /// Starts the Flare client with tracing, runs `call` inside a `checkout` span,
+    /// and returns the spans that the Flare client sent.
     fn run<F: Future<Output = ()>>(call: F) -> Vec<Value> {
         let transport = test_support::run(
             |config| config.traces_sample_rate(1.0),
