@@ -10,8 +10,8 @@
 //! // before the process exits.
 //! ```
 //!
-//! Or let `#[flareapp::main]` do it, which also reports an error that `main`
-//! returns:
+//! You can also use `#[flareapp::main]`. The attribute starts the Flare client,
+//! and also reports an error that `main` returns:
 //!
 //! ```no_run
 //! #[flareapp::main(environment = "production")]
@@ -37,45 +37,47 @@
 //! flareapp::report_message("Stock low", Level::Warning);
 //! ```
 //!
-//! Panics are reported too, when the `panic` feature is on.
+//! When the `panic` feature is on, the Flare client also reports panics.
 //!
 //! Keep the guard in a named variable like `_flare`. `let _ = flareapp::init(…)`
-//! drops the guard right away and stops Flare.
+//! drops the guard right away and stops the Flare client.
 //!
 //! # How data is sent
 //!
-//! Logs and traces are sent as OTLP, the standard format of OpenTelemetry, encoded
-//! as protobuf. [`Config::otlp_protocol`] switches to OTLP/JSON. A background
-//! thread collects them and sends them in batches, so your code never waits for the
-//! network. When a request fails, the thread tries it again up to 3 times, and waits
+//! The Flare client sends logs and traces as OTLP, the standard format of
+//! OpenTelemetry, encoded as protobuf. [`Config::otlp_protocol`] switches to
+//! OTLP/JSON. The worker thread, a background thread, collects the data and sends
+//! the data in batches, so your code never waits for the network. When a request
+//! fails, the worker thread tries the request again up to 3 times, and waits
 //! longer before each new try.
 //!
 //! # Features
 //!
-//! - `ureq` (default): sends data with the `ureq` HTTP client. Without it, pass your
-//!   own [`Transport`] to [`Config::transport`].
-//! - `backtrace` (default): adds stack traces to reports. Without it, a report only
-//!   has the line where it was made.
+//! - `ureq` (default): sends data with the `ureq` HTTP client. Without this
+//!   feature, pass your own [`Transport`] to [`Config::transport`].
+//! - `backtrace` (default): adds stack traces to reports. Without this feature, a
+//!   report has only the line where the app made the report.
 //! - `panic` (default): reports panics. Turns on `backtrace`.
-//! - `macros` (default): the `#[flareapp::main]` attribute.
+//! - `macros` (default): adds the `#[flareapp::main]` attribute.
 //! - `dotenv` (default): reads the settings of [`Config::new`] from the `.env`
 //!   file, when the environment doesn't set them.
 //! - `tracing`: sends `tracing` spans as traces, and events as logs and
 //!   breadcrumbs. sqlx queries become query spans. See the `flareapp::tracing`
 //!   module.
-//! - `log`: sends `log` records as logs and breadcrumbs, see the `flareapp::log` module. Only needed
-//!   when your app doesn't use `tracing`.
-//! - `tower`: middleware that gives each request its own scope and root span. See
-//!   the `flareapp::tower` module.
-//! - `axum`: `tower`, plus the route name (`GET /users/{id}`) for axum apps. Axum
-//!   itself is detected without this feature.
-//! - `actix`: actix-web middleware that gives each request its own scope and root
-//!   span, and reports server errors. See the `flareapp::actix` module. Turns on
-//!   `backtrace`.
+//! - `log`: sends `log` records as logs and breadcrumbs. See the `flareapp::log`
+//!   module. You need this feature only when your app does not use `tracing`.
+//! - `tower`: adds middleware that gives each request its own scope and root span.
+//!   See the `flareapp::tower` module.
+//! - `axum`: turns on `tower`, and adds the route name (`GET /users/{id}`) for
+//!   axum apps. The `tower` middleware also detects axum without this feature.
+//! - `actix`: adds actix-web middleware that gives each request its own scope and
+//!   root span, and reports server errors. See the `flareapp::actix` module. Turns
+//!   on `backtrace`.
 //! - `reqwest`: continues traces in outgoing reqwest calls. See the
 //!   `flareapp::reqwest` module.
-//! - `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`: a sqlx pool whose query spans
-//!   name the database and show failed queries. See the `flareapp::sqlx` module.
+//! - `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`: add a sqlx pool whose query
+//!   spans name the database and show failed queries. See the `flareapp::sqlx`
+//!   module.
 //! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module. Turns on
 //!   `backtrace`.
 
@@ -94,7 +96,7 @@ pub use flareapp_core::{
 #[cfg(feature = "macros")]
 pub use flareapp_macros::main;
 
-/// Helpers for `#[flareapp::main]`. Not part of the public API.
+/// Helpers for `#[flareapp::main]`. This module is not part of the public API.
 #[doc(hidden)]
 pub mod __private {
     pub use flareapp_core::workspace_root;
@@ -124,13 +126,13 @@ pub mod log {
     pub use flareapp_log::Logger;
 }
 
-/// Tower middleware for Flare. See the `flareapp-tower` crate.
+/// Adds Flare to tower servers like axum. See the `flareapp-tower` crate.
 #[cfg(feature = "tower")]
 pub mod tower {
     pub use flareapp_tower::{RequestLayer, RequestService, ResponseFuture, layer};
 }
 
-/// actix-web middleware for Flare. See the `flareapp-actix` crate.
+/// Adds Flare to actix-web apps. See the `flareapp-actix` crate.
 #[cfg(feature = "actix")]
 pub mod actix {
     pub use flareapp_actix::{Middleware, MiddlewareService, ResponseFuture, middleware};
@@ -159,20 +161,22 @@ pub mod anyhow {
     pub use flareapp_anyhow::{report, report_with};
 }
 
-/// Starts Flare and returns a guard that keeps it running.
+/// Starts the Flare client and returns a guard that keeps the client running.
 ///
-/// Without an API key, Flare stays disabled. All functions still work, but they
-/// do nothing.
+/// Without an API key, the Flare client stays disabled. All functions of this
+/// crate still work, but they do nothing.
 ///
-/// Keep the guard until your program ends. When the guard is dropped, it sends
-/// the queued data and stops Flare:
+/// Keep the guard until your program ends. When you drop the guard, the guard
+/// sends the queued data and stops the Flare client.
+///
+/// Do not write `let _ = flareapp::init(…)`. That line drops the guard right away
+/// and stops the Flare client.
+///
+/// # Examples
 ///
 /// ```no_run
 /// let _flare = flareapp::init(flareapp::config!());
 /// ```
-///
-/// Don't write `let _ = flareapp::init(…)`: that drops the guard right away and
-/// stops Flare.
 pub fn init(config: Config) -> Guard {
     #[cfg(feature = "ureq")]
     let config = config.default_transport(ureq::UreqTransport::new);
@@ -187,8 +191,10 @@ pub fn init(config: Config) -> Guard {
 
 /// Reports an error that your code handled.
 ///
-/// The exception class is the Rust type of the error, and the message is its
-/// `Display` output. Returns the tracking id of the report, or `None` when Flare is
+/// The exception class is the Rust type of the error, and the message is the
+/// `Display` output of the error.
+///
+/// Returns the tracking id of the report, or `None` when the Flare client is
 /// disabled or `before_send` dropped the report.
 #[track_caller]
 pub fn report_error<E: Error + ?Sized>(error: &E) -> Option<ReportId> {
@@ -196,6 +202,11 @@ pub fn report_error<E: Error + ?Sized>(error: &E) -> Option<ReportId> {
 }
 
 /// Reports an error, and lets you change the report before it is sent.
+///
+/// Returns the tracking id of the report, or `None` when the Flare client is
+/// disabled or `before_send` dropped the report.
+///
+/// # Examples
 ///
 /// ```no_run
 /// # let error = std::io::Error::other("timeout");
@@ -214,8 +225,8 @@ where
 
 /// Reports a message, like a log line that needs attention.
 ///
-/// Returns the tracking id of the report, or `None` when Flare is disabled or
-/// `before_send` dropped the report.
+/// Returns the tracking id of the report, or `None` when the Flare client is
+/// disabled or `before_send` dropped the report.
 #[track_caller]
 pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<ReportId> {
     capture_and_send(
@@ -226,8 +237,9 @@ pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<Repor
 
 /// Builds a report, adds its stack trace, lets `configure` change it, and sends it.
 ///
-/// Every function that sends a report goes through here. `make_report` only runs
-/// when Flare is enabled, and gets the place where the public function was called.
+/// Every public report function in this crate calls this function. This function
+/// calls `make_report` only when the Flare client is enabled, and passes it the
+/// place where the app called the public function.
 #[track_caller]
 fn capture_and_send<M, C>(make_report: M, configure: C) -> Option<ReportId>
 where
@@ -249,17 +261,21 @@ where
 /// Creates a [`Config`] that already has the name and version of your crate.
 ///
 /// The name and version come from the `Cargo.toml` of the crate that calls this
-/// macro, not from the Flare library. It also marks your crate's frames as
-/// application code, sets the application path to the folder of your
+/// macro, not from the Flare client. The macro also marks the frames of your crate
+/// as application code, sets the application path to the folder of your
 /// `Cargo.toml`, and finds the root of your Cargo workspace.
 ///
-/// It also reads the git commit while your app compiles, from the first of these
-/// variables that is set: `FLARE_GIT_HASH`, `GITHUB_SHA` (GitHub Actions),
+/// The macro also reads the git commit while your app compiles, from the first of
+/// these variables that is set: `FLARE_GIT_HASH`, `GITHUB_SHA` (GitHub Actions),
 /// `CI_COMMIT_SHA` (GitLab), `CIRCLE_SHA1` (`CircleCI`) or `BITBUCKET_COMMIT`
-/// (Bitbucket). A Docker build doesn't see these variables, so pass the commit
+/// (Bitbucket). A Docker build does not see these variables, so pass the commit
 /// with `--build-arg` and an `ARG FLARE_GIT_HASH` line in the `Dockerfile`.
-/// Without a commit, Flare reads it with `git` when the app starts, when the
-/// folder of your `Cargo.toml` exists on that machine.
+///
+/// When no variable is set, the Flare client runs `git` at startup to read the
+/// commit. This works only when the folder of your `Cargo.toml` exists on the
+/// machine that runs the app.
+///
+/// # Examples
 ///
 /// ```
 /// let config = flareapp::config!().environment("production");

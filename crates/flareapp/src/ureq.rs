@@ -1,14 +1,16 @@
+//! The default [`Transport`], built on the `ureq` HTTP client.
+
 use std::time::Duration;
 
 use ureq::tls::{RootCerts, TlsConfig};
 
 use super::{Request, Response, Transport, TransportError};
 
-/// Flare only reads the response body in debug mode, so the transport reads at most
-/// 16 KB of it.
+/// The Flare client reads the response body only in debug mode, so the transport
+/// reads at most 16 KB of the body.
 const MAX_BODY_BYTES: u64 = 16 * 1024;
 
-/// The default transport. Sends requests with the `ureq` HTTP client.
+/// The default transport, which sends requests with the `ureq` HTTP client.
 #[derive(Debug)]
 pub(crate) struct UreqTransport {
     agent: ureq::Agent,
@@ -17,8 +19,8 @@ pub(crate) struct UreqTransport {
 impl UreqTransport {
     /// Creates a transport whose requests time out after `timeout`.
     ///
-    /// Certificates are checked against the trust store of the operating system,
-    /// so local development certificates and company proxies work too.
+    /// The transport checks certificates against the trust store of the operating
+    /// system, so local development certificates and company proxies work too.
     pub(crate) fn new(timeout: Duration) -> Self {
         let tls = TlsConfig::builder()
             .root_certs(RootCerts::PlatformVerifier)
@@ -56,8 +58,8 @@ impl Transport for UreqTransport {
             result = result.with_retry_after_header(value);
         }
 
-        // Reading the body lets ureq reuse the connection for the next request. If
-        // reading fails, nothing changes, because we already have the status.
+        // Reading the body lets ureq reuse the connection for the next request. A
+        // read error does not matter, because the status is already known.
         let body = response
             .body_mut()
             .with_config()
