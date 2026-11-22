@@ -105,7 +105,7 @@ impl ResolvedReport {
             handled: report.handled,
             tracking_uuid: report.id.to_string(),
             level: report.level.map(Level::as_str),
-            is_log: report.is_log,
+            is_log: report.level.is_some(),
             application_path: report.application_path.as_deref(),
             debug_images: self
                 .debug_images()

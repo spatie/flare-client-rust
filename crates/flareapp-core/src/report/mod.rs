@@ -164,7 +164,6 @@ pub struct Report {
     exception_class: String,
     message: String,
     level: Option<Level>,
-    is_log: bool,
     handled: bool,
     seen_at_unix_nano: u64,
     /// The place where the report was made. It is the only frame when no stack
@@ -203,7 +202,6 @@ impl Report {
             exception_class: exception_class.into(),
             message: message.into(),
             level: None,
-            is_log: false,
             handled: true,
             seen_at_unix_nano: now_unix_nanos(),
             location,
@@ -231,7 +229,6 @@ impl Report {
     ) -> Self {
         let mut report = Self::new("Log", message, location);
         report.level = Some(level);
-        report.is_log = true;
 
         report
     }
@@ -552,7 +549,6 @@ mod tests {
         let report = Report::from_message("Stock low", Level::Warning, Location::caller());
 
         assert_eq!(report.exception_class(), "Log");
-        assert!(report.is_log);
         assert_eq!(report.level, Some(Level::Warning));
     }
 
