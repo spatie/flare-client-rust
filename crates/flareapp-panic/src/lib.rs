@@ -5,7 +5,6 @@
 //! `panic = "abort"`. Then it calls the hook that was there before, so the normal
 //! panic message still prints.
 
-use std::any::Any;
 use std::panic::{self, Location, PanicHookInfo};
 use std::sync::Once;
 use std::thread;
@@ -32,7 +31,9 @@ fn report_panic(info: &PanicHookInfo<'_>) {
     };
 
     let location = info.location().unwrap_or_else(|| Location::caller());
-    let mut report = Report::new("Panic", panic_message(info.payload()), location);
+    // The default panic hook prints the same text for a payload that is not text.
+    let message = info.payload_as_str().unwrap_or("Box<dyn Any>");
+    let mut report = Report::new("Panic", message, location);
     report.set_handled(false);
     report.set_frames(flareapp_backtrace::capture_panic(&client));
 
@@ -43,18 +44,6 @@ fn report_panic(info: &PanicHookInfo<'_>) {
     client.send_report_and_wait(report);
 }
 
-/// Returns the message of a panic. `panic!` with a message gives a `&str` or a
-/// `String`; `std::panic::panic_any` can give any other type.
-fn panic_message(payload: &(dyn Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        (*message).to_owned()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "Box<dyn Any>".to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -62,21 +51,6 @@ mod tests {
     use flareapp_core::test_support;
 
     use super::*;
-
-    #[test]
-    fn reads_a_static_panic_message() {
-        assert_eq!(panic_message(&"boom"), "boom");
-    }
-
-    #[test]
-    fn reads_a_formatted_panic_message() {
-        assert_eq!(panic_message(&"boom".to_owned()), "boom");
-    }
-
-    #[test]
-    fn names_other_panic_payloads_by_their_type() {
-        assert_eq!(panic_message(&42), "Box<dyn Any>");
-    }
 
     /// Only one test may install the hook and start Flare, because both are global.
     #[test]

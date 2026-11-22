@@ -118,7 +118,12 @@ A source bundle is a zip file with the source files that one debug file refers t
 | `clap` (derive) | arguments |
 | `walkdir` | walk the paths |
 | `ureq` | HTTP, with the same TLS setup as the SDK (`rustls` and the OS trust store) |
-| `sha1_smol` | checksums |
+| `sha2` | the SHA-256 checksum of each file |
+| `zstd` | the compressed copies, see [Compressed uploads](#compressed-uploads) |
+| `tempfile` | the temporary folder for the compressed copies |
+| `serde`, `serde_json` | the JSON of the requests to Flare and of its answers |
+| `anyhow` | errors with context, for the messages that the tool prints |
+| `flareapp-backtrace` (dev) | a test that checks that the SDK and the tool read the same debug ID |
 
 - `symbolic` 13.9.0 needs Rust 1.83, and the workspace MSRV is 1.94, so this fits.
 - Pin `symbolic` to the same major version as the backend service. Version 14 is in alpha.

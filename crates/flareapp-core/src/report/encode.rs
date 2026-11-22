@@ -338,10 +338,20 @@ mod tests {
     fn reports_match_the_snapshot() {
         let mut json = encode(&report());
         // These values change on every run.
-        json["seenAtUnixNano"] = json!("[time]");
-        json["trackingUuid"] = json!("[uuid]");
-        json["attributes"]["flare.entry_point.value"] = json!("[command line]");
-        json["attributes"]["flare.entry_point.handler.identifier"] = json!("[executable]");
+        for (pointer, placeholder) in [
+            ("/seenAtUnixNano", "[time]"),
+            ("/trackingUuid", "[uuid]"),
+            ("/attributes/flare.entry_point.value", "[command line]"),
+            (
+                "/attributes/flare.entry_point.handler.identifier",
+                "[executable]",
+            ),
+        ] {
+            let value = json
+                .pointer_mut(pointer)
+                .unwrap_or_else(|| panic!("the report has no `{pointer}` field"));
+            *value = json!(placeholder);
+        }
 
         insta::assert_json_snapshot!(json);
     }

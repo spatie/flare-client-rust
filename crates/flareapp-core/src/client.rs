@@ -470,7 +470,7 @@ mod tests {
 
     use super::*;
     use crate::config::OtlpProtocol;
-    use crate::test_support::{FakeTransport, json, log, span};
+    use crate::test_support::{FakeTransport, json, log, serial, span};
     use crate::transport::{Request, Response, Signal, Transport, TransportError};
     use crate::worker::RetryPolicy;
 
@@ -962,6 +962,7 @@ mod tests {
 
     #[test]
     fn dropping_the_guard_sends_queued_data() {
+        let _serial = serial();
         let transport = FakeTransport::default();
         let guard = init(config(&transport));
 
