@@ -469,21 +469,18 @@ pub(crate) struct ScopeEntryPoints {
 /// This clones only the entry points, not the whole scope like [`current_scope`],
 /// so it is cheap enough for every log line.
 pub(crate) fn scope_entry_points() -> ScopeEntryPoints {
-    let nested = with_scope_stack(|stack| {
-        stack
-            .iter()
-            .rev()
-            .find_map(|scope| scope.entry_point.clone())
-    })
-    .flatten();
+    let nested = nested_entry_point();
+    if nested.is_some() {
+        return ScopeEntryPoints {
+            nested,
+            global: None,
+        };
+    }
 
-    let global = if nested.is_none() {
-        read_app_scope().entry_point.clone()
-    } else {
-        None
-    };
-
-    ScopeEntryPoints { nested, global }
+    ScopeEntryPoints {
+        nested: None,
+        global: read_app_scope().entry_point.clone(),
+    }
 }
 
 /// Returns whether a nested scope has an entry point, without cloning it.
