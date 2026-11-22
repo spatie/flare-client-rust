@@ -14,7 +14,6 @@ mod batcher;
 mod exporter;
 mod retry;
 
-use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -123,7 +122,7 @@ impl Worker {
             // behind a long line of logs. At most one full queue, so an app that
             // keeps logging can't stop the worker from sending.
             let now = Instant::now();
-            let waiting = iter::from_fn(|| messages.try_recv().ok()).take(self.queue_capacity);
+            let waiting = messages.try_iter().take(self.queue_capacity);
             for message in first.into_iter().chain(waiting) {
                 if !self.handle(message, now) {
                     return;
