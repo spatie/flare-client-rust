@@ -525,7 +525,7 @@ mod tests {
 
     use super::*;
     use crate::config::OtlpProtocol;
-    use crate::test_support::{FakeTransport, json, log, serial, span};
+    use crate::test_support::{FakeTransport, json, json_attribute, log, serial, span};
     use crate::transport::{Request, Response, Signal, Transport, TransportError};
     use crate::worker::RetryPolicy;
 
@@ -556,11 +556,7 @@ mod tests {
     fn resource_attribute(transport: &FakeTransport, key: &str) -> Option<serde_json::Value> {
         let body = json(&transport.requests()[0]);
 
-        body["resourceLogs"][0]["resource"]["attributes"]
-            .as_array()?
-            .iter()
-            .find(|attribute| attribute["key"] == key)
-            .map(|attribute| attribute["value"].clone())
+        json_attribute(&body["resourceLogs"][0]["resource"], key).cloned()
     }
 
     fn content_type(request: &Request) -> Option<&str> {
@@ -775,10 +771,23 @@ mod tests {
         client.send_trace(vec![span()]);
 
         assert!(client.flush(WAIT));
-        let requests = transport.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].url, "https://ingress.test/v1/traces");
-        assert!(json(&requests[0])["resourceSpans"][0]["scopeSpans"][0]["spans"][0].is_object());
+        let urls: Vec<String> = transport
+            .requests()
+            .into_iter()
+            .map(|request| request.url)
+            .collect();
+        assert_eq!(urls, ["https://ingress.test/v1/traces"]);
+    }
+
+    #[test]
+    fn trace_requests_hold_the_spans() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_trace(vec![span()]);
+
+        assert!(client.flush(WAIT));
+        assert_eq!(transport.spans().len(), 1);
     }
 
     #[test]

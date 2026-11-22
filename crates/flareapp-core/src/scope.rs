@@ -576,6 +576,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::block_on;
 
     fn glow_names(scope: &Scope) -> Vec<&str> {
         scope.glows.iter().map(|glow| glow.name.as_str()).collect()
@@ -682,17 +683,6 @@ mod tests {
                 self.0 = true;
                 context.waker().wake_by_ref();
                 Poll::Pending
-            }
-        }
-    }
-
-    fn block_on<F: Future>(future: F) -> F::Output {
-        let mut future = std::pin::pin!(future);
-        let mut context = TaskContext::from_waker(std::task::Waker::noop());
-
-        loop {
-            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-                return output;
             }
         }
     }

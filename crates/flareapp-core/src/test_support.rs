@@ -5,14 +5,19 @@
 //! public API.
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "these helpers are only used in tests, where a panic is a clear failure"
 )]
 
 use std::collections::VecDeque;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::{Layer, Registry};
 
 use flareapp_otlp::{AnyValue, KeyValue, LogRecord, Severity, Span, SpanId, SpanKind, TraceId};
 
@@ -71,6 +76,30 @@ impl FakeTransport {
             .collect()
     }
 
+    /// Returns the spans of all trace requests received so far, from every batch,
+    /// in OTLP/JSON.
+    pub fn spans(&self) -> Vec<Value> {
+        self.bodies("/v1/traces")
+            .iter()
+            .flat_map(|body| list(&body["resourceSpans"]))
+            .flat_map(|resource| list(&resource["scopeSpans"]))
+            .flat_map(|scope| list(&scope["spans"]))
+            .cloned()
+            .collect()
+    }
+
+    /// Returns the log records of all log requests received so far, from every
+    /// batch, in OTLP/JSON.
+    pub fn log_records(&self) -> Vec<Value> {
+        self.bodies("/v1/logs")
+            .iter()
+            .flat_map(|body| list(&body["resourceLogs"]))
+            .flat_map(|resource| list(&resource["scopeLogs"]))
+            .flat_map(|scope| list(&scope["logRecords"]))
+            .cloned()
+            .collect()
+    }
+
     /// Returns a copy of all requests received so far.
     pub fn requests(&self) -> Vec<Request> {
         self.state.lock().unwrap().requests.clone()
@@ -107,6 +136,49 @@ impl Transport for FakeTransport {
 /// Parses the JSON body of a request.
 pub fn json(request: &Request) -> Value {
     serde_json::from_slice(&request.body).unwrap()
+}
+
+/// Returns the items of a JSON list, or no items when `value` is not a list.
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Returns the value of the attribute `key` of a span, a span event, a log record
+/// or a resource in OTLP/JSON, like `{"stringValue": "GET"}`.
+pub fn json_attribute<'a>(item: &'a Value, key: &str) -> Option<&'a Value> {
+    list(&item["attributes"])
+        .iter()
+        .find(|attribute| attribute["key"] == key)
+        .map(|attribute| &attribute["value"])
+}
+
+/// Returns an OTLP/JSON string value, like `{"stringValue": "GET"}`.
+pub fn string_value(text: &str) -> Value {
+    json!({ "stringValue": text })
+}
+
+/// Returns the first span named `name`. Fails with the list of spans when no span
+/// has that name.
+pub fn span_named<'a>(spans: &'a [Value], name: &str) -> &'a Value {
+    spans
+        .iter()
+        .find(|span| span["name"] == name)
+        .unwrap_or_else(|| panic!("no span named {name} in {spans:#?}"))
+}
+
+/// Polls `future` until it is ready, and returns its output.
+///
+/// The waker does nothing, so this function only suits futures that finish
+/// without waiting for I/O or a timer.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
 }
 
 /// Returns an info log record with `body` as its message.
@@ -185,6 +257,29 @@ pub fn run<C: FnOnce(Config) -> Config, W: FnOnce()>(configure: C, work: W) -> F
         .otlp_protocol(OtlpProtocol::HttpJson);
 
     run_with(configure(config), work)
+}
+
+/// Like [`run`], with traces on and with `layer` on a `tracing` subscriber.
+///
+/// Pass `flareapp_tracing::layer()` as `layer`. This crate cannot depend on
+/// `flareapp-tracing`, because `flareapp-tracing` depends on this crate.
+///
+/// The config sends every trace. `configure` runs after that, so it can change the
+/// sample rate. The subscriber is set for the current thread only, while `work`
+/// runs, so events on other threads do not reach the layer.
+pub fn run_traced<L, C, W>(layer: L, configure: C, work: W) -> FakeTransport
+where
+    L: Layer<Registry> + Send + Sync + 'static,
+    C: FnOnce(Config) -> Config,
+    W: FnOnce(),
+{
+    run(
+        |config| configure(config.traces_sample_rate(1.0)),
+        || {
+            let subscriber = tracing_subscriber::registry().with(layer);
+            tracing::subscriber::with_default(subscriber, work);
+        },
+    )
 }
 
 /// Like [`run`], for a config you made yourself, like one from `flareapp::config!`.
