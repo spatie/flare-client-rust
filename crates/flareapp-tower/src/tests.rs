@@ -243,6 +243,49 @@ fn request_spans_are_request_server_spans() {
     );
 }
 
+/// Sends a `PURGE` request, a method that OpenTelemetry does not know, and returns
+/// the request's span.
+fn unknown_method_span() -> Value {
+    let recorder = run(|| {
+        let mut service = layer().layer(ReportingHandler { status: 200 });
+        let request = Request::builder()
+            .method("PURGE")
+            .uri("/cache")
+            .body(())
+            .unwrap();
+        block_on(service.call(request)).unwrap();
+    });
+
+    recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone()
+}
+
+#[test]
+fn request_spans_with_an_unknown_method_are_named_http() {
+    let span = unknown_method_span();
+
+    assert_eq!(span["name"], "HTTP");
+}
+
+#[test]
+fn request_spans_with_an_unknown_method_have_the_method_other() {
+    let span = unknown_method_span();
+
+    assert_eq!(
+        attribute(&span, "http.request.method"),
+        Some(&json!({ "stringValue": "_OTHER" }))
+    );
+}
+
+#[test]
+fn request_spans_with_an_unknown_method_keep_the_original_method() {
+    let span = unknown_method_span();
+
+    assert_eq!(
+        attribute(&span, "http.request.method_original"),
+        Some(&json!({ "stringValue": "PURGE" }))
+    );
+}
+
 #[test]
 fn other_services_have_no_route_or_framework_on_the_span() {
     let span = request_span(200);

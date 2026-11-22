@@ -25,6 +25,7 @@ use tracing::Instrument;
 use tracing::field::Empty;
 
 use flareapp_tracing::SpanExt;
+use flareapp_web::{OTHER, known_method};
 
 /// A `reqwest-middleware` middleware that adds a span and a `traceparent` header to
 /// every call.
@@ -84,20 +85,6 @@ impl Middleware for TracePropagation {
         }
 
         result
-    }
-}
-
-/// The value OpenTelemetry uses for a method or an error type it doesn't know.
-const OTHER: &str = "_OTHER";
-
-/// Returns the method as OpenTelemetry names it: one of the methods of RFC 9110
-/// and RFC 5789, or `_OTHER`. Custom methods would make many span names.
-fn known_method(method: &str) -> &str {
-    match method {
-        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" => {
-            method
-        }
-        _ => OTHER,
     }
 }
 
