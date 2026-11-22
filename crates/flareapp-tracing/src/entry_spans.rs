@@ -21,7 +21,7 @@ use flareapp_otlp::SpanKind;
 use crate::spans::parse_kind;
 
 /// The fields of a span that decide its entry point.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct EntryFields {
     /// The name of the span, like `handle_order_message` for an `#[instrument]`
     /// function.
@@ -52,10 +52,10 @@ impl EntryFields {
     /// That check reads no values, so other spans cost almost nothing.
     pub(crate) fn read(attributes: &Attributes<'_>) -> Option<Self> {
         let metadata = attributes.metadata();
-        let fields = metadata.fields();
-        fields
-            .field("otel.kind")
-            .or_else(|| fields.field("flare.span_type"))?;
+        let field_set = metadata.fields();
+        if field_set.field("otel.kind").is_none() && field_set.field("flare.span_type").is_none() {
+            return None;
+        }
 
         let mut fields = Self {
             name: metadata.name(),
@@ -67,7 +67,7 @@ impl EntryFields {
     }
 
     /// Returns every field next to the name of the span field it reads. This is
-    /// the one list of fields: `set`, `merge` and `is_empty` all use it.
+    /// the one list of fields: `set` and `merge` both use it.
     fn slots(&mut self) -> [(&'static str, &mut Option<String>); 9] {
         [
             ("otel.name", &mut self.otel_name),
@@ -83,8 +83,13 @@ impl EntryFields {
     }
 
     /// Returns `true` when no field was set.
-    fn is_empty(&mut self) -> bool {
-        self.slots().iter().all(|(_, slot)| slot.is_none())
+    fn is_empty(&self) -> bool {
+        let empty = Self {
+            name: self.name,
+            ..Self::default()
+        };
+
+        *self == empty
     }
 
     /// Copies the fields that `other` has set over the fields of this value.
@@ -136,9 +141,9 @@ impl EntryFields {
     /// value is the queue it came from.
     fn queue(&self) -> EntryPoint {
         let name = self.span_name();
-        let job = self.destination.as_deref().unwrap_or(name);
+        let queue = self.destination.as_deref().unwrap_or(name);
 
-        EntryPoint::queue(job).handler_identifier(name)
+        EntryPoint::queue(queue).handler_identifier(name)
     }
 
     /// Returns `otel.name` when the span sets it, and the name of the span
