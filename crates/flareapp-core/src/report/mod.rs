@@ -40,13 +40,24 @@ enum SpanLookup {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReportId(u128);
 
+/// The 4 bits of a UUID that hold its version.
+const UUID_VERSION_BITS: u128 = 0xf << 76;
+
+/// Version 4 in the version bits: a UUID made of random bits.
+const UUID_VERSION_4: u128 = 0x4 << 76;
+
+/// The 2 bits of a UUID that hold its variant.
+const UUID_VARIANT_BITS: u128 = 0x3 << 62;
+
+/// The variant `10` in the variant bits: the standard UUID layout of RFC 9562.
+const UUID_VARIANT_STANDARD: u128 = 0x2 << 62;
+
 impl ReportId {
     /// Creates a random version 4 UUID.
     fn random() -> Self {
-        let mut id = fastrand::u128(..);
-        // Set the version (4) and the variant bits that make this a valid UUID v4.
-        id = (id & !(0xf << 76)) | (0x4 << 76);
-        id = (id & !(0x3 << 62)) | (0x2 << 62);
+        let id = fastrand::u128(..);
+        let id = (id & !UUID_VERSION_BITS) | UUID_VERSION_4;
+        let id = (id & !UUID_VARIANT_BITS) | UUID_VARIANT_STANDARD;
 
         Self(id)
     }
