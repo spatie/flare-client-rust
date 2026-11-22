@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use serde_json::Value;
 use sqlx::sqlite::SqlitePoolOptions;
 use tracing::Instrument;
 use tracing::span::Id;
@@ -96,16 +95,7 @@ fn every_trace_keeps_its_query_span_under_load() {
         },
     );
 
-    let spans: Vec<Value> = transport
-        .bodies("/v1/traces")
-        .iter()
-        .flat_map(|body| {
-            body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect();
+    let spans = transport.spans();
 
     // Per trace: the number of root spans and of query spans.
     let mut traces: HashMap<String, (usize, usize)> = HashMap::new();

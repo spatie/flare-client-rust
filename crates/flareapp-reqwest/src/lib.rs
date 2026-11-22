@@ -138,9 +138,8 @@ mod tests {
 
     use reqwest_middleware::ClientWithMiddleware;
     use serde_json::{Value, json};
-    use tracing_subscriber::prelude::*;
 
-    use flareapp_core::test_support;
+    use flareapp_core::test_support::{self, json_attribute, string_value};
 
     use super::*;
 
@@ -186,39 +185,24 @@ mod tests {
     /// Starts the Flare client with tracing, runs `call` inside a `checkout` span,
     /// and returns the spans that the Flare client sent.
     fn run<F: Future<Output = ()>>(call: F) -> Vec<Value> {
-        let transport = test_support::run(
-            |config| config.traces_sample_rate(1.0),
+        let transport = test_support::run_traced(
+            flareapp_tracing::layer(),
+            |config| config,
             || {
-                let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-                tracing::subscriber::with_default(subscriber, || {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .unwrap()
-                        .block_on(call.instrument(tracing::info_span!("checkout")));
-                });
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(call.instrument(tracing::info_span!("checkout")));
             },
         );
 
-        let body = &transport.bodies("/v1/traces")[0];
-
-        body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-            .as_array()
-            .unwrap()
-            .clone()
+        transport.spans()
     }
 
     /// Returns the span of the outgoing call, a client span.
     fn call_span(spans: &[Value]) -> &Value {
         spans.iter().find(|span| span["kind"] == 3).unwrap()
-    }
-
-    fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-        span["attributes"]
-            .as_array()?
-            .iter()
-            .find(|attribute| attribute["key"] == key)
-            .map(|attribute| &attribute["value"])
     }
 
     #[test]
@@ -239,21 +223,21 @@ mod tests {
         assert_eq!(call["name"], "GET");
         assert_eq!(call["parentSpanId"], root["spanId"]);
         assert_eq!(
-            attribute(call, "server.address"),
-            Some(&json!({ "stringValue": "127.0.0.1" }))
+            json_attribute(call, "server.address"),
+            Some(&string_value("127.0.0.1"))
         );
         let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
         assert_eq!(
-            attribute(call, "server.port"),
+            json_attribute(call, "server.port"),
             Some(&json!({ "intValue": port }))
         );
-        assert_eq!(attribute(call, "error.type"), None);
+        assert_eq!(json_attribute(call, "error.type"), None);
         assert_eq!(
-            attribute(call, "flare.span_type"),
-            Some(&json!({ "stringValue": "http_client" }))
+            json_attribute(call, "flare.span_type"),
+            Some(&string_value("http_client"))
         );
         assert_eq!(
-            attribute(call, "http.response.status_code"),
+            json_attribute(call, "http.response.status_code"),
             Some(&json!({ "intValue": 200 }))
         );
     }
@@ -308,7 +292,7 @@ mod tests {
             server.join().unwrap();
         });
 
-        let url = attribute(call_span(&spans), "url.full").unwrap()["stringValue"]
+        let url = json_attribute(call_span(&spans), "url.full").unwrap()["stringValue"]
             .as_str()
             .unwrap();
         assert_eq!(url.split_once('@').unwrap().0, "http://REDACTED:REDACTED");
@@ -329,8 +313,8 @@ mod tests {
         let call = call_span(&spans);
         assert_eq!(call["status"]["code"], 2);
         assert_eq!(
-            attribute(call, "error.type"),
-            Some(&json!({ "stringValue": "503" }))
+            json_attribute(call, "error.type"),
+            Some(&string_value("503"))
         );
     }
 
@@ -345,8 +329,8 @@ mod tests {
         let call = call_span(&spans);
         assert_eq!(call["status"]["code"], 2);
         assert_eq!(
-            attribute(call, "error.type"),
-            Some(&json!({ "stringValue": "404" }))
+            json_attribute(call, "error.type"),
+            Some(&string_value("404"))
         );
     }
 
@@ -362,12 +346,12 @@ mod tests {
         let call = call_span(&spans);
         assert_eq!(call["name"], "HTTP");
         assert_eq!(
-            attribute(call, "http.request.method"),
-            Some(&json!({ "stringValue": "_OTHER" }))
+            json_attribute(call, "http.request.method"),
+            Some(&string_value("_OTHER"))
         );
         assert_eq!(
-            attribute(call, "http.request.method_original"),
-            Some(&json!({ "stringValue": "PURGE" }))
+            json_attribute(call, "http.request.method_original"),
+            Some(&string_value("PURGE"))
         );
     }
 
@@ -396,8 +380,8 @@ mod tests {
         let call = call_span(&spans);
         assert_eq!(call["status"]["code"], 2);
         assert_eq!(
-            attribute(call, "error.type"),
-            Some(&json!({ "stringValue": "connect" }))
+            json_attribute(call, "error.type"),
+            Some(&string_value("connect"))
         );
     }
 }

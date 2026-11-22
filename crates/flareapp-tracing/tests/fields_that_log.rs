@@ -6,10 +6,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support;
+use flareapp_core::test_support::{self, json_attribute, span_named, string_value};
 
 /// A value whose `Display` logs, like a type that logs a cache miss.
 struct LogsWhenShown;
@@ -50,20 +49,13 @@ fn span_fields_that_log_do_not_hang() {
         },
     );
 
-    let body = &transport.bodies("/v1/traces")[0];
-    let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-        .as_array()
-        .unwrap();
+    let spans = transport.spans();
     for name in ["payment", "refund"] {
-        let span = spans.iter().find(|span| span["name"] == name).unwrap();
-        assert_eq!(value_of(span), Some(&json!({ "stringValue": "value" })));
+        let span = span_named(&spans, name);
+        assert_eq!(
+            json_attribute(span, "value"),
+            Some(&string_value("value")),
+            "{name}"
+        );
     }
-}
-
-fn value_of(span: &Value) -> Option<&Value> {
-    span["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["key"] == "value")
-        .map(|attribute| &attribute["value"])
 }

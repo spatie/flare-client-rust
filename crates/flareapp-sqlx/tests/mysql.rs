@@ -17,7 +17,9 @@ use serde_json::json;
 use sqlx::MySql;
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
 
-use support::{assert_failed_with, attribute, only_span, text};
+use flareapp_core::test_support::{json_attribute, string_value};
+
+use support::{assert_failed_with, only_span};
 
 const URL: &str = "FLARE_TEST_MYSQL_URL";
 
@@ -44,21 +46,24 @@ fn queries_name_the_database_and_the_server() {
 
     let options = MySqlConnectOptions::from_str(&support::url(URL)).unwrap();
     let query = only_span(&spans, "SELECT ? UNION ALL SELECT ?");
-    assert_eq!(attribute(query, "db.system.name"), Some(&text("mysql")));
     assert_eq!(
-        attribute(query, "db.namespace"),
-        options.get_database().map(text).as_ref()
+        json_attribute(query, "db.system.name"),
+        Some(&string_value("mysql"))
     );
     assert_eq!(
-        attribute(query, "server.address"),
-        Some(&text(options.get_host()))
+        json_attribute(query, "db.namespace"),
+        options.get_database().map(string_value).as_ref()
     );
     assert_eq!(
-        attribute(query, "server.port"),
+        json_attribute(query, "server.address"),
+        Some(&string_value(options.get_host()))
+    );
+    assert_eq!(
+        json_attribute(query, "server.port"),
         Some(&json!({ "intValue": options.get_port() }))
     );
     assert_eq!(
-        attribute(query, "db.response.returned_rows"),
+        json_attribute(query, "db.response.returned_rows"),
         Some(&json!({ "intValue": 2 }))
     );
     assert_eq!(query["status"]["code"], 0);
@@ -108,8 +113,8 @@ fn queries_in_a_transaction_are_traced() {
     assert_eq!(inserts.len(), 2, "{spans:#?}");
     assert_eq!(inserts[0]["status"]["code"], 0);
     assert_eq!(
-        attribute(inserts[0], "db.system.name"),
-        Some(&text("mysql"))
+        json_attribute(inserts[0], "db.system.name"),
+        Some(&string_value("mysql"))
     );
     // 23000 is "integrity constraint violation", which MySQL uses for duplicates.
     assert_failed_with(inserts[1], "23000");

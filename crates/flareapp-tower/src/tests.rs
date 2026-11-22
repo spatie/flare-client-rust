@@ -1,26 +1,11 @@
 use std::convert::Infallible;
-use std::task::Waker;
 
 use serde_json::{Value, json};
-use tracing_subscriber::prelude::*;
 
 use flareapp_core::Report;
-use flareapp_core::test_support::{self, FakeTransport};
+use flareapp_core::test_support::{self, FakeTransport, block_on, json_attribute, string_value};
 
 use super::*;
-
-/// Polls a future until it is ready. This loop is enough for these tests, because
-/// their futures never wait.
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
-
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-    }
-}
 
 /// Starts the Flare client with a recording transport and a tracing subscriber
 /// with the Flare layer, and runs `work`.
@@ -34,13 +19,7 @@ where
     C: FnOnce(flareapp_core::Config) -> flareapp_core::Config,
     W: FnOnce(),
 {
-    test_support::run(
-        |config| configure(config.traces_sample_rate(1.0)),
-        || {
-            let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-            tracing::subscriber::with_default(subscriber, work);
-        },
-    )
+    test_support::run_traced(flareapp_tracing::layer(), configure, work)
 }
 
 /// A handler that reports an error while it runs, and answers with `status`.
@@ -135,14 +114,6 @@ fn request() -> Request<()> {
         .unwrap()
 }
 
-fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-    span["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["key"] == key)
-        .map(|attribute| &attribute["value"])
-}
-
 /// Sends `request()` to a handler that reports an error and answers with `status`,
 /// and returns the attributes of the error report.
 fn report_attributes(status: u16) -> Value {
@@ -162,7 +133,7 @@ fn request_span(status: u16) -> Value {
         block_on(service.call(request())).unwrap();
     });
 
-    recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone()
+    recorder.spans().remove(0)
 }
 
 #[test]
@@ -293,8 +264,8 @@ fn request_spans_are_request_server_spans() {
     assert_eq!(span["name"], "GET");
     assert_eq!(span["kind"], 2);
     assert_eq!(
-        attribute(&span, "flare.span_type"),
-        Some(&json!({ "stringValue": "request" }))
+        json_attribute(&span, "flare.span_type"),
+        Some(&string_value("request"))
     );
 }
 
@@ -311,7 +282,7 @@ fn unknown_method_span() -> Value {
         block_on(service.call(request)).unwrap();
     });
 
-    recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone()
+    recorder.spans().remove(0)
 }
 
 #[test]
@@ -326,8 +297,8 @@ fn request_spans_with_an_unknown_method_have_the_method_other() {
     let span = unknown_method_span();
 
     assert_eq!(
-        attribute(&span, "http.request.method"),
-        Some(&json!({ "stringValue": "_OTHER" }))
+        json_attribute(&span, "http.request.method"),
+        Some(&string_value("_OTHER"))
     );
 }
 
@@ -336,8 +307,8 @@ fn request_spans_with_an_unknown_method_keep_the_original_method() {
     let span = unknown_method_span();
 
     assert_eq!(
-        attribute(&span, "http.request.method_original"),
-        Some(&json!({ "stringValue": "PURGE" }))
+        json_attribute(&span, "http.request.method_original"),
+        Some(&string_value("PURGE"))
     );
 }
 
@@ -347,8 +318,8 @@ fn other_services_have_no_route_or_framework_on_the_span() {
 
     assert_eq!(
         (
-            attribute(&span, "http.route"),
-            attribute(&span, "flare.framework.name")
+            json_attribute(&span, "http.route"),
+            json_attribute(&span, "flare.framework.name")
         ),
         (None, None)
     );
@@ -359,12 +330,12 @@ fn request_spans_get_the_url_as_web_entry_point() {
     let span = request_span(200);
 
     assert_eq!(
-        attribute(&span, "flare.entry_point.type"),
-        Some(&json!({ "stringValue": "web" }))
+        json_attribute(&span, "flare.entry_point.type"),
+        Some(&string_value("web"))
     );
     assert_eq!(
-        attribute(&span, "flare.entry_point.value"),
-        Some(&json!({ "stringValue": "http://shop.test/users/7?tab=orders" }))
+        json_attribute(&span, "flare.entry_point.value"),
+        Some(&string_value("http://shop.test/users/7?tab=orders"))
     );
 }
 
@@ -375,10 +346,10 @@ fn request_spans_get_the_entry_point_a_handler_sets_on_the_scope() {
         block_on(service.call(request())).unwrap();
     });
 
-    let span = &recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    let span = &recorder.spans()[0];
     assert_eq!(
-        attribute(span, "flare.entry_point.handler.identifier"),
-        Some(&json!({ "stringValue": "query GetUser" }))
+        json_attribute(span, "flare.entry_point.handler.identifier"),
+        Some(&string_value("query GetUser"))
     );
 }
 
@@ -387,8 +358,8 @@ fn request_spans_without_a_route_are_listed_under_the_method_and_path() {
     let span = request_span(200);
 
     assert_eq!(
-        attribute(&span, "flare.entry_point.handler.identifier"),
-        Some(&json!({ "stringValue": "GET /users/7" }))
+        json_attribute(&span, "flare.entry_point.handler.identifier"),
+        Some(&string_value("GET /users/7"))
     );
 }
 
@@ -397,8 +368,8 @@ fn request_spans_get_the_user_agent() {
     let span = request_span(200);
 
     assert_eq!(
-        attribute(&span, "user_agent.original"),
-        Some(&json!({ "stringValue": "curl/8.0" }))
+        json_attribute(&span, "user_agent.original"),
+        Some(&string_value("curl/8.0"))
     );
 }
 
@@ -407,12 +378,12 @@ fn request_spans_get_the_request_headers() {
     let span = request_span(200);
 
     assert_eq!(
-        attribute(&span, "http.request.header.user-agent"),
-        Some(&json!({ "arrayValue": { "values": [{ "stringValue": "curl/8.0" }] } }))
+        json_attribute(&span, "http.request.header.user-agent"),
+        Some(&json!({ "arrayValue": { "values": [string_value("curl/8.0")] } }))
     );
     assert_eq!(
-        attribute(&span, "http.request.header.authorization"),
-        Some(&json!({ "arrayValue": { "values": [{ "stringValue": "<CENSORED>" }] } }))
+        json_attribute(&span, "http.request.header.authorization"),
+        Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED>")] } }))
     );
 }
 
@@ -421,7 +392,7 @@ fn server_errors_mark_the_span_as_failed() {
     let span = request_span(500);
 
     assert_eq!(
-        attribute(&span, "http.response.status_code"),
+        json_attribute(&span, "http.response.status_code"),
         Some(&json!({ "intValue": 500 }))
     );
     assert_eq!(span["status"]["code"], 2);
@@ -441,8 +412,8 @@ fn errors_mark_the_span_as_failed() {
         assert!(block_on(service.call(request())).is_err());
     });
 
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    let spans = recorder.spans();
+    let span = &spans[0];
     assert_eq!(span["status"]["code"], 2);
 }
 
@@ -495,8 +466,8 @@ fn axum_apps_set_the_framework_on_the_resource() {
     let resource = &traces[0]["resourceSpans"][0]["resource"];
 
     assert_eq!(
-        attribute(resource, "flare.framework.name"),
-        Some(&json!({ "stringValue": "axum" }))
+        json_attribute(resource, "flare.framework.name"),
+        Some(&string_value("axum"))
     );
 }
 
@@ -509,7 +480,7 @@ fn other_services_leave_the_resource_framework_empty() {
     .bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
 
-    assert_eq!(attribute(resource, "flare.framework.name"), None);
+    assert_eq!(json_attribute(resource, "flare.framework.name"), None);
 }
 
 #[cfg(feature = "axum")]
@@ -554,11 +525,11 @@ fn axum_connect_info_becomes_the_client_address() {
 
     let report = &recorder.bodies("/v1/errors")[0]["attributes"];
     assert_eq!(report["client.address"], "192.0.2.1");
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    let spans = recorder.spans();
+    let span = &spans[0];
     assert_eq!(
-        attribute(span, "client.address"),
-        Some(&json!({ "stringValue": "192.0.2.1" }))
+        json_attribute(span, "client.address"),
+        Some(&string_value("192.0.2.1"))
     );
 }
 
@@ -573,7 +544,7 @@ fn client_addresses_can_be_censored() {
         report["http.request.headers"]["x-forwarded-for"],
         "<CENSORED>"
     );
-    let traces = recorder.bodies("/v1/traces");
-    let span = &traces[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
-    assert_eq!(attribute(span, "client.address"), None);
+    let spans = recorder.spans();
+    let span = &spans[0];
+    assert_eq!(json_attribute(span, "client.address"), None);
 }

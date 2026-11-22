@@ -3,11 +3,10 @@
 //! `cargo test -p flareapp-sqlx --all-features -- --ignored`, with
 //! `FLARE_TEST_POSTGRES_URL` and `FLARE_TEST_MYSQL_URL` set.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tracing::Instrument;
-use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support;
+use flareapp_core::test_support::{self, json_attribute, string_value};
 use flareapp_sqlx::{Pool, TracedDatabase};
 
 /// Returns the URL of the test database in the environment variable `name`.
@@ -25,36 +24,25 @@ where
     W: FnOnce(Pool<DB>) -> F,
     F: Future<Output = ()>,
 {
-    let transport = test_support::run(
-        |config| config.traces_sample_rate(1.0),
+    let transport = test_support::run_traced(
+        flareapp_tracing::layer(),
+        |config| config,
         || {
-            let subscriber = tracing_subscriber::registry().with(flareapp_tracing::layer());
-            tracing::subscriber::with_default(subscriber, || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                runtime.block_on(async {
-                    let pool = Pool::from(connect.await);
-                    work(pool.clone())
-                        .instrument(tracing::info_span!("checkout"))
-                        .await;
-                    pool.inner().close().await;
-                });
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let pool = Pool::from(connect.await);
+                work(pool.clone())
+                    .instrument(tracing::info_span!("checkout"))
+                    .await;
+                pool.inner().close().await;
             });
         },
     );
 
-    transport
-        .bodies("/v1/traces")
-        .iter()
-        .flat_map(|body| {
-            body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect()
+    transport.spans()
 }
 
 /// Returns the only span named `name`. Fails when there is none, or more than
@@ -66,28 +54,19 @@ pub(crate) fn only_span<'a>(spans: &'a [Value], name: &str) -> &'a Value {
     named[0]
 }
 
-pub(crate) fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-    span["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["key"] == key)
-        .map(|attribute| &attribute["value"])
-}
-
-pub(crate) fn text(value: &str) -> Value {
-    json!({ "stringValue": value })
-}
-
 /// Checks that `span` is a failed query with the SQLSTATE `code`.
 pub(crate) fn assert_failed_with(span: &Value, code: &str) {
     assert_eq!(span["status"]["code"], 2);
-    assert_eq!(attribute(span, "error.type"), Some(&text(code)));
     assert_eq!(
-        attribute(span, "db.response.status_code"),
-        Some(&text(code))
+        json_attribute(span, "error.type"),
+        Some(&string_value(code))
     );
     assert_eq!(
-        attribute(&span["events"][0], "exception.type"),
-        Some(&text("Database"))
+        json_attribute(span, "db.response.status_code"),
+        Some(&string_value(code))
+    );
+    assert_eq!(
+        json_attribute(&span["events"][0], "exception.type"),
+        Some(&string_value("Database"))
     );
 }

@@ -5,20 +5,16 @@
 //! only with a global subscriber.
 
 #![cfg(feature = "sqlite")]
-#![expect(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "a panic is a clear failure in a test"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic is a clear failure in a test")]
 
 use std::sync::OnceLock;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::sqlite::SqlitePoolOptions;
 use tracing::Instrument;
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support::{self, FakeTransport};
+use flareapp_core::test_support::{self, FakeTransport, json_attribute, string_value};
 
 const WRAPPED: &str = "SELECT name FROM users WHERE id = ?";
 const UNWRAPPED: &str = "SELECT id FROM users";
@@ -68,32 +64,12 @@ fn transport() -> &'static FakeTransport {
     })
 }
 
-fn spans() -> Vec<Value> {
-    transport()
-        .bodies("/v1/traces")
-        .iter()
-        .flat_map(|body| {
-            body["resourceSpans"][0]["scopeSpans"][0]["spans"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect()
-}
-
 fn spans_named(name: &str) -> Vec<Value> {
-    spans()
+    transport()
+        .spans()
         .into_iter()
         .filter(|span| span["name"] == name)
         .collect()
-}
-
-fn attribute<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-    span["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["key"] == key)
-        .map(|attribute| &attribute["value"])
 }
 
 #[test]
@@ -102,8 +78,8 @@ fn wrapped_queries_get_one_span() {
 
     assert_eq!(spans.len(), 1, "{spans:#?}");
     assert_eq!(
-        attribute(&spans[0], "db.system.name"),
-        Some(&json!({ "stringValue": "sqlite" }))
+        json_attribute(&spans[0], "db.system.name"),
+        Some(&string_value("sqlite"))
     );
 }
 
@@ -113,32 +89,21 @@ fn unwrapped_queries_still_become_query_spans() {
 
     assert_eq!(spans.len(), 1, "{spans:#?}");
     assert_eq!(
-        attribute(&spans[0], "flare.span_type"),
-        Some(&json!({ "stringValue": "query" }))
+        json_attribute(&spans[0], "flare.span_type"),
+        Some(&string_value("query"))
     );
-    assert_eq!(attribute(&spans[0], "db.system.name"), None);
+    assert_eq!(json_attribute(&spans[0], "db.system.name"), None);
 }
 
 #[test]
 fn the_log_of_a_wrapped_query_belongs_to_its_span() {
     let span = &spans_named(WRAPPED)[0];
-    let records: Vec<Value> = transport()
-        .bodies("/v1/logs")
-        .iter()
-        .flat_map(|body| {
-            body["resourceLogs"][0]["scopeLogs"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .flat_map(|scope| scope["logRecords"].as_array().cloned().unwrap_or_default())
-        .collect();
+    let records = transport().log_records();
 
     let record = records
         .iter()
         .find(|record| {
-            attribute(record, "summary")
-                .is_some_and(|summary| summary["stringValue"] == "SELECT name FROM users …")
+            json_attribute(record, "summary") == Some(&string_value("SELECT name FROM users …"))
         })
         .unwrap_or_else(|| panic!("no log of the query in {records:#?}"));
     assert_eq!(record["spanId"], span["spanId"]);
