@@ -6,6 +6,7 @@
 //! closes late, on that thread. Without entering, the log event of sqlx comes in
 //! the parent span, so the span tells the layer which SQL it runs.
 
+use std::mem;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
@@ -55,8 +56,7 @@ fn query_span(database: &DatabaseAttributes, sql: &str) -> Span {
 struct SplitQuery<DB: Database> {
     sql: SqlStr,
     statement: Option<DB::Statement>,
-    /// `None` after sqlx took the arguments.
-    arguments: Option<Result<Option<DB::Arguments>, BoxDynError>>,
+    arguments: Result<Option<DB::Arguments>, BoxDynError>,
     persistent: bool,
 }
 
@@ -72,7 +72,7 @@ impl<DB: Database> SplitQuery<DB> {
         Self {
             sql,
             statement,
-            arguments: Some(arguments),
+            arguments,
             persistent,
         }
     }
@@ -94,7 +94,7 @@ impl<DB: Database> Execute<'_, DB> for SplitQuery<DB> {
     }
 
     fn take_arguments(&mut self) -> Result<Option<DB::Arguments>, BoxDynError> {
-        self.arguments.take().unwrap_or(Ok(None))
+        mem::replace(&mut self.arguments, Ok(None))
     }
 
     fn persistent(&self) -> bool {
