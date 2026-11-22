@@ -558,7 +558,7 @@ impl Api for UreqApi {
 
         Ok(HttpResponse {
             status: response.status().as_u16(),
-            body: response.body_mut().read_to_string().unwrap_or_default(),
+            body: response.body_mut().read_to_string()?,
         })
     }
 
