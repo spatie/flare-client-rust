@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
 
-use flareapp_otlp::{AnyValue, Resource};
+use flareapp_otlp::{AnyValue, KeyValue, Resource};
 
 use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report, ResolvedReport};
 use crate::entry_point::EntryPoint;
@@ -189,7 +189,7 @@ fn breadcrumb_event(breadcrumb: &Breadcrumb) -> EventPayload {
     );
     attributes.insert(
         "log.context".to_owned(),
-        to_object(breadcrumb.context.clone()),
+        to_object(fields_to_json(&breadcrumb.fields)),
     );
 
     EventPayload {
@@ -280,6 +280,15 @@ fn insert_user_attributes(attributes: &mut Map<String, Value>, user: &User) {
 
 fn to_object(map: BTreeMap<String, Value>) -> Value {
     Value::Object(map.into_iter().collect())
+}
+
+/// Turns the fields of a log line into a JSON context, sorted by name. When two
+/// fields have the same name, the last field wins.
+pub(crate) fn fields_to_json(fields: &[KeyValue]) -> BTreeMap<String, Value> {
+    fields
+        .iter()
+        .map(|field| (field.key.to_string(), to_json(&field.value)))
+        .collect()
 }
 
 /// Converts an OTLP attribute value to a plain JSON value.
@@ -580,7 +589,7 @@ mod tests {
             breadcrumbs: VecDeque::from([Breadcrumb {
                 message: "payment declined".to_owned(),
                 level: Level::Warning,
-                context: BTreeMap::from([("order_id".to_owned(), json!(7))]),
+                fields: vec![KeyValue::new("order_id", 7_i64)],
                 time_unix_nano: 2,
             }]),
             ..Scope::default()
@@ -653,7 +662,7 @@ mod tests {
         let breadcrumb = Breadcrumb {
             message: "x".repeat(10_000),
             level: Level::Info,
-            context: BTreeMap::new(),
+            fields: Vec::new(),
             time_unix_nano: 1,
         };
         let scope = Scope {

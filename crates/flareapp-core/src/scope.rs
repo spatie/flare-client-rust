@@ -19,7 +19,7 @@ use std::task::{Context as TaskContext, Poll};
 use pin_project_lite::pin_project;
 use serde_json::Value;
 
-use flareapp_otlp::now_unix_nanos;
+use flareapp_otlp::{KeyValue, now_unix_nanos};
 
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
@@ -102,7 +102,9 @@ pub(crate) struct Glow {
 pub(crate) struct Breadcrumb {
     pub(crate) message: String,
     pub(crate) level: Level,
-    pub(crate) context: BTreeMap<String, Value>,
+    /// The fields of the log line. The encoder turns them into the JSON context of
+    /// the breadcrumb. That work runs on the worker thread, not on the app thread.
+    pub(crate) fields: Vec<KeyValue>,
     /// When the log line was written, in nanoseconds since the Unix epoch.
     pub(crate) time_unix_nano: u64,
 }
@@ -365,16 +367,12 @@ pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) 
 
 /// Records a log line as a breadcrumb in the current scope. The logging
 /// integrations call this function. Error reports then show the line on their
-/// timeline.
-pub fn add_log_breadcrumb<M: Into<String>>(
-    message: M,
-    level: Level,
-    context: BTreeMap<String, Value>,
-) {
+/// timeline, with `fields` as the context of the line.
+pub fn add_log_breadcrumb<M: Into<String>>(message: M, level: Level, fields: Vec<KeyValue>) {
     let breadcrumb = Breadcrumb {
         message: message.into(),
         level,
-        context,
+        fields,
         time_unix_nano: now_unix_nanos(),
     };
 
@@ -636,7 +634,7 @@ mod tests {
             scope.add_breadcrumb(Breadcrumb {
                 message: index.to_string(),
                 level: Level::Info,
-                context: BTreeMap::new(),
+                fields: Vec::new(),
                 time_unix_nano: 0,
             });
         }
