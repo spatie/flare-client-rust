@@ -1,27 +1,14 @@
-//! The entry point of a report, log or trace: what started the work, as Flare
-//! wants to know it.
+//! The entry point of a report, log or trace: the web request, command or job
+//! that started the work.
 //!
 //! Flare groups and filters by entry point, and only accepts three kinds: web
 //! requests, commands and queued jobs. [`EntryPoint`] turns one of them into the
 //! `flare.entry_point.*` attributes.
 //!
-//! The entry point of a piece of work comes from one of four places, in this
-//! order:
-//!
-//! 1. The innermost nested scope that has one, set with
-//!    [`Scope::set_entry_point`](crate::Scope::set_entry_point) inside
-//!    [`with_scope`](crate::with_scope) or
-//!    [`ScopeFutureExt::with_flare_scope`](crate::ScopeFutureExt::with_flare_scope).
-//!    The web integrations do this for each request.
-//! 2. The closest `tracing` span around the work that describes one: the `server`
-//!    span of a request, the `consumer` span of a job, or a span with
-//!    `flare.span_type = "command"`. The `tracing` integration stores it on the
-//!    span as a [`SpanEntryPoint`].
-//! 3. The app-wide scope, set with [`configure_scope`](crate::configure_scope).
-//! 4. The command line of the process.
-//!
-//! The app-wide scope comes after the spans on purpose: a command that names
-//! itself there still files each job it runs under that job.
+//! The docs of [`EntryPoint`] list the four places that an entry point comes
+//! from, and their order. `EntryPoint::pick` applies that order, and all code that
+//! resolves an entry point calls it. The `tracing` integration stores the entry
+//! point of a span as a [`SpanEntryPoint`].
 
 use std::borrow::Cow;
 
@@ -39,7 +26,31 @@ const BINARY_HANDLER_TYPE: &str = "rust_binary";
 pub(crate) const COMMAND_HANDLER_TYPE: &str = "rust_command";
 
 /// What started the work that a report, log or trace belongs to: a web request, a
-/// command, or a queued job. Flare requires one, and groups and filters by it.
+/// command, or a queued job. Flare requires an entry point, and groups and
+/// filters by it.
+///
+/// # Where the entry point comes from
+///
+/// The Flare client looks for the entry point of a piece of work in four places,
+/// in this order. The first place that has an entry point wins.
+///
+/// 1. The innermost nested scope that has an entry point. A nested scope is the
+///    scope that [`with_scope`](crate::with_scope) or
+///    [`ScopeFutureExt::with_flare_scope`](crate::ScopeFutureExt::with_flare_scope)
+///    adds for one piece of work. Set the entry point there with
+///    [`Scope::set_entry_point`](crate::Scope::set_entry_point). The web
+///    integrations do this for each request.
+/// 2. The closest `tracing` span around the work that has an entry point: the
+///    `server` span of a request, the `consumer` span of a job, or a span with
+///    `flare.span_type = "command"`. The `tracing` integration reads the entry
+///    point from the fields of the span.
+/// 3. The app-wide scope, set with [`configure_scope`](crate::configure_scope)
+///    outside a nested scope.
+/// 4. The command line of the process, from [`EntryPoint::current_process`].
+///
+/// The app-wide scope comes after the spans on purpose. A worker command can set
+/// its own entry point in the app-wide scope. Each job that the worker runs still
+/// gets the entry point of its job span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct EntryPoint {
@@ -86,11 +97,14 @@ impl EntryPoint {
         Self::new(EntryPointKind::Queue, job.into())
     }
 
-    /// Creates a command entry point with the command line of this process. It is
-    /// the entry point of work outside a request, job or command.
+    /// Creates a command entry point with the command line of this process. The
+    /// Flare client uses this entry point for work outside a request, job or
+    /// command.
     ///
-    /// Use it to name the command when your app can't use a command span, like a
-    /// subcommand:
+    /// # Examples
+    ///
+    /// When your app cannot use a command span, name the command on the app-wide
+    /// scope, for example after it reads the name of a subcommand:
     ///
     /// ```
     /// use flareapp_core::EntryPoint;
@@ -103,12 +117,13 @@ impl EntryPoint {
         Self::cli(crate::command_line())
     }
 
-    /// Picks the entry point of a piece of work from the given sources, in this
-    /// order: the innermost `nested` scope, the closest `tracing` span, the
-    /// `global` app-wide scope, and else the command line of this process.
+    /// Picks the entry point of a piece of work, in the order of the
+    /// [`EntryPoint`] docs: the innermost `nested` scope, the closest `tracing`
+    /// `span`, the `global` app-wide scope, and else the command line of this
+    /// process.
     ///
-    /// All code that resolves an entry point uses this, so the order is in one
-    /// place.
+    /// All code that resolves an entry point calls this function, so the order is
+    /// in one place.
     pub(crate) fn pick(
         nested: Option<Self>,
         span: Option<Cow<'_, Self>>,
@@ -283,23 +298,22 @@ fn url_path(url: &str) -> &str {
     path.split(['?', '#']).next().unwrap_or(path)
 }
 
-/// The entry point that a `tracing` span describes, kept in the span's
-/// extensions.
+/// The entry point of a `tracing` span, stored in the extensions of the span.
 ///
-/// The `tracing` integration stores it on spans that start a piece of work: the
-/// `server` span of a request, the `consumer` span of a job, or a command span.
-/// Reports, logs and the root spans of traces inside the span get it, unless a
-/// nested scope sets an entry point of its own.
+/// The `tracing` integration stores this value on the spans that start a piece of
+/// work: the `server` span of a request, the `consumer` span of a job, or a
+/// command span. Reports, logs and the root spans of traces inside the span get
+/// this entry point, unless a nested scope has an entry point of its own.
 ///
 /// The Flare integrations use this type. It is not part of the public API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpanEntryPoint(pub EntryPoint);
 
-/// Returns the entry point of the closest span around the current code that
-/// describes one, or `None` without such a span.
+/// Returns the entry point of the closest span around the current code that has
+/// an entry point. Returns `None` when no span around the code has one.
 ///
-/// The spans live in the subscriber, so this asks the current span's subscriber
-/// for its `Registry`. That works with every subscriber built on
+/// The spans live in the subscriber, so this function asks the subscriber of the
+/// current span for its `Registry`. That works with every subscriber built on
 /// `tracing_subscriber::registry()`.
 ///
 /// The Flare integrations use this function. It is not part of the public API.
@@ -307,6 +321,7 @@ pub fn current_span_entry_point() -> Option<EntryPoint> {
     tracing::Span::current()
         .with_subscriber(|(id, dispatch)| {
             let registry = dispatch.downcast_ref::<Registry>()?;
+
             registry.span(id)?.scope().find_map(|span| {
                 span.extensions()
                     .get::<SpanEntryPoint>()
@@ -316,11 +331,15 @@ pub fn current_span_entry_point() -> Option<EntryPoint> {
         .flatten()
 }
 
-/// Returns the entry point of the current work, for a span that starts here and
-/// may describe one itself.
+/// Returns the entry point of the current work, in the order of the
+/// [`EntryPoint`] docs.
 ///
-/// The innermost nested scope wins, then `span`, then the app-wide scope, then
-/// the command line of the process: the same order as for reports and logs.
+/// `span` is the entry point of the closest `tracing` span that has one, or
+/// `None`. The innermost nested scope wins over `span`, and `span` wins over the
+/// app-wide scope and the command line of the process.
+///
+/// The `tracing` integration calls this function when a root span closes.
+/// `Report::resolve_entry_point` calls it for each report.
 ///
 /// The Flare integrations use this function. It is not part of the public API.
 pub fn resolve_entry_point(span: Option<EntryPoint>) -> EntryPoint {

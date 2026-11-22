@@ -5,8 +5,8 @@
 //! here. Integrations, like the `tracing` integration, use this crate to send their
 //! data through the global [`Client`].
 //!
-//! This crate has no HTTP client of its own. The config needs a [`Transport`]; the
-//! `flareapp` crate sets its default one.
+//! This crate has no HTTP client of its own. The config needs a [`Transport`]. The
+//! `flareapp` crate sets a default transport.
 
 mod client;
 mod config;

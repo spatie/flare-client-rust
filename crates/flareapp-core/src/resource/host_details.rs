@@ -1,9 +1,9 @@
 //! Detects the host details that the `host-details` feature adds to the
 //! resource: `host.ip`, `os.name`, `os.version` and `os.description`.
 //!
-//! Detection reads a system file (the registry on Windows) and asks the OS which
-//! route it would use. It sends nothing over the network and doesn't block. When
-//! a value can't be found, its attribute is left out.
+//! Detection reads a system file (the registry on Windows) and asks the operating
+//! system which route a packet takes. Detection sends nothing over the network
+//! and does not block. When a value cannot be found, its attribute is left out.
 
 #[cfg(not(windows))]
 use std::fs;
@@ -17,7 +17,7 @@ use flareapp_otlp::KeyValue;
 const DISCARD_PORT: u16 = 9;
 
 /// The operating system, as the `os.*` attributes describe it. Each field is
-/// `None` when it can't be found.
+/// `None` when its value cannot be found.
 #[derive(Debug, Default, PartialEq)]
 struct Os {
     name: Option<String>,
@@ -25,12 +25,13 @@ struct Os {
     description: Option<String>,
 }
 
-/// Returns the host details that could be found, as resource attributes.
+/// Returns the host details that were found, as resource attributes.
 pub(super) fn attributes() -> Vec<KeyValue> {
     let mut attributes = Vec::new();
 
-    // One string, not the `string[]` of the semantic conventions: Flare's error
-    // data types `host.ip` as a string. See section 4.4 of `docs/design.md`.
+    // Send one string, not the `string[]` of the semantic conventions, because
+    // Flare's error format expects `host.ip` to be a string. See section 4.4 of
+    // `docs/design.md`.
     if let Some(ip) = host_ip() {
         attributes.push(KeyValue::new("host.ip", ip.to_string()));
     }
@@ -52,8 +53,8 @@ pub(super) fn attributes() -> Vec<KeyValue> {
 
 /// Returns the IP address of the network interface with the default route.
 ///
-/// It prefers IPv4 and falls back to IPv6. It returns `None` when the machine
-/// has no usable address, for example when it has no network.
+/// Tries IPv4 first, then IPv6. Returns `None` when the machine has no usable
+/// address, for example without a network.
 fn host_ip() -> Option<IpAddr> {
     let ipv4 = source_address(
         Ipv4Addr::UNSPECIFIED.into(),
@@ -68,7 +69,7 @@ fn host_ip() -> Option<IpAddr> {
     })
 }
 
-/// Returns the address that the OS would send from, to reach `target`.
+/// Returns the source address that the operating system picks to reach `target`.
 ///
 /// Connecting a UDP socket sends no packets: the OS only picks a route and a
 /// source address. `target` is a documentation address (RFC 5737 and RFC 3849),
@@ -81,7 +82,7 @@ fn source_address(bind: IpAddr, target: IpAddr) -> Option<IpAddr> {
     is_usable(ip).then_some(ip)
 }
 
-/// Returns whether `ip` can identify the host on a network: it is not a
+/// Returns `true` when `ip` can identify the host on a network: it is not a
 /// loopback, link-local or unspecified address.
 fn is_usable(ip: IpAddr) -> bool {
     match ip {
@@ -92,12 +93,12 @@ fn is_usable(ip: IpAddr) -> bool {
 
 /// Reads the OS from the os-release file, which Linux distributions have.
 ///
-/// This doesn't use the `os_info` crate, because on Linux it first runs
+/// This does not use the `os_info` crate, because on Linux it first runs
 /// `lsb_release`, which takes about 100 ms on Ubuntu 22.04.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn detect_os() -> Os {
     // `os-release(5)` asks to read `/usr/lib/os-release` when `/etc/os-release`
-    // doesn't exist.
+    // does not exist.
     ["/etc/os-release", "/usr/lib/os-release"]
         .iter()
         .find_map(|path| fs::read_to_string(path).ok())

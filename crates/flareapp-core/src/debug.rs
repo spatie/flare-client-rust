@@ -1,9 +1,10 @@
 //! Debug output, shown when `Config::debug(true)` is set.
 //!
-//! Messages are formatted by `tracing-subscriber`, so they look like the logs of
-//! an app that uses `tracing`. They go through our own subscriber, not the one of
-//! the app: our `tracing` integration would capture each message and send it to
-//! Flare, which creates a new message, and so on forever.
+//! `tracing-subscriber` formats the messages, so they look like the logs of an app
+//! that uses `tracing`. The messages go to a separate subscriber, not to the
+//! subscriber of the app. Otherwise, the Flare `tracing` integration captures each
+//! message and sends it to Flare. That creates a new debug message, and so on
+//! forever.
 
 use std::fmt;
 use std::io;
@@ -34,9 +35,10 @@ macro_rules! flare_debug {
 
 pub(crate) use flare_debug;
 
-/// Our own subscriber, which writes to stderr. It is never set as the default
-/// subscriber, so the app's `tracing` setup doesn't see it. The filter tells
-/// `tracing` that it only cares about our own messages.
+/// A separate subscriber that writes to stderr. This subscriber is never the
+/// default subscriber, so the `tracing` setup of the app does not see it. The
+/// `Targets` filter tells `tracing` that this subscriber only wants events with
+/// the `flareapp` target.
 static STDERR: LazyLock<Dispatch> = LazyLock::new(|| {
     let subscriber = tracing_subscriber::registry()
         .with(Targets::new().with_target(TARGET, Level::TRACE))
@@ -76,9 +78,9 @@ pub(crate) fn print(level: Level, message: fmt::Arguments<'_>) {
 
 /// Sends `message` straight to the `output` subscriber.
 ///
-/// We don't switch the default subscriber for this, because `tracing` panics
-/// when that happens inside another subscriber, for example when the app logs
-/// an event and our queue is full.
+/// This function does not switch the default subscriber. `tracing` panics when
+/// code switches the default subscriber inside another subscriber, for example
+/// when the app logs an event while the queue of the Flare client is full.
 fn write(output: &Dispatch, level: Level, message: fmt::Arguments<'_>) {
     let metadata = match level {
         Level::ERROR => &ERROR_EVENT,

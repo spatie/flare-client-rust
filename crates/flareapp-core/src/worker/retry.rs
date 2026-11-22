@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use crate::transport::{Response, TransportError};
 
-/// Decides when to try a failed request again.
+/// The settings for trying a failed request again.
 ///
-/// Follows the OTLP/HTTP rules: the wait doubles after every failed try, with some
-/// randomness added, unless the server sends a `Retry-After` header.
+/// The policy follows the OTLP/HTTP rules: the wait doubles after every failed
+/// try, with some randomness added, unless the server sends a `Retry-After`
+/// header.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RetryPolicy {
     /// How many times a request is tried again before its batch is dropped.
@@ -41,7 +42,7 @@ impl RetryPolicy {
                 .min(self.max_delay);
 
             // Wait between 50% and 100% of the backoff. Many clients that failed at
-            // the same moment then don't all retry at the same moment.
+            // the same moment then do not all retry at the same moment.
             backoff.mul_f64(fastrand::f64().mul_add(0.5, 0.5))
         })
     }
@@ -52,7 +53,8 @@ impl RetryPolicy {
 pub(super) enum Outcome {
     /// The server accepted the batch.
     Sent,
-    /// The server refused the batch. Trying again won't help, so it is dropped.
+    /// The server refused the batch. Trying again does not help, so the batch is
+    /// dropped.
     Rejected,
     /// The request failed for now. Try again later, after the wait from
     /// `Retry-After` when the server sent one.

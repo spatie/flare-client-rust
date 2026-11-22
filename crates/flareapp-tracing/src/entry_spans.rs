@@ -1,11 +1,11 @@
 //! Finds the spans that start a piece of work, and the entry point they describe.
 //!
-//! A span describes an entry point when it follows the OpenTelemetry conventions
-//! for one: a `server` span for a web request, or a `consumer` span for a job.
+//! A span has an entry point when it follows the OpenTelemetry conventions for
+//! one: a `server` span for a web request, or a `consumer` span for a job.
 //! OpenTelemetry has no span kind for a command, so a span with
-//! `flare.span_type = "command"` describes one. A `server` span with neither
-//! `url.full` nor `url.path`, like a gRPC span, is not a web request and
-//! describes no entry point. The layer stores that entry point on the span as a
+//! `flare.span_type = "command"` is a command. A `server` span with neither
+//! `url.full` nor `url.path`, like a gRPC span, is not a web request and has no
+//! entry point. The layer stores the entry point on the span as a
 //! [`SpanEntryPoint`], where logs, reports and the root span of the trace find it.
 
 use std::fmt;
@@ -48,7 +48,8 @@ pub(crate) struct EntryFields {
 
 impl EntryFields {
     /// Reads the fields of a new span. Returns `None` when the span has no
-    /// `otel.kind` or `flare.span_type` field, so it can't describe an entry point.
+    /// `otel.kind` or `flare.span_type` field, so the span cannot have an entry
+    /// point.
     /// That check reads no values, so other spans cost almost nothing.
     pub(crate) fn read(attributes: &Attributes<'_>) -> Option<Self> {
         let metadata = attributes.metadata();
@@ -66,8 +67,8 @@ impl EntryFields {
         Some(fields)
     }
 
-    /// Returns every field next to the name of the span field it reads. This is
-    /// the one list of fields: `set` and `merge` both use it.
+    /// Returns every field next to the name of the span field it reads. `set` and
+    /// `merge` both use this list, so a new field only needs a line here.
     fn slots(&mut self) -> [(&'static str, &mut Option<String>); 9] {
         [
             ("otel.name", &mut self.otel_name),
@@ -101,8 +102,8 @@ impl EntryFields {
         }
     }
 
-    /// Returns the entry point of the span, or `None` when it isn't a command,
-    /// `server` or `consumer` span.
+    /// Returns the entry point of the span, or `None` when the span is not a
+    /// command, `server` or `consumer` span.
     pub(crate) fn entry_point(&self) -> Option<EntryPoint> {
         if self.span_type.as_deref() == Some("command") {
             return Some(self.command());
@@ -115,16 +116,17 @@ impl EntryFields {
         }
     }
 
-    /// Returns a command, listed under the name of its span, like `import`. The
-    /// value is the command line of the process.
+    /// Returns a command entry point. Flare lists it under the span name, like
+    /// `import`. Its value is the command line of the process.
     fn command(&self) -> EntryPoint {
         EntryPoint::current_process().handler_identifier(self.span_name())
     }
 
-    /// Returns a web request, listed under its method and route, like
-    /// `GET /users/{id}`. Without a route it is the method and the path, as
-    /// Flare's protocol does for apps without a router. Returns `None` when the
-    /// span has neither `url.full` nor `url.path`, because it is not a web request.
+    /// Returns a web entry point. Flare lists it under the method and the route,
+    /// like `GET /users/{id}`. Without a route, Flare lists it under the method
+    /// and the path, as Flare's protocol does for apps without a router. Returns
+    /// `None` when the span has neither `url.full` nor `url.path`, because the
+    /// span is not a web request.
     fn web(&self) -> Option<EntryPoint> {
         let url = self.url.as_deref().or(self.path.as_deref())?;
 
@@ -137,8 +139,10 @@ impl EntryFields {
         }))
     }
 
-    /// Returns a job, listed under the name of its span, like `handle_order_message`. The
-    /// value is the queue it came from.
+    /// Returns a job entry point. Flare lists it under the span name, like
+    /// `handle_order_message`. Its value is the queue name from
+    /// `messaging.destination.name`, or the span name when the span has no queue
+    /// name.
     fn queue(&self) -> EntryPoint {
         let name = self.span_name();
         let queue = self.destination.as_deref().unwrap_or(name);
@@ -153,7 +157,7 @@ impl EntryFields {
     }
 
     /// Stores the value of `field` when it decides the entry point. `value` only
-    /// runs for those fields, so other fields aren't formatted.
+    /// runs for those fields, so other fields are not formatted.
     fn set<F: FnOnce() -> String>(&mut self, field: &Field, value: F) {
         let name = field.name();
         if let Some((_, slot)) = self.slots().into_iter().find(|(slot, _)| *slot == name) {
@@ -172,7 +176,7 @@ impl Visit for EntryFields {
     }
 }
 
-/// Returns the entry point of `span` or of its closest parent that describes one.
+/// Returns the entry point of `span`, or of its closest parent that has one.
 pub(crate) fn closest_entry_point<S>(span: &SpanRef<'_, S>) -> Option<EntryPoint>
 where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
@@ -180,7 +184,7 @@ where
     span.scope().find_map(|span| own_entry_point(&span))
 }
 
-/// Returns the entry point that `span` describes itself.
+/// Returns the entry point of `span` itself, without its parents.
 fn own_entry_point<S>(span: &SpanRef<'_, S>) -> Option<EntryPoint>
 where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
@@ -202,7 +206,7 @@ where
 }
 
 /// Adds fields that were recorded after the span was created, and updates the
-/// entry point of the span. Does nothing for a span that can't describe an entry
+/// entry point of the span. Does nothing for a span that cannot have an entry
 /// point, and for values that change no entry field.
 pub(crate) fn record<S>(span: &SpanRef<'_, S>, values: &Record<'_>)
 where
@@ -212,8 +216,8 @@ where
         return;
     }
 
-    // Recorded into a fresh value, so the span isn't locked while app code
-    // formats the values.
+    // Read the values into a new `EntryFields` before locking the span. Formatting
+    // a value runs app code, and that code can lock the span too.
     let mut recorded = EntryFields::default();
     values.record(&mut recorded);
     if recorded.is_empty() {

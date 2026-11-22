@@ -1,4 +1,4 @@
-//! Time helpers for the worker thread.
+//! Adds a duration to an `Instant` without overflow.
 
 use std::time::{Duration, Instant};
 

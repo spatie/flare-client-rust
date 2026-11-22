@@ -15,19 +15,22 @@ use crate::debug::{self, flare_debug};
 use crate::transport::{Request, Response, Signal, Transport, TransportError};
 use crate::{SDK_NAME, SDK_VERSION, resource};
 
-/// The largest JSON body we send. A batch that is bigger is split in half until
-/// each part fits.
+/// The largest request body that the exporter sends, in bytes. The limit applies
+/// to JSON and protobuf bodies. A batch that is bigger is split in half until each
+/// part fits.
 const MAX_BATCH_BYTES: usize = 800_000;
 
 /// The result of turning a batch into a request body.
 enum Encoded {
-    /// The JSON body for the first `count` records of the batch.
+    /// The request body for the first `count` records of the batch.
     Body { body: Vec<u8>, count: usize },
-    /// The first `count` records can't be sent and are dropped, for `reason`.
+    /// The first `count` records cannot be sent, so the exporter drops them.
+    /// `reason` says why.
     Skip { count: usize, reason: String },
 }
 
-/// Turns batches into HTTP requests and sends them with the transport.
+/// The part of the worker thread that turns batches into HTTP requests and sends
+/// them with the transport.
 pub(super) struct Exporter {
     transport: Arc<dyn Transport>,
     endpoint: String,
@@ -39,7 +42,7 @@ pub(super) struct Exporter {
 }
 
 impl Exporter {
-    /// Collects the resource attributes and builds the request headers, so that
+    /// Collects the resource attributes and builds the request headers, so this
     /// work happens only once.
     pub(super) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: String) -> Self {
         let headers = vec![
@@ -59,7 +62,7 @@ impl Exporter {
     }
 
     /// Adds attributes to the resource, or replaces the ones with the same key.
-    /// Batches that are sent after this get them.
+    /// Batches that are sent after this call get the new attributes.
     pub(super) fn set_resource_attributes(&mut self, attributes: Vec<KeyValue>) {
         for attribute in attributes {
             match self
@@ -114,7 +117,7 @@ impl Exporter {
     }
 
     /// Encodes as many records as fit in one request. Starts with all `records` and
-    /// halves the number until the JSON is small enough.
+    /// halves the number until the body is small enough.
     fn encode<T: Batchable>(&self, records: &[T]) -> Encoded {
         let mut count = records.len();
 
@@ -144,7 +147,8 @@ impl Exporter {
     /// when debug output is on.
     fn send(&self, signal: Signal, content_type: &'static str, body: Vec<u8>) -> Outcome {
         let mut headers = self.headers.clone();
-        // OTLP servers answer in the format of the request, so `accept` asks for it.
+        // OTLP servers answer in the format of the request. The `accept` header asks
+        // for that same format.
         headers.push(("content-type", content_type.to_owned()));
         headers.push(("accept", content_type.to_owned()));
 
@@ -156,7 +160,8 @@ impl Exporter {
         };
 
         // A panic in the transport fails only this request. Without the catch, the
-        // panic stops the worker thread, and Flare sends nothing after that.
+        // panic stops the worker thread, and the Flare client sends nothing after
+        // that.
         let result = panic::catch_unwind(AssertUnwindSafe(|| self.transport.send(&request)))
             .unwrap_or_else(|_| Err(TransportError::new("the transport panicked")));
         let outcome = classify(&result);
@@ -306,6 +311,7 @@ mod tests {
         let span = |name: &str| {
             let mut span = crate::test_support::span();
             span.name = name.to_owned().into();
+
             span
         };
         let big = "x".repeat(MAX_BATCH_BYTES / 2);

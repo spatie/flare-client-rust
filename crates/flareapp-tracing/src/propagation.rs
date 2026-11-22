@@ -24,9 +24,9 @@ pub(crate) struct RemoteParent {
     pub(crate) sampled: bool,
 }
 
-/// Reads a `traceparent` header. Returns `None` when it isn't valid.
+/// Reads a `traceparent` header. Returns `None` when the header is not valid.
 ///
-/// Versions above `00` may add parts at the end, as the W3C spec allows. Version
+/// Versions above `00` can add parts at the end, as the W3C spec allows. Version
 /// `ff` is invalid.
 pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
     let mut parts = value.trim().split('-');
@@ -49,7 +49,7 @@ pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
 
 /// Writes a `traceparent` header.
 ///
-/// The flags are `01` or `00` only. The W3C Level 2 random-id flag (`02`) would make
+/// The flags are `01` or `00` only. The W3C Level 2 random-id flag (`02`) makes
 /// Flare's PHP client read the trace as not sampled.
 pub(crate) fn format_traceparent(trace_id: TraceId, span_id: SpanId, sampled: bool) -> String {
     let flags = if sampled { "01" } else { "00" };
@@ -57,8 +57,10 @@ pub(crate) fn format_traceparent(trace_id: TraceId, span_id: SpanId, sampled: bo
     format!("00-{trace_id}-{span_id}-{flags}")
 }
 
-/// Adds what `tracing` spans can't do on their own: reading and writing the
+/// Adds what `tracing` spans cannot do on their own: reading and writing the
 /// `traceparent`, and attributes whose names are only known while the app runs.
+///
+/// # Examples
 ///
 /// ```no_run
 /// use flareapp_tracing::SpanExt;
@@ -68,27 +70,28 @@ pub(crate) fn format_traceparent(trace_id: TraceId, span_id: SpanId, sampled: bo
 /// span.set_attribute("http.request.header.accept", "text/html");
 /// ```
 ///
-/// Only `tracing::Span` implements this trait. The trait is sealed, so adding a
-/// method to it doesn't break code outside this crate.
+/// Only `tracing::Span` implements this trait. The trait is sealed, so a new
+/// method in this trait does not break code outside this crate.
 pub trait SpanExt: sealed::Sealed {
     /// Continues the trace of an incoming request: the span becomes a child of the
-    /// span in the `traceparent` header, and the caller's sampling decision wins.
+    /// span in the `traceparent` header, and the sampling decision of the caller
+    /// wins.
     ///
-    /// Call it right after creating the span, before it has children. Returns
-    /// `false` when the header isn't valid, the span isn't the first span of its
-    /// trace, or tracing is off.
+    /// Call this method right after you create the span, before the span has
+    /// children. Returns `false` when the header is not valid, when the span is
+    /// not the first span of its trace, or when tracing is off.
     fn set_parent_from_traceparent(&self, traceparent: &str) -> bool;
 
     /// Returns the `traceparent` header to send with an outgoing request, so the
-    /// receiving service continues this trace. `None` when tracing is off.
+    /// receiving service continues this trace. Returns `None` when tracing is off.
     fn traceparent(&self) -> Option<String>;
 
-    /// Sets an attribute on the span that Flare sends, or replaces it when the span
-    /// already has one with that key.
+    /// Sets an attribute on the span that the Flare client sends, or replaces the
+    /// attribute when the span already has one with that key.
     ///
     /// A `tracing` span only takes fields with names that are fixed when the code
     /// compiles. Use this for other names, like one attribute per request header.
-    /// Does nothing when the span isn't sent.
+    /// Does nothing when the span is not sent.
     fn set_attribute<K, V>(&self, key: K, value: V)
     where
         K: Into<Cow<'static, str>>,
@@ -97,16 +100,17 @@ pub trait SpanExt: sealed::Sealed {
     /// Marks the span as failed and adds an `exception` event with the error's
     /// type and message. Flare shows the event on the span in the trace.
     ///
-    /// Use it for an error that the code of the span caught, like a failed
-    /// database query. It sends no error report: use `flareapp::report_error` for
-    /// that. Does nothing when the span isn't sent.
+    /// Use this method for an error that the code of the span caught, like a
+    /// failed database query. This method sends no error report. Use
+    /// `flareapp::report_error` for that. Does nothing when the span is not sent.
     fn record_error(&self, exception_type: &str, message: &str);
 
     /// Returns `true` when Flare keeps the details of the span, like its
-    /// attributes. Use it to skip the work for attributes that Flare would drop.
+    /// attributes. Use this method to skip the work for attributes that Flare
+    /// drops.
     ///
-    /// Returns `false` when Flare does not trace the span. That is the case
-    /// without the Flare layer, without a running Flare client, and when
+    /// Returns `false` when the Flare client does not trace the span. That is the
+    /// case without the Flare layer, without a running Flare client, and when
     /// `traces_sample_rate` is 0. It is also the case for a span below the level
     /// of [`FlareLayer::spans`](crate::FlareLayer::spans), and for a child span in
     /// a trace that is not sampled. A root span keeps its details also when it is
@@ -155,19 +159,32 @@ impl SpanExt for Span {
 }
 
 /// Returns the `traceparent` header of the current span, for an outgoing request.
-/// `None` when there is no current span or tracing is off.
+/// Returns `None` when there is no current span, or when tracing is off.
+///
+/// Use this function with an HTTP client that has no Flare integration. The
+/// service that gets the request then continues the trace.
+///
+/// # Examples
+///
+/// ```
+/// let mut headers = Vec::new();
+/// if let Some(traceparent) = flareapp_tracing::current_traceparent() {
+///     headers.push(("traceparent", traceparent));
+/// }
+/// ```
 pub fn current_traceparent() -> Option<String> {
     Span::current().traceparent()
 }
 
-/// Tells the layer that `span`, a query span of `flareapp-sqlx`, runs `sql`. The
-/// sqlx event of that query then makes no second span, and its log line belongs
-/// to `span`.
+/// Tells the layer that `span`, a query span of `flareapp-sqlx`, runs `sql`.
+/// When sqlx logs its event for that query, the layer creates no second span, and
+/// links the log line of the event to `span`. Not part of the public API.
 ///
-/// `flareapp-sqlx` doesn't enter its query span: the SQLite driver of sqlx gives
-/// a copy of the current span to its worker thread, and a query span that the
-/// worker holds closes late. So the event comes in the parent span, where the
-/// layer looks for the SQL. Not part of the public API.
+/// `flareapp-sqlx` does not enter its query span. The SQLite driver of sqlx gives
+/// a copy of the current span to its own background thread. An entered query
+/// span then closes too late, when that background thread drops its copy. So the
+/// sqlx event arrives in the parent span of `span`, and the layer looks for the
+/// SQL there.
 #[doc(hidden)]
 pub fn expect_sqlx_event(span: &Span, sql: &str) {
     with_registry_span(span, |span| {
@@ -180,11 +197,13 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
             .extensions_mut()
             .get_mut::<SpanData>()?
             .expect_query(sql.to_owned(), span_id);
+
         Some(())
     });
 }
 
-/// Adds a report to the current span. Registered with
+/// Adds a report as an `exception` event to the closest traced span.
+/// [`layer`](crate::layer) registers this function with
 /// `flareapp_core::set_report_listener`.
 pub(crate) fn record_report(report: &Report) {
     with_closest_span_data(&Span::current(), |data| data.add_exception(report));
@@ -206,7 +225,8 @@ where
         .flatten()
 }
 
-/// Runs `f` with the Flare data of a span.
+/// Runs `f` with the data that the layer keeps on `span`. Returns `None` when
+/// `span` has no data.
 fn with_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option<R> {
     with_registry_span(span, |span| {
         span.extensions_mut().get_mut::<SpanData>().map(f)
@@ -246,8 +266,8 @@ mod tests {
 
     const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
 
-    /// Starts Flare with `sample_rate` and the Flare layer, and returns whether
-    /// Flare records a new root span.
+    /// Starts the Flare client with `sample_rate` and the Flare layer, and returns
+    /// `true` when the layer records a new root span.
     fn root_span_is_recorded(sample_rate: f64) -> bool {
         let mut recorded = false;
         test_support::run(

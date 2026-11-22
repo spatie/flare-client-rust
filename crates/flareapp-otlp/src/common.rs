@@ -1,3 +1,6 @@
+//! Attribute values, and the resource and the instrumentation scope that every
+//! OTLP request carries.
+
 use std::borrow::Cow;
 
 use serde::Serialize;
@@ -47,7 +50,7 @@ pub struct KeyValueList {
 pub struct KeyValue {
     /// The name, like `http.route`.
     pub key: Cow<'static, str>,
-    /// The value.
+    /// The value, like `/users/{id}`.
     pub value: AnyValue,
 }
 
@@ -142,7 +145,7 @@ impl From<i64> for AnyValue {
 }
 
 impl From<u64> for AnyValue {
-    /// Numbers above `i64::MAX` don't fit an OTLP integer, so they are sent as
+    /// Numbers above `i64::MAX` do not fit an OTLP integer, so they are sent as
     /// strings.
     fn from(value: u64) -> Self {
         i64::try_from(value).map_or_else(|_| Self::String(value.to_string()), Self::Int)
@@ -150,7 +153,7 @@ impl From<u64> for AnyValue {
 }
 
 impl From<f64> for AnyValue {
-    /// `NaN` and infinity can't be written in JSON, so they are sent as strings.
+    /// `NaN` and infinity cannot be written in JSON, so they are sent as strings.
     fn from(value: f64) -> Self {
         if value.is_finite() {
             Self::Double(value)

@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 /// Returns the arguments this process was started with, starting with the
 /// program.
 ///
-/// Arguments that aren't valid UTF-8 are converted with replacement characters.
-/// `env::args()` would panic on them, and Flare must never crash the app.
+/// Arguments that are not valid UTF-8 get replacement characters. `env::args()`
+/// panics on them, and the Flare client must never crash the app.
 pub fn command_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -20,7 +20,7 @@ pub fn command_args() -> &'static [String] {
 
 /// Returns the file name of this process's executable, like `my-app`, or
 /// `my-app.exe` on Windows. OpenTelemetry calls it `process.executable.name`.
-/// Returns `None` when the operating system doesn't tell.
+/// Returns `None` when the operating system does not tell.
 ///
 /// Used by the Flare integrations. Not part of the public API.
 pub fn executable_name() -> Option<&'static str> {
@@ -29,6 +29,7 @@ pub fn executable_name() -> Option<&'static str> {
     NAME.get_or_init(|| {
         let executable = env::current_exe().ok()?;
         let name = executable.file_name()?;
+
         Some(name.to_string_lossy().into_owned())
     })
     .as_deref()

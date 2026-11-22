@@ -1,4 +1,4 @@
-//! Checks that span fields whose `Display` logs don't hang the app. It needs a
+//! Checks that span fields whose `Display` logs do not hang the app. It needs a
 //! global subscriber, like in an app: a scoped one drops the nested log.
 
 use std::fmt;

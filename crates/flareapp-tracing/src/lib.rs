@@ -17,8 +17,9 @@
 //!   `Config::traces_sample_rate`. All spans of a trace go out together when its
 //!   root span closes, so keep one root span per unit of work: a request, a job,
 //!   a command. [`FlareLayer::spans`] changes the level.
-//! - **Span events**: events at INFO or above inside a sent span are added to it as
-//!   `log` events. Errors reported inside a span become `exception` events.
+//! - **Span events**: events at INFO or above inside a sent span are added to that
+//!   span as `log` events. Errors reported inside a span become `exception`
+//!   events.
 //! - **sqlx queries**: each query that sqlx logs becomes a `query` span, a child of
 //!   the span the query runs in. See [sqlx queries](#sqlx-queries).
 //!
@@ -43,27 +44,30 @@
 //! tracing::error!(error = &error as &dyn std::error::Error, "request failed");
 //! ```
 //!
-//! The report is then a report of that error:
+//! The report then describes that error:
 //!
-//! - **Exception class**: the name at the start of its `Debug` output, like
-//!   `RowNotFound` or `reqwest::Error`. A `&dyn Error` has no type name. A
-//!   `std::io::Error` gets its type name.
-//! - **Message**: its `Display` output.
-//! - **Context**: the event's message and fields under `log`, and the causes of
-//!   the error, from `Error::source`, under `error`.
+//! - **Exception class**: the first name in the `Debug` output of the error, like
+//!   `RowNotFound` or `reqwest::Error`. The layer reads the `Debug` output,
+//!   because a `&dyn Error` does not know its type name. A `std::io::Error` is
+//!   different: its report gets the real type name.
+//! - **Message**: the `Display` output of the error.
+//! - **Context**: the message and the fields of the event under `log`, and the
+//!   causes of the error, from `Error::source`, under `error`.
 //!
 //! Flare groups errors by their class and the first frame of your code. A shared
 //! error handler logs every error on the same line, so the class is what keeps
 //! different errors apart.
 //!
-//! An event without an `error` field, or with only its text, like
-//! `error = %error`, is reported like `flareapp::report_message`: with the class
-//! `Log`, and grouped by its message. An event without a message, like the one of
-//! `#[instrument(err)]`, uses the text of its `error` field as the message.
+//! An `error!` event without an `error` field becomes a report like
+//! `flareapp::report_message`. The class of that report is `Log`, and Flare groups
+//! the report by its message. The same happens when the `error` field holds only
+//! text, like `error = %error`. When the event has no message, like the events of
+//! `#[instrument(err)]`, the report uses the text of the `error` field as the
+//! message.
 //!
 //! # sqlx queries
 //!
-//! sqlx doesn't create spans, but it logs every query as a DEBUG event with the
+//! sqlx does not create spans, but it logs every query as a DEBUG event with the
 //! target `sqlx::query`. The layer turns these events into `query` spans, with the
 //! SQL as the name and as `db.query.text`. This needs no setup, but the events
 //! must reach the layer:
@@ -75,10 +79,11 @@
 //! - `log_statements(LevelFilter::Off)` on the sqlx connect options turns the
 //!   events off.
 //!
-//! Queries only become spans inside a sent trace. sqlx's events don't say which
-//! database a query runs on or whether it failed, so these spans have no
+//! Queries only become spans inside a sent trace. The events of sqlx do not say
+//! which database a query runs on or whether it failed, so these spans have no
 //! `db.system.name` and no error status. The pool of `flareapp-sqlx` adds both.
-//! The events of its queries make no second span.
+//! When you use that pool, the layer does not create a second span from the sqlx
+//! event.
 //!
 //! # Entry points
 //!
@@ -94,8 +99,8 @@
 //! - A span with `flare.span_type = "command"` is a command, listed under the name
 //!   of the span, like a subcommand. Its trace is a command too.
 //! - A `server` span without `url.full` and `url.path`, like a gRPC span, is not a
-//!   web request. An outer span, the app-wide scope or the process
-//!   applies instead.
+//!   web request. The entry point then comes from an outer span, the app-wide
+//!   scope or the process.
 //! - Outside these spans, the work is the command that started the process,
 //!   listed under the name of the executable.
 //!
@@ -119,7 +124,8 @@
 //!
 //! An entry point set on a nested scope with `with_scope` wins over the spans.
 //! The spans win over an entry point set on the app-wide scope with
-//! `configure_scope`.
+//! `configure_scope`. The docs of [`EntryPoint`](flareapp_core::EntryPoint) list
+//! the whole order.
 
 mod entry_spans;
 mod fields;
@@ -204,9 +210,9 @@ impl FlareLayer {
     /// `tower-http`, stay out of Flare.
     ///
     /// A span below this level is left out, but its children are not. Child
-    /// spans, events, reports and sqlx queries inside it go to the closest parent
-    /// span that is sent. When it has no such parent, a child span starts a new
-    /// trace.
+    /// spans, events, reports and sqlx queries inside the left-out span go to its
+    /// closest parent span that is sent. When no parent span is sent, a child span
+    /// starts a new trace.
     pub fn spans(mut self, level: Level) -> Self {
         self.spans = level;
 
@@ -251,7 +257,8 @@ where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
-        // Also for spans that aren't traced: logs and reports need the entry point.
+        // Store the entry point before the level check below. Logs and reports
+        // inside a span that is not traced still need the entry point.
         if let Some(fields) = EntryFields::read(attributes)
             && let Some(span) = context.span(id)
         {
@@ -281,8 +288,8 @@ where
             .find(|ancestor| self.is_traced(ancestor.metadata()));
 
         // Recording the fields runs app code, like a `Display` impl that logs or
-        // panics. Logs and the panic hook lock spans too, so no span is locked
-        // while `root` or `child` records the fields.
+        // panics. That code can lock spans too, so the layer must not hold a span
+        // lock while `root` or `child` records the fields.
         let data = match traced_ancestor {
             None => SpanData::root(attributes, sample_rate),
             Some(ancestor) => {
@@ -319,7 +326,8 @@ where
             return;
         }
 
-        // Recorded without a lock, like the fields in `on_new_span`.
+        // Read the values before the span is locked, for the same reason as in
+        // `on_new_span`.
         let mut fields = Fields::default();
         values.record(&mut fields);
 
@@ -357,8 +365,8 @@ where
             return;
         }
 
-        // The nested scope of the request is usually gone by now, so the entry
-        // point it had while the span ran comes first.
+        // The nested scope of the request usually ends before the root span
+        // closes. So the entry point that `on_exit` kept comes first.
         let entry_point = data
             .take_nested_entry_point()
             .or_else(flareapp_core::nested_entry_point)
@@ -404,8 +412,9 @@ where
         };
 
         let mut line = log_line(event, targets.report);
-        // Breadcrumbs and span events don't carry an entry point. A nested scope
-        // wins over the spans, so then the walk up the spans is not needed.
+        // Breadcrumbs and span events do not carry an entry point. When a nested
+        // scope has an entry point, that entry point wins, so the layer skips the
+        // walk up the spans. See the docs of `LogLine::entry_point`.
         if (targets.log || targets.report) && !flareapp_core::has_nested_entry_point() {
             line.entry_point = event_span
                 .as_ref()
@@ -498,7 +507,8 @@ fn log_line(event: &Event<'_>, for_report: bool) -> LogLine {
     let mut line_number = metadata.line();
 
     // `tracing-log` passes on events of the `log` crate with the target `log` and
-    // no file or line. The real ones are in its `log.*` fields.
+    // no file or line. `tracing-log` puts the real target, file and line in
+    // `log.*` fields, so the layer reads them from there.
     if metadata.target() == "log" && metadata.name() == "log event" {
         let log_fields = fields.values.extract_if(.., |field| {
             matches!(

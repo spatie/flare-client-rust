@@ -72,15 +72,32 @@ impl Response {
     /// Reads the wait time from the value of a `Retry-After` header.
     ///
     /// The value can be a number of seconds or an HTTP date. An invalid value is
-    /// ignored.
+    /// ignored. A date in the past means no wait.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use flareapp_core::Response;
+    ///
+    /// let seconds = Response::new(429).with_retry_after_header("120");
+    /// assert_eq!(seconds.retry_after, Some(Duration::from_secs(120)));
+    ///
+    /// let date = Response::new(503).with_retry_after_header("Wed, 21 Oct 2015 07:28:00 GMT");
+    /// assert_eq!(date.retry_after, Some(Duration::ZERO));
+    ///
+    /// let invalid = Response::new(503).with_retry_after_header("soon");
+    /// assert_eq!(invalid.retry_after, None);
+    /// ```
     pub fn with_retry_after_header(mut self, value: &str) -> Self {
         self.retry_after = parse_retry_after(value);
 
         self
     }
 
-    /// Sets the response body. It takes bytes, so a protobuf body works too, and
-    /// also a `String` or a `&str`.
+    /// Sets the response body. The body can be bytes, like a protobuf body, or a
+    /// `String` or a `&str`.
     pub fn with_body<B: Into<Vec<u8>>>(mut self, body: B) -> Self {
         self.body = body.into();
 
@@ -106,7 +123,18 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
 /// client.
 ///
 /// The Flare client handles retries and rate limits. A transport only sends one
-/// request and returns the response.
+/// request and returns the response. A transport follows two rules:
+///
+/// - Return every HTTP response as a [`Response`], also a response with an error
+///   status like 503. Copy the `Retry-After` header with
+///   [`Response::with_retry_after_header`]. The Flare client then decides if it
+///   tries again, and when.
+/// - Return a [`TransportError`] only when no HTTP response came back, for example
+///   when the connection failed or timed out.
+///
+/// # Examples
+///
+/// `post` stands for the function of your HTTP client that sends the request.
 ///
 /// ```
 /// use flareapp_core::{Config, Request, Response, Transport, TransportError};
@@ -116,12 +144,29 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
 ///
 /// impl Transport for MyHttpClient {
 ///     fn send(&self, request: &Request) -> Result<Response, TransportError> {
-///         // Send `request.body` to `request.url` with `request.headers`.
-///         Ok(Response::new(201))
+///         // A connection error becomes a `TransportError`.
+///         let answer = post(&request.url, &request.headers, &request.body)
+///             .map_err(TransportError::new)?;
+///
+///         // Every HTTP status becomes a response, also an error status.
+///         let mut response = Response::new(answer.status).with_body(answer.body);
+///         if let Some(retry_after) = &answer.retry_after {
+///             response = response.with_retry_after_header(retry_after);
+///         }
+///
+///         Ok(response)
 ///     }
 /// }
 ///
 /// let config = Config::new().transport(MyHttpClient);
+/// # struct Answer {
+/// #     status: u16,
+/// #     retry_after: Option<String>,
+/// #     body: Vec<u8>,
+/// # }
+/// # fn post(_: &str, _: &[(&str, String)], _: &[u8]) -> Result<Answer, std::io::Error> {
+/// #     Ok(Answer { status: 503, retry_after: Some("120".to_owned()), body: b"busy".to_vec() })
+/// # }
 /// ```
 pub trait Transport: Send + Sync + fmt::Debug + 'static {
     /// Sends one request and returns the response.

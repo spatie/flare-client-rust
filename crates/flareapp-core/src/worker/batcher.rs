@@ -76,8 +76,8 @@ impl Batchable for Log {
 /// Groups logs by their target, in the order the targets first appear.
 ///
 /// Each target becomes the name of an instrumentation scope, because Flare shows
-/// the scope name as the target of a log. The scopes get the version of `scope`,
-/// the version of this crate, because Flare requires a version.
+/// the scope name as the target of a log. Each new scope copies its version from
+/// `scope`, which holds the version of this crate. Flare requires a scope version.
 fn by_target<'a>(scope: &InstrumentationScope, logs: &'a [Log]) -> Vec<ScopeLogs<'a>> {
     let mut groups: Vec<ScopeLogs<'a>> = Vec::new();
 
@@ -120,7 +120,7 @@ impl Batchable for ResolvedReport {
     }
 }
 
-/// All finished spans of one trace. Flare drops a span when its parent isn't in
+/// All finished spans of one trace. Flare drops a span when its parent is not in
 /// the same request, so a trace is never split over two requests.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trace(pub(crate) Vec<Span>);
@@ -203,7 +203,7 @@ impl<T> Batcher<T> {
     /// Adds a record to the end of the batcher.
     ///
     /// When the batcher is full, the oldest record is dropped to make room, and
-    /// this returns `false`.
+    /// this function returns `false`.
     pub(super) fn push(&mut self, record: T, now: Instant) -> bool {
         let mut dropped = false;
         if self.records.len() >= self.capacity {
@@ -221,7 +221,8 @@ impl<T> Batcher<T> {
         !dropped
     }
 
-    /// Starts a flush: the records that wait now are sent right away.
+    /// Starts a flush. The records that wait now are sent right away, without the
+    /// wait for the batch interval.
     pub(super) fn flush(&mut self) {
         self.flush_remaining = self.records.len();
     }

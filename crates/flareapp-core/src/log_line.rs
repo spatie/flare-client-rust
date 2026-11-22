@@ -1,5 +1,5 @@
-//! One log line from a logging integration, and what Flare makes of it: an OTLP
-//! log record, a breadcrumb, or an error report.
+//! One log line from a logging integration, and what the Flare client makes of
+//! it: an OTLP log record, a breadcrumb, or an error report.
 //!
 //! The `tracing` and `log` integrations both turn their log lines into a
 //! [`LogLine`], so the conversion lives in one place.
@@ -130,8 +130,17 @@ pub struct LogLine {
     pub line: Option<u32>,
     /// The trace and span the line happened in, when there is one.
     pub trace: Option<TraceContext>,
-    /// The entry point of the closest `tracing` span around the line that
-    /// describes one, like the `server` span of a request.
+    /// The entry point of the closest `tracing` span around the line that has an
+    /// entry point, like the `server` span of a request. `None` means that no
+    /// span around the line has one.
+    ///
+    /// Integrations must set this field when they send the line as a log record
+    /// or as a report. The log record and the report do not search the spans
+    /// again, because the current span can differ from the span of the line, for
+    /// example for an event with `parent: None`. An integration can leave this
+    /// field `None` when a nested scope has an entry point, because that entry
+    /// point wins over every span. `flareapp_core::has_nested_entry_point` checks
+    /// for a nested entry point.
     pub entry_point: Option<EntryPoint>,
     /// The error the line logs, like the `error` field of a `tracing` event. When
     /// the line is sent as an error report, the report shows this error instead of
@@ -141,7 +150,8 @@ pub struct LogLine {
 
 impl LogLine {
     /// Creates a line with a target, a message and a severity. The other fields
-    /// start empty, and integrations can set them afterwards.
+    /// start empty, and integrations set them afterwards. For a log record or a
+    /// report, integrations must also set [`LogLine::entry_point`].
     pub fn new<T, M>(target: T, message: M, severity: Severity) -> Self
     where
         T: Into<Cow<'static, str>>,
@@ -160,15 +170,16 @@ impl LogLine {
         }
     }
 
-    /// Returns the line's level, in Flare's levels.
+    /// Returns the level of the line, as a Flare [`Level`].
     pub fn level(&self) -> Level {
         self.severity.into()
     }
 
     /// Delivers the line to the given `targets`.
     ///
-    /// The report goes first, so its timeline shows what happened before this
-    /// line, and not the line itself.
+    /// This function sends the report before it records the breadcrumb. That way,
+    /// the timeline of the report shows what happened before this line, and not
+    /// this line itself.
     pub fn send(mut self, client: &Client, targets: Targets) {
         if targets.log {
             let record = self.to_log_record();
@@ -239,12 +250,16 @@ impl LogLine {
     /// under `log`, and the source location becomes its only frame.
     ///
     /// A line with an [`error`](LogLine::error) reports that error: its class and
-    /// message. The message of the line goes into the `log` context, and the causes
-    /// of the error into the `error` context. Flare drops causes without frames,
-    /// and Rust causes have none. A line without an error is reported like
+    /// message. The message of the line goes into the `log` context, unless the
+    /// message is empty or the same as the message of the error. The causes of the
+    /// error go into the `error` context. Flare drops causes without frames, and
+    /// Rust causes have none. A line without an error is reported like
     /// [`Report::from_message`].
     ///
-    /// `app_crates` are the dependencies that count as application code, like
+    /// The report does not search the spans for an entry point. It uses
+    /// [`LogLine::entry_point`].
+    ///
+    /// `app_crates` are the dependencies that count as application code. Pass
     /// [`Client::app_crates`].
     pub(crate) fn to_report(&self, app_crates: &[String]) -> Report {
         // `Location::caller()` is only a placeholder. `set_location` replaces it
@@ -327,7 +342,7 @@ mod tests {
         line
     }
 
-    /// Turns the line into an error report, and returns the JSON Flare would get.
+    /// Turns the line into an error report, and returns the JSON that Flare gets.
     fn report_json(line: &LogLine) -> Value {
         let mut report = line.to_report(&[]);
         report.resolve_entry_point();
@@ -473,6 +488,7 @@ mod tests {
                     .insert(SpanEntryPoint(EntryPoint::queue("send-invoice")));
             });
             let _entered = span.enter();
+
             work()
         })
     }
@@ -493,6 +509,7 @@ mod tests {
         let entry_point = in_queue_span(|| {
             let mut report = Report::from_message("x".to_owned(), Level::Error, Location::caller());
             report.resolve_entry_point();
+
             report.entry_point
         });
 

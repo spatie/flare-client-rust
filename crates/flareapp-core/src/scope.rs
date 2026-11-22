@@ -5,8 +5,8 @@
 //! adds a scope for one piece of work on the current thread. A report merges the
 //! app-wide scope with the scopes of its thread.
 //!
-//! User code never runs while a lock is held, so calling Flare from inside a
-//! closure can't deadlock.
+//! The Flare client never holds a lock while your code runs. So a closure that
+//! you pass to these functions can call the Flare client without a deadlock.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -30,6 +30,8 @@ const MAX_GLOWS: usize = 30;
 /// The most log breadcrumbs a scope keeps, the same as the PHP client.
 const MAX_BREADCRUMBS: usize = 100;
 
+/// The app-wide scope. [`configure_scope`] changes this scope outside a nested
+/// scope, and every report on every thread gets it.
 static GLOBAL: RwLock<Scope> = RwLock::new(Scope::empty());
 
 thread_local! {
@@ -121,6 +123,8 @@ pub struct Scope {
 }
 
 impl Scope {
+    /// Creates an empty scope, the same as `Scope::default()`. This function is
+    /// `const`, so the [`GLOBAL`] static can use it.
     const fn empty() -> Self {
         Self {
             user: None,
@@ -144,6 +148,8 @@ impl Scope {
 
     /// Adds a piece of context, shown under "custom context" in Flare.
     ///
+    /// # Examples
+    ///
     /// ```
     /// flareapp_core::configure_scope(|scope| {
     ///     scope.set_context("order", serde_json::json!({ "id": 7 }));
@@ -166,10 +172,11 @@ impl Scope {
 
     /// Sets what started the current work: a web request, a command or a job.
     ///
-    /// Inside [`with_scope`] or [`ScopeFutureExt::with_flare_scope`], it wins over
-    /// the entry point of any `tracing` span. In the app-wide scope, it comes
-    /// after the spans, so a job span still names its own job. Without an entry
-    /// point anywhere, Flare uses the command line of the process.
+    /// Inside [`with_scope`] or [`ScopeFutureExt::with_flare_scope`], this entry
+    /// point wins over the entry point of any `tracing` span. In the app-wide
+    /// scope, this entry point comes after the spans, so a job span still names
+    /// its own job. Without an entry point anywhere, the Flare client uses the
+    /// command line of the process. The docs of [`EntryPoint`] explain the order.
     pub fn set_entry_point(&mut self, entry_point: EntryPoint) {
         self.entry_point = Some(entry_point);
     }
@@ -238,9 +245,11 @@ impl Scope {
 /// Outside [`with_scope`], this changes the app-wide scope. Inside `with_scope`,
 /// it changes the scope of that piece of work.
 ///
-/// Two calls that change the app-wide scope at the same time keep each other's
-/// changes. When both calls change the same field or key, the call that ends last
-/// wins.
+/// Two calls that change the app-wide scope at the same time keep the changes of
+/// both calls. When both calls change the same field or key, the call that ends
+/// last wins.
+///
+/// # Examples
 ///
 /// ```
 /// use flareapp_core::User;
@@ -259,8 +268,8 @@ pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
 /// Runs `configure` on `innermost`, the innermost nested scope that
 /// [`configure_scope`] took out of the stack, and puts the scope back.
 ///
-/// The stack is not borrowed while `configure` runs, so `configure` can call
-/// Flare. What that code adds to the scope in the meantime, like a glow or a
+/// The stack is not borrowed while `configure` runs, so `configure` can call the
+/// Flare client. What that code adds to the scope in the meantime, like a glow or a
 /// nested `configure_scope` call, is kept.
 fn configure_nested_scope<F: FnOnce(&mut Scope)>(mut innermost: Scope, configure: F) {
     configure(&mut innermost);
@@ -275,8 +284,9 @@ fn configure_nested_scope<F: FnOnce(&mut Scope)>(mut innermost: Scope, configure
 /// Runs `configure` on a copy of the settings of the app-wide scope, and then
 /// applies the changes to the app-wide scope.
 ///
-/// No lock is held while `configure` runs, so `configure` can call Flare. Changes
-/// that other code makes in the meantime, also on other threads, are kept.
+/// No lock is held while `configure` runs, so `configure` can call the Flare
+/// client. Changes that other code makes in the meantime, also on other threads,
+/// are kept.
 fn configure_app_scope<F: FnOnce(&mut Scope)>(configure: F) {
     let before = read_app_scope().settings();
     let mut after = before.clone();
@@ -304,6 +314,8 @@ fn apply_map_changes(
 /// Runs `work` with an extra scope on the current thread, and removes that scope
 /// afterwards, also when `work` panics.
 ///
+/// # Examples
+///
 /// ```
 /// use flareapp_core::User;
 ///
@@ -328,6 +340,8 @@ where
 
 /// Adds a glow: a breadcrumb that shows up on the timeline of the next reports.
 ///
+/// # Examples
+///
 /// ```
 /// use flareapp_core::Level;
 ///
@@ -345,7 +359,8 @@ pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) 
 }
 
 /// Records a log line as a breadcrumb in the current scope. The logging
-/// integrations call this; error reports then show the line on their timeline.
+/// integrations call this function. Error reports then show the line on their
+/// timeline.
 pub fn add_log_breadcrumb<M: Into<String>>(
     message: M,
     level: Level,
@@ -361,11 +376,12 @@ pub fn add_log_breadcrumb<M: Into<String>>(
     add_to_current_scope(|scope| scope.add_breadcrumb(breadcrumb));
 }
 
-/// Adds to the innermost scope of this thread, or to the app-wide scope when
-/// there is none.
+/// Runs `add` on the innermost scope of this thread, or on the app-wide scope
+/// when this thread has no nested scope.
 fn add_to_current_scope<F: FnOnce(&mut Scope)>(add: F) {
-    // `add` moves into the thread-local closure, so it is kept in an `Option` to
-    // run it on the app-wide scope when the stack is empty.
+    // The closure below takes `add` out of the `Option` only when this thread has
+    // a nested scope. Otherwise `add` stays here, and the code after the closure
+    // runs `add` on the app-wide scope.
     let mut add = Some(add);
     with_scope_stack(|stack| {
         if let Some(scope) = stack.last_mut()
@@ -398,8 +414,8 @@ impl<F: Future> Future for WithScope<F> {
     fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<F::Output> {
         let this = self.project();
 
-        // An async task can run on another thread after every `.await`, so the
-        // scope is put on the current thread for each poll, and taken back after.
+        // An async task can move to another thread at each `.await`. So each poll
+        // puts the scope on the current thread, and takes the scope back after.
         with_scope_stack(|stack| stack.push(this.scope.take().unwrap_or_default()));
         let _restore = RestoreScopeOnDrop { scope: this.scope };
 
@@ -420,6 +436,8 @@ impl Drop for RestoreScopeOnDrop<'_> {
 
 /// Gives a future its own scope, so the user, context and breadcrumbs of one
 /// request stay with that request, across every `.await`.
+///
+/// # Examples
 ///
 /// ```
 /// use flareapp_core::{Scope, ScopeFutureExt, User};
@@ -453,14 +471,15 @@ pub(crate) fn current_scope() -> Scope {
     scope
 }
 
-/// The entry points of the scopes of the current thread, kept apart because
-/// `tracing` spans rank between them.
+/// The entry points of the nested scopes and of the app-wide scope, in two
+/// fields. A `tracing` span comes between the two in the order of the
+/// [`EntryPoint`] docs, so the caller needs both.
 #[derive(Debug, Default)]
 pub(crate) struct ScopeEntryPoints {
     /// The entry point of the innermost nested scope that has one.
     pub(crate) nested: Option<EntryPoint>,
-    /// The entry point of the app-wide scope. It is only read when `nested` is
-    /// `None`, because `nested` wins.
+    /// The entry point of the app-wide scope. [`scope_entry_points`] reads this
+    /// entry point only when `nested` is `None`, because `nested` wins.
     pub(crate) global: Option<EntryPoint>,
 }
 
@@ -483,10 +502,11 @@ pub(crate) fn scope_entry_points() -> ScopeEntryPoints {
     }
 }
 
-/// Returns whether a nested scope has an entry point, without cloning it.
+/// Returns `true` when a nested scope on this thread has an entry point. This
+/// function does not clone the entry point.
 ///
-/// When it does, that entry point wins over everything but another nested scope,
-/// so callers can skip looking for the entry point of a `tracing` span.
+/// A nested entry point wins over any `tracing` span, so callers can skip the
+/// search through the spans.
 ///
 /// Used by the Flare integrations. Not part of the public API.
 #[doc(hidden)]
@@ -496,8 +516,8 @@ pub fn has_nested_entry_point() -> bool {
 
 /// Returns the entry point of the innermost nested scope that has one.
 ///
-/// The `tracing` layer reads it while a root span runs, because the scope is gone
-/// when the span closes.
+/// The `tracing` layer reads this entry point each time a root span exits,
+/// because the nested scope is usually gone when the root span closes.
 ///
 /// Used by the Flare integrations. Not part of the public API.
 #[doc(hidden)]
@@ -541,7 +561,8 @@ fn with_scope_stack<R, F: FnOnce(&mut Vec<Scope>) -> R>(f: F) -> Option<R> {
         .flatten()
 }
 
-/// Removes the innermost scope of this thread when it goes out of scope.
+/// Removes the innermost scope of this thread when this guard is dropped, also
+/// during a panic.
 struct PopScopeOnDrop;
 
 impl Drop for PopScopeOnDrop {
@@ -628,6 +649,7 @@ mod tests {
             || {
                 configure_scope(|scope| scope.set_context("step", "checkout"));
                 glow("paid", Level::Info, Value::Null);
+
                 current_scope()
             },
         );
@@ -685,6 +707,7 @@ mod tests {
                 configure_scope(|scope| scope.set_context("step", "checkout"));
                 let before = current_scope();
                 YieldOnce(false).await;
+
                 (before, current_scope())
             }
             .with_flare_scope(scope),
@@ -709,6 +732,7 @@ mod tests {
                     glow("nested", Level::Debug, Value::Null);
                     scope.set_context("nested", true);
                 });
+
                 current_scope()
             },
         );
@@ -726,6 +750,7 @@ mod tests {
                 configure_scope(|_| {
                     configure_scope(|scope| scope.set_entry_point(entry_point.clone()));
                 });
+
                 scope_entry_points().nested
             },
         );
@@ -758,6 +783,7 @@ mod tests {
                     |scope| scope.set_entry_point(inner.clone()),
                     || scope_entry_points().nested,
                 );
+
                 (between, inside)
             },
         );

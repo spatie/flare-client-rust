@@ -61,7 +61,7 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
-    /// When it happened, in nanoseconds since the Unix epoch.
+    /// When the event happened, in nanoseconds since the Unix epoch.
     pub time_unix_nano: u64,
     /// A short description, like `Cache hit - user:42`.
     pub name: Cow<'static, str>,
@@ -124,8 +124,8 @@ pub struct Span {
     /// Written as `null`, because Flare requires the field.
     pub parent_span_id: Option<SpanId>,
     /// W3C trace flags in bits 0 to 7, where `1` means the trace is sampled.
-    /// Bit 8 says that bit 9 is filled in, and bit 9 says that the parent span is
-    /// in another process.
+    /// Bit 9 says that the parent span is in another process. Bit 8 says that bit
+    /// 9 has a value. Without bit 8, a receiver reads bit 9 as unknown.
     pub flags: u32,
     /// A short description, like `GET /users/{id}`.
     pub name: Cow<'static, str>,
@@ -154,6 +154,8 @@ pub struct Span {
 impl Span {
     /// Creates a span without a parent, attributes, events or links, and with an
     /// unset status. The start and end times are 0.
+    ///
+    /// # Examples
     ///
     /// Set the other fields with struct update syntax:
     ///
@@ -229,8 +231,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error when the spans can't be turned into JSON. With these types
-/// that doesn't happen in practice.
+/// Returns an error when the spans cannot be turned into JSON. With these types,
+/// this does not happen in practice.
 pub fn encode_traces_json<'a, I>(
     resource: &Resource,
     scope: &InstrumentationScope,

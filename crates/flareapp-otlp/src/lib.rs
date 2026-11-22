@@ -5,8 +5,8 @@
 //! types follow version 1.11 of the OTLP proto definitions.
 //!
 //! Protobuf is the default encoding, as in the OpenTelemetry SDKs.
-//! [`encode_traces_protobuf`] and [`encode_logs_protobuf`] copy our types into the
-//! generated types of `opentelemetry-proto` and write the bytes.
+//! [`encode_traces_protobuf`] and [`encode_logs_protobuf`] copy the types of this
+//! crate into the generated types of `opentelemetry-proto` and write the bytes.
 //!
 //! The JSON follows the OTLP/JSON rules, with two choices that Flare's ingress
 //! required before it accepted all of OTLP/JSON. Receivers that follow the
@@ -18,8 +18,8 @@
 //!   `spanId` and `eventName` of a log record and the status `message` are left
 //!   out when they have no value.
 //!
-//! Applications don't use this crate directly. It is used by `flareapp-core` and the
-//! Flare integrations.
+//! Applications do not use this crate directly. `flareapp-core` and the Flare
+//! integrations use it.
 
 mod common;
 mod ids;
