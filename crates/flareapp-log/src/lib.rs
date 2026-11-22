@@ -135,17 +135,16 @@ impl Logger {
             return LevelFilter::Trace;
         }
 
-        // In `log`, a more detailed level is a bigger value, so the last one wins.
+        // In `log`, a more detailed level is a bigger value, so `max` picks the most
+        // detailed level that a target wants.
         [
-            Level::Error,
-            Level::Warn,
-            Level::Info,
-            Level::Debug,
-            Level::Trace,
+            self.send_logs,
+            self.breadcrumbs,
+            self.report_errors.then_some(Level::Error),
         ]
         .into_iter()
-        .rev()
-        .find(|level| self.wants(*level).any())
+        .flatten()
+        .max()
         .map_or(LevelFilter::Off, |level| level.to_level_filter())
     }
 
