@@ -22,8 +22,8 @@
 //!   trace of an incoming `traceparent` header, records the response status, and
 //!   is marked as failed on a 5xx response or an error.
 //!
-//! The middleware redacts sensitive headers: `Authorization`, `Cookie`,
-//! `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
+//! The middleware redacts sensitive headers, like `Authorization` and `Cookie`.
+//! The docs of [`flareapp_web`](mod@flareapp_web) list these headers.
 //!
 //! Behind a proxy, the URL has the host and scheme that the client used. The
 //! middleware reads them from the `Forwarded`, `X-Forwarded-Host` and
