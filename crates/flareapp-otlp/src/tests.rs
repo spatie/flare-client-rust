@@ -238,8 +238,7 @@ fn root_spans_have_a_null_parent() {
     let value: serde_json::Value = serde_json::from_slice(&encoded_traces()).unwrap();
     let root = &value["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
 
-    assert!(root.as_object().unwrap().contains_key("parentSpanId"));
-    assert!(root["parentSpanId"].is_null());
+    assert_eq!(root.get("parentSpanId"), Some(&serde_json::Value::Null));
 }
 
 /// Checks that the official OTLP types for Rust can read the JSON and the protobuf

@@ -951,7 +951,7 @@ mod tests {
         let id = client.send_report_and_wait(report());
         opener.join().unwrap();
 
-        assert!(id.is_some());
+        assert!(id.is_some(), "{id:?}");
         let signals: Vec<Signal> = transport
             .requests()
             .iter()
@@ -1076,6 +1076,6 @@ mod tests {
         drop(guard);
 
         assert_eq!(transport.requests().len(), 1);
-        assert!(current().is_none());
+        assert!(current().is_none(), "the Flare client still runs");
     }
 }

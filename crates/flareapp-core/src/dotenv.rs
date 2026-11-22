@@ -123,12 +123,26 @@ mod tests {
         assert_eq!(file.get("FLARE_KEY").as_deref(), Some("first"));
     }
 
+    /// A file with a valid line, an invalid line, and a valid line after it.
+    const INVALID_FILE: &str = "FLARE_KEY=secret\nnot valid\nFLARE_ENVIRONMENT=staging\n";
+
+    #[test]
+    fn keeps_the_values_before_an_invalid_line() {
+        assert_eq!(
+            parse(INVALID_FILE).get("FLARE_KEY").as_deref(),
+            Some("secret")
+        );
+    }
+
     #[test]
     fn stops_at_an_invalid_line() {
-        let file = parse("FLARE_KEY=secret\nnot valid\nFLARE_ENVIRONMENT=staging\n");
+        assert_eq!(parse(INVALID_FILE).get("FLARE_ENVIRONMENT"), None);
+    }
 
-        assert_eq!(file.get("FLARE_KEY").as_deref(), Some("secret"));
-        assert_eq!(file.get("FLARE_ENVIRONMENT"), None);
-        assert!(file.error().is_some());
+    #[test]
+    fn has_an_error_for_an_invalid_line() {
+        let file = parse(INVALID_FILE);
+
+        assert!(file.error().is_some(), "{file:?}");
     }
 }

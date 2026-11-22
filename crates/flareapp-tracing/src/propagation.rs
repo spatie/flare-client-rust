@@ -394,7 +394,8 @@ mod tests {
     fn accepts_extra_parts_in_future_versions() {
         let future = "01-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01-extra";
 
-        assert!(parse_traceparent(future).is_some());
+        let parent = parse_traceparent(future);
+        assert!(parent.is_some(), "{parent:?}");
     }
 
     #[test]

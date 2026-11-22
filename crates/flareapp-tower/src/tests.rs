@@ -171,7 +171,7 @@ fn reports_get_the_request_headers() {
 fn other_services_have_no_framework() {
     let attributes = report_attributes();
 
-    assert!(attributes.get("flare.framework.name").is_none());
+    assert_eq!(attributes.get("flare.framework.name"), None);
 }
 
 #[test]

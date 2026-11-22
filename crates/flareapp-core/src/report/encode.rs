@@ -381,9 +381,9 @@ mod tests {
         assert_eq!(json["handled"], true);
         assert_eq!(json["applicationPath"], "/app");
         assert_eq!(json["trackingUuid"].as_str().map(str::len), Some(36));
-        assert!(json.get("level").is_none());
-        assert!(json.get("isLog").is_none());
-        assert!(json.get("debugImages").is_none());
+        assert_eq!(json.get("level"), None);
+        assert_eq!(json.get("isLog"), None);
+        assert_eq!(json.get("debugImages"), None);
     }
 
     #[test]
@@ -509,7 +509,7 @@ mod tests {
             "GET /users/{id}"
         );
         assert_eq!(attributes["flare.entry_point.handler.type"], "axum_route");
-        assert!(attributes.get("flare.entry_point.handler.name").is_none());
+        assert_eq!(attributes.get("flare.entry_point.handler.name"), None);
     }
 
     #[test]
