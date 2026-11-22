@@ -11,6 +11,11 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
 use flareapp_otlp::KeyValue;
 
+/// The port of the discard service (RFC 863), which throws away all data that it
+/// receives. [`source_address`] sends no data, so any port works. This port shows
+/// that no data goes out.
+const DISCARD_PORT: u16 = 9;
+
 /// The operating system, as the `os.*` attributes describe it. Each field is
 /// `None` when it can't be found.
 #[derive(Debug, Default, PartialEq)]
@@ -70,7 +75,7 @@ fn host_ip() -> Option<IpAddr> {
 /// which no real host has, so the OS picks the default route.
 fn source_address(bind: IpAddr, target: IpAddr) -> Option<IpAddr> {
     let socket = UdpSocket::bind(SocketAddr::new(bind, 0)).ok()?;
-    socket.connect(SocketAddr::new(target, 9)).ok()?;
+    socket.connect(SocketAddr::new(target, DISCARD_PORT)).ok()?;
     let ip = socket.local_addr().ok()?.ip();
 
     is_usable(ip).then_some(ip)
