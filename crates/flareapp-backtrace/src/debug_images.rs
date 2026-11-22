@@ -15,7 +15,7 @@ use flareapp_core::DebugImage;
 /// file. On Linux, that is a binary that was built without a GNU build ID.
 ///
 /// This function is public only for a test of `flareapp-cli`. That test makes sure
-/// that the SDK and the CLI read the same debug ID from a binary.
+/// that the Flare client and the CLI read the same debug ID from a binary.
 #[doc(hidden)]
 pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
     let mut images = Vec::new();

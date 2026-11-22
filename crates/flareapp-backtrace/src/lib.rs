@@ -1,16 +1,20 @@
 //! Captures stack traces for Flare reports.
 //!
-//! [`capture`] only records the raw addresses of the stack, which takes
-//! microseconds. [`from_std_backtrace`] reads a stack trace that Rust's standard
-//! library captured, like the one in an `anyhow::Error`. The worker thread later
-//! turns them into function names, files and lines, and decides which frames are
-//! your code. Optimized builds can lose the frame of the place where the report
-//! was made, like the body of an `async fn`, so the stack trace gets that frame
-//! back on top when it is missing.
+//! [`capture`] records only the raw addresses of the stack, which takes
+//! microseconds. [`from_std_backtrace`] reads a stack trace that the standard
+//! library captured, like the stack trace in an `anyhow::Error`.
 //!
-//! [`capture`] also keeps the addresses and lists the binaries and libraries they
-//! are in, so Flare can resolve them with an uploaded debug file. An app can then
-//! ship a stripped binary.
+//! Later, the worker thread resolves both kinds of stack trace. The worker thread
+//! finds the function, file and line of each frame, and marks the frames that are
+//! application code.
+//!
+//! Optimized builds can lose the frame where the app made the report, like the
+//! body of an `async fn`. When a [`capture`] lost that frame, the worker thread
+//! puts the frame back on top.
+//!
+//! A [`capture`] also sends the address of each frame, and lists the binaries and
+//! libraries that hold those addresses. With an uploaded debug file, Flare
+//! resolves the addresses itself, so an app can ship a stripped binary.
 //!
 //! Without an uploaded debug file, release builds need debug info for files, lines
 //! and full function names:
@@ -20,9 +24,9 @@
 //! debug = "limited"
 //! ```
 //!
-//! Without it, frames still have function names. With `"line-tables-only"`,
-//! frames have files and lines, but function names lose their module, like
-//! `create` instead of `my_app::orders::OrderService::create`.
+//! Without debug info, frames still have function names. With
+//! `"line-tables-only"`, frames have files and lines, but function names lose
+//! their module, like `create` instead of `my_app::orders::OrderService::create`.
 
 mod debug_images;
 mod frames;
@@ -44,7 +48,8 @@ pub use text::{TextBacktrace, has_source_locations};
 
 /// Captures the stack trace of the current thread.
 ///
-/// Uses the client's settings to decide later which frames are application code.
+/// The worker thread later uses the settings of `client` to decide which frames
+/// are application code.
 ///
 /// # Examples
 ///
@@ -69,11 +74,13 @@ pub fn capture(client: &Client) -> Backtrace {
 
 /// Captures the stack trace of the current thread in a panic hook.
 ///
-/// The stack trace starts at the code that panicked. Everything above it goes: the
-/// panic machinery of the standard library, and the panic hooks. This includes the
-/// hooks that wrap the Flare hook, like the ones of `color-eyre` or of the app
-/// itself. Flare groups errors by their first application frame, so a hook on top
-/// would put every panic in one group.
+/// The stack trace starts at the code that panicked. The worker thread removes
+/// every frame above that code: the panic machinery of the standard library, and
+/// the panic hooks. This includes the hooks that wrap the Flare hook, like the
+/// hook of `color-eyre` or a hook of the app itself.
+///
+/// Flare groups errors by their first application frame. A hook on top of the
+/// stack trace puts every panic in one group.
 pub fn capture_panic(client: &Client) -> Backtrace {
     Backtrace {
         in_panic_hook: true,
@@ -81,12 +88,14 @@ pub fn capture_panic(client: &Client) -> Backtrace {
     }
 }
 
-/// Reads a stack trace that Rust's standard library printed, like
-/// `std::backtrace::Backtrace::to_string()`. Lines that don't fit the format are
-/// skipped.
+/// Returns a stack trace from the text that the standard library printed, like
+/// the output of `std::backtrace::Backtrace::to_string()`. The worker thread reads
+/// the text later, and skips the lines that do not fit the format.
 ///
-/// Call it right after printing, on the same thread: relative paths in the text
-/// are read from the working folder at that moment.
+/// Call this function right after you format the stack trace, before the app
+/// changes its working folder. The function stores the working folder of the
+/// process now. Later, the worker thread uses that folder to turn relative paths
+/// like `./src/main.rs` into full paths.
 pub fn from_std_backtrace(text: String, client: &Client) -> TextBacktrace {
     TextBacktrace {
         text,
