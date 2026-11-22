@@ -221,6 +221,12 @@ fn read_file(path: &Path, zstd_path: &Path) -> io::Result<FileSummary> {
     })
 }
 
+/// Formats one line of the upload output: `label` in a column of 18 characters,
+/// then `text`. The column puts the paths of all lines under each other.
+pub(crate) fn output_line(label: &str, text: impl fmt::Display) -> String {
+    format!("{label:<18}{text}")
+}
+
 /// How the upload ended, when Flare didn't refuse it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -248,7 +254,11 @@ pub(crate) fn upload<A: Api, W: Write>(
 
         for (file, answer) in batch.iter().zip(answers) {
             let Some(target) = answer.debug_file else {
-                writeln!(out, "already on Flare  {}", file.path.display())?;
+                writeln!(
+                    out,
+                    "{}",
+                    output_line("already on Flare", file.path.display())
+                )?;
                 continue;
             };
 
@@ -385,7 +395,8 @@ fn upload_file<A: Api, W: Write>(
     };
 
     let debug_ids: Vec<String> = file.debug_ids.iter().map(ToString::to_string).collect();
-    writeln!(out, "uploaded          {path}  ({})", debug_ids.join(", "))?;
+    let text = format!("{path}  ({})", debug_ids.join(", "));
+    writeln!(out, "{}", output_line("uploaded", text))?;
     for warning in warnings {
         writeln!(out, "warning: {warning}")?;
     }

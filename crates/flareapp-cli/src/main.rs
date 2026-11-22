@@ -23,6 +23,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 
 use crate::debug_file::DebugObject;
+use crate::discover::Found;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -118,42 +119,61 @@ fn print_details(object: &DebugObject) {
 
 fn upload_debug_files(paths: &[PathBuf], dry_run: bool, endpoint: &str) -> anyhow::Result<()> {
     let found = discover::find(paths)?;
-
-    for (file, missing) in &found.skipped {
-        println!("skipped           {}: {missing}", file.path.display());
-    }
-    for (path, reason) in &found.unreadable {
-        println!(
-            "skipped           {}: cannot read it ({reason})",
-            path.display()
-        );
-    }
-
+    print_skipped(&found);
     if found.usable.is_empty() {
         bail!("found no debug files that Flare can use");
     }
 
     if dry_run {
-        for file in &found.usable {
-            println!(
-                "would upload      {}  ({}, {})",
-                file.path.display(),
-                file.debug_id,
-                file.arch
-            );
-        }
+        print_planned(&found.usable);
         return Ok(());
     }
 
-    let key = std::env::var("FLARE_KEY")
-        .ok()
-        .map(|key| key.trim().to_owned())
-        .filter(|key| !key.is_empty())
-        .context("set FLARE_KEY to the private API key of your Flare project")?;
-
+    let key = api_key()?;
     let prepared = upload::prepare(&found.usable)?;
     let api = upload::UreqApi::new(endpoint, key);
+    // An outage of Flare only prints a warning, so the command succeeds with
+    // either outcome.
     upload::upload(&api, &prepared.files, &mut io::stdout().lock())?;
 
     Ok(())
+}
+
+/// Prints one line for each file that the upload leaves out, with the reason.
+fn print_skipped(found: &Found) {
+    for (object, missing) in &found.skipped {
+        let text = format!("{}: {missing}", object.path.display());
+        println!("{}", upload::output_line("skipped", text));
+    }
+    for (path, reason) in &found.unreadable {
+        let text = format!("{}: cannot read it ({reason})", path.display());
+        println!("{}", upload::output_line("skipped", text));
+    }
+}
+
+/// Prints one line for each debug object that the upload would send, for a dry
+/// run.
+fn print_planned(objects: &[DebugObject]) {
+    for object in objects {
+        let text = format!(
+            "{}  ({}, {})",
+            object.path.display(),
+            object.debug_id,
+            object.arch
+        );
+        println!("{}", upload::output_line("would upload", text));
+    }
+}
+
+/// Returns the private API key of the Flare project, from `FLARE_KEY`.
+///
+/// # Errors
+///
+/// Fails when `FLARE_KEY` is not set, or holds only spaces.
+fn api_key() -> anyhow::Result<String> {
+    std::env::var("FLARE_KEY")
+        .ok()
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+        .context("set FLARE_KEY to the private API key of your Flare project")
 }
