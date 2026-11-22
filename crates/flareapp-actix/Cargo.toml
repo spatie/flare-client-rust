@@ -21,6 +21,7 @@ tracing.workspace = true
 actix-web = { workspace = true, features = ["macros"] }
 flareapp-core = { workspace = true, features = ["testing"] }
 flareapp-tracing.workspace = true
+insta.workspace = true
 serde_json.workspace = true
 
 [lints]

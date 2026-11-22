@@ -5,7 +5,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Row, Sqlite};
 use tracing::Instrument;
 
-use flareapp_core::test_support::{self, json_attribute, span_named, string_value};
+use flareapp_core::test_support::{
+    self, json_attribute, json_attributes, span_named, string_value,
+};
 
 use super::*;
 
@@ -90,24 +92,14 @@ fn successful_queries_leave_the_span_status_unset() {
 fn queries_on_the_pool_become_query_spans() {
     let spans = select_spans();
 
-    let query = span_named(&spans, SELECT);
-    assert_eq!(
-        json_attribute(query, "flare.span_type"),
-        Some(&string_value("query"))
-    );
-    assert_eq!(
-        json_attribute(query, "db.system.name"),
-        Some(&string_value("sqlite"))
-    );
-    assert_eq!(
-        json_attribute(query, "db.query.text"),
-        Some(&string_value(SELECT))
-    );
-    assert_eq!(
-        json_attribute(query, "db.response.returned_rows"),
-        Some(&json!({ "intValue": 2 }))
-    );
-    assert_eq!(json_attribute(query, "error.type"), None);
+    let mut attributes = json_attributes(span_named(&spans, SELECT));
+    // The line number changes when the code moves.
+    let line = attributes
+        .get_mut("code.line.number")
+        .expect("the query span has no `code.line.number` attribute");
+    *line = json!({ "intValue": "[line]" });
+
+    insta::assert_json_snapshot!(attributes);
 }
 
 #[test]

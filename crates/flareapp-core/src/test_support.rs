@@ -154,6 +154,22 @@ pub fn json_attribute<'a>(item: &'a Value, key: &str) -> Option<&'a Value> {
         .map(|attribute| &attribute["value"])
 }
 
+/// Returns the attributes of a span, a span event, a log record or a resource in
+/// OTLP/JSON as one JSON object, from each key to its value. A snapshot of this
+/// object is easier to read than the list of OTLP/JSON.
+pub fn json_attributes(item: &Value) -> Value {
+    let attributes = list(&item["attributes"])
+        .iter()
+        .filter_map(|attribute| {
+            let key = attribute["key"].as_str()?;
+
+            Some((key.to_owned(), attribute["value"].clone()))
+        })
+        .collect();
+
+    Value::Object(attributes)
+}
+
 /// Returns an OTLP/JSON string value, like `{"stringValue": "GET"}`.
 pub fn string_value(text: &str) -> Value {
     json!({ "stringValue": text })

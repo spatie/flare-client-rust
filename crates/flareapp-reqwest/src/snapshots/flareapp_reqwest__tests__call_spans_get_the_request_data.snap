@@ -1,0 +1,36 @@
+---
+source: crates/flareapp-reqwest/src/lib.rs
+expression: attributes
+---
+{
+  "code.file.path": {
+    "stringValue": "crates/flareapp-reqwest/src/lib.rs"
+  },
+  "code.line.number": {
+    "intValue": "[line]"
+  },
+  "code.module.name": {
+    "stringValue": "flareapp_reqwest"
+  },
+  "flare.span_type": {
+    "stringValue": "http_client"
+  },
+  "http.request.method": {
+    "stringValue": "GET"
+  },
+  "http.response.status_code": {
+    "intValue": 200
+  },
+  "server.address": {
+    "stringValue": "127.0.0.1"
+  },
+  "server.port": {
+    "intValue": "[port]"
+  },
+  "target": {
+    "stringValue": "flareapp_reqwest"
+  },
+  "url.full": {
+    "stringValue": "http://127.0.0.1:[port]/orders"
+  }
+}

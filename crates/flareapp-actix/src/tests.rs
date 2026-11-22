@@ -104,21 +104,30 @@ fn request_span(method: Method, path: &str) -> Value {
     send(middleware(), method, path).spans().remove(0)
 }
 
+/// The prefixes of the report attributes that hold the request data, like
+/// `url.full`.
+const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];
+
+/// Returns the attributes of a report that hold the request data, for a
+/// snapshot. The other attributes describe the process and the machine, which
+/// differ from one computer to the next.
+fn request_data(attributes: &Value) -> Value {
+    let data = attributes
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| REQUEST_DATA.iter().any(|prefix| key.starts_with(prefix)))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+
+    Value::Object(data)
+}
+
 #[test]
 fn reports_get_the_request_data() {
     let attributes = report_attributes("/users/7?tab=orders");
 
-    assert_eq!(attributes["http.request.method"], "GET");
-    assert_eq!(
-        attributes["url.full"],
-        "http://shop.test/users/7?tab=orders"
-    );
-    assert_eq!(attributes["url.path"], "/users/7");
-    assert_eq!(attributes["url.query"], "tab=orders");
-    assert_eq!(attributes["server.address"], "shop.test");
-    assert_eq!(attributes["user_agent.original"], "curl/8.0");
-    assert_eq!(attributes["http.route"], "/users/{id}");
-    assert_eq!(attributes["client.address"], "192.0.2.1");
+    insta::assert_json_snapshot!(request_data(&attributes));
 }
 
 #[test]

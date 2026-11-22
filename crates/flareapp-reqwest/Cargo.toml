@@ -21,6 +21,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 flareapp-core = { workspace = true, features = ["testing"] }
+insta.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 

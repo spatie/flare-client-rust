@@ -139,7 +139,9 @@ mod tests {
     use reqwest_middleware::ClientWithMiddleware;
     use serde_json::{Value, json};
 
-    use flareapp_core::test_support::{self, json_attribute, span_named, string_value};
+    use flareapp_core::test_support::{
+        self, json_attribute, json_attributes, span_named, string_value,
+    };
 
     use super::*;
 
@@ -240,25 +242,34 @@ mod tests {
         });
         server.join().unwrap();
 
-        let call = call_span(&spans);
-        assert_eq!(
-            json_attribute(call, "server.address"),
-            Some(&string_value("127.0.0.1"))
-        );
+        let mut attributes = json_attributes(call_span(&spans));
+        // The port of the test server changes on every run, so a port that
+        // matches the server becomes `[port]`. The line number changes when the
+        // code moves.
         let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
-        assert_eq!(
-            json_attribute(call, "server.port"),
-            Some(&json!({ "intValue": port }))
-        );
-        assert_eq!(json_attribute(call, "error.type"), None);
-        assert_eq!(
-            json_attribute(call, "flare.span_type"),
-            Some(&string_value("http_client"))
-        );
-        assert_eq!(
-            json_attribute(call, "http.response.status_code"),
-            Some(&json!({ "intValue": 200 }))
-        );
+        let replacements = [
+            (
+                "server.port",
+                json!({ "intValue": port }),
+                json!({ "intValue": "[port]" }),
+            ),
+            (
+                "url.full",
+                string_value(&url),
+                string_value(&url.replace(&port.to_string(), "[port]")),
+            ),
+        ];
+        for (key, real, placeholder) in replacements {
+            if attributes[key] == real {
+                attributes[key] = placeholder;
+            }
+        }
+        let line = attributes
+            .get_mut("code.line.number")
+            .expect("the call span has no `code.line.number` attribute");
+        *line = json!({ "intValue": "[line]" });
+
+        insta::assert_json_snapshot!(attributes);
     }
 
     #[test]
