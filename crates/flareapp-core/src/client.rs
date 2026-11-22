@@ -694,6 +694,7 @@ mod tests {
         client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
+
         transport.requests().remove(0).headers
     }
 
