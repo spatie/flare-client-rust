@@ -197,6 +197,7 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
             .extensions_mut()
             .get_mut::<SpanData>()?
             .expect_query(sql.to_owned(), span_id);
+
         Some(())
     });
 }

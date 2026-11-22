@@ -311,6 +311,7 @@ mod tests {
         let span = |name: &str| {
             let mut span = crate::test_support::span();
             span.name = name.to_owned().into();
+
             span
         };
         let big = "x".repeat(MAX_BATCH_BYTES / 2);

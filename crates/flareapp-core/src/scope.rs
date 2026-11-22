@@ -649,6 +649,7 @@ mod tests {
             || {
                 configure_scope(|scope| scope.set_context("step", "checkout"));
                 glow("paid", Level::Info, Value::Null);
+
                 current_scope()
             },
         );
@@ -706,6 +707,7 @@ mod tests {
                 configure_scope(|scope| scope.set_context("step", "checkout"));
                 let before = current_scope();
                 YieldOnce(false).await;
+
                 (before, current_scope())
             }
             .with_flare_scope(scope),
@@ -730,6 +732,7 @@ mod tests {
                     glow("nested", Level::Debug, Value::Null);
                     scope.set_context("nested", true);
                 });
+
                 current_scope()
             },
         );
@@ -747,6 +750,7 @@ mod tests {
                 configure_scope(|_| {
                     configure_scope(|scope| scope.set_entry_point(entry_point.clone()));
                 });
+
                 scope_entry_points().nested
             },
         );
@@ -779,6 +783,7 @@ mod tests {
                     |scope| scope.set_entry_point(inner.clone()),
                     || scope_entry_points().nested,
                 );
+
                 (between, inside)
             },
         );

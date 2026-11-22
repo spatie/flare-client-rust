@@ -488,6 +488,7 @@ mod tests {
                     .insert(SpanEntryPoint(EntryPoint::queue("send-invoice")));
             });
             let _entered = span.enter();
+
             work()
         })
     }
@@ -508,6 +509,7 @@ mod tests {
         let entry_point = in_queue_span(|| {
             let mut report = Report::from_message("x".to_owned(), Level::Error, Location::caller());
             report.resolve_entry_point();
+
             report.entry_point
         });
 

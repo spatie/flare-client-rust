@@ -321,6 +321,7 @@ pub fn current_span_entry_point() -> Option<EntryPoint> {
     tracing::Span::current()
         .with_subscriber(|(id, dispatch)| {
             let registry = dispatch.downcast_ref::<Registry>()?;
+
             registry.span(id)?.scope().find_map(|span| {
                 span.extensions()
                     .get::<SpanEntryPoint>()

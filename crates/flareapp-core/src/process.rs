@@ -29,6 +29,7 @@ pub fn executable_name() -> Option<&'static str> {
     NAME.get_or_init(|| {
         let executable = env::current_exe().ok()?;
         let name = executable.file_name()?;
+
         Some(name.to_string_lossy().into_owned())
     })
     .as_deref()

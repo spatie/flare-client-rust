@@ -160,6 +160,7 @@ fn logs_get_one_scope_for_each_target() {
         .iter()
         .map(|entry| {
             let count = entry["logRecords"].as_array().map_or(0, Vec::len);
+
             (entry["scope"]["name"].clone(), count)
         })
         .collect();
@@ -1204,6 +1205,7 @@ fn root_span_in_a_scope(close_inside: bool) -> Value {
                     );
                 });
                 drop(entered);
+
                 if close_inside {
                     drop(span);
                     None

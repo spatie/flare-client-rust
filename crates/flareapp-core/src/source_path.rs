@@ -125,6 +125,7 @@ pub fn crate_folder(file: &Path) -> Option<&str> {
 fn split_version(folder: &str) -> Option<(&str, &str)> {
     folder.match_indices('-').find_map(|(index, _)| {
         let version = folder.get(index + 1..)?;
+
         is_version(version).then_some((folder.get(..index)?, version))
     })
 }
