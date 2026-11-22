@@ -56,7 +56,7 @@ fn run_invoices() {
         json!({ "customers": CUSTOMERS.len() }),
     );
 
-    for customer in CUSTOMERS {
+    for customer in &CUSTOMERS {
         match create_invoice(customer) {
             Ok(total) => tracing::info!(customer.name, total, "invoice created"),
             Err(error) => {
@@ -80,7 +80,7 @@ fn run_invoices() {
 }
 
 /// One customer to bill.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Customer {
     name: &'static str,
     country: &'static str,
@@ -109,7 +109,7 @@ const CUSTOMERS: [Customer; 3] = [
 /// customer has no tax rate.
 #[tracing::instrument(fields(customer = customer.name))]
 #[inline(never)]
-fn create_invoice(customer: Customer) -> Result<f64, InvoiceError> {
+fn create_invoice(customer: &Customer) -> Result<f64, InvoiceError> {
     thread::sleep(Duration::from_millis(15));
     let rate = tax_rate(customer.country)?;
     send_email(customer);
@@ -137,7 +137,7 @@ fn tax_rate(country: &str) -> Result<f64, InvoiceError> {
 }
 
 #[tracing::instrument(fields(customer = customer.name))]
-fn send_email(customer: Customer) {
+fn send_email(customer: &Customer) {
     thread::sleep(Duration::from_millis(10));
     tracing::info!(customer.name, "invoice email sent");
 }
