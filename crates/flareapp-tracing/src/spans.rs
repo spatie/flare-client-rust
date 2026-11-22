@@ -35,7 +35,8 @@ const MAX_EXPECTED_QUERIES: usize = 32;
 /// `traceparent` header, and of the OTLP span `flags`.
 pub(crate) const FLAG_SAMPLED: u32 = 0x01;
 
-/// Bit 8 of the OTLP span `flags`. It says that bit 9 is filled in.
+/// Bit 8 of the OTLP span `flags`. It says that bit 9 has a value. Without bit 8,
+/// a receiver reads bit 9 as unknown.
 const FLAG_HAS_IS_REMOTE: u32 = 0x100;
 
 /// Bit 9 of the OTLP span `flags`. It says that the parent span is in another
@@ -84,8 +85,8 @@ impl TraceBuffer {
     }
 }
 
-/// What a child span needs from its parent. The layer copies it out, so the parent
-/// is not locked while the child records its fields.
+/// What a child span needs from its parent. The layer copies this value out of
+/// the parent, so the parent is not locked while the child records its fields.
 #[derive(Debug)]
 pub(crate) struct Parent {
     trace_id: TraceId,
@@ -107,7 +108,7 @@ pub(crate) struct SpanData {
     /// Queries of `flareapp-sqlx` that run inside this span, with the id of their
     /// query span. See [`SpanData::expect_query`].
     expected_queries: VecDeque<(String, SpanId)>,
-    /// The details that become the OTLP span. `None` when the span isn't sent.
+    /// The details that become the OTLP span. `None` when the span is not sent.
     recording: Option<Recording>,
 }
 
@@ -154,7 +155,8 @@ impl Role {
 #[derive(Debug)]
 struct Recording {
     span: Span,
-    /// Set by `otel.status_code`. An explicit status isn't overwritten by errors.
+    /// `true` when the span set `otel.status_code`. Errors then do not change the
+    /// status.
     status_is_explicit: bool,
 }
 
@@ -197,8 +199,8 @@ impl SpanData {
         }
     }
 
-    /// Starts a child span. It shares the trace and the sampling decision of its
-    /// parent.
+    /// Starts a child span. The child shares the trace and the sampling decision
+    /// of its parent.
     pub(crate) fn child(parent: &Parent, attributes: &Attributes<'_>) -> Self {
         let records = parent.sampled && parent.has_room;
         let span_id = SpanId::random();
@@ -252,7 +254,8 @@ impl SpanData {
         }
     }
 
-    /// Returns `true` when the span's details are kept, because it may be sent.
+    /// Returns `true` when the layer keeps the details of this span. Only these
+    /// spans can be sent.
     pub(crate) fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
@@ -337,11 +340,13 @@ impl SpanData {
         recording.mark_error(message);
     }
 
-    /// Remembers that the query span `span_id` of `flareapp-sqlx` runs `sql`
-    /// inside this span. The sqlx event of that query then makes no second span.
+    /// Remembers that a `flareapp-sqlx` query span with the id `span_id` runs
+    /// `sql` inside this span. When the sqlx event for that query arrives, the
+    /// layer does not create a second span.
     ///
-    /// Only the last 32 are kept: when the app turns the events of sqlx off,
-    /// nothing takes them out again.
+    /// The list keeps the last [`MAX_EXPECTED_QUERIES`] queries. Without a limit,
+    /// the list grows forever when the app turns sqlx events off, because no event
+    /// takes the entries out.
     pub(crate) fn expect_query(&mut self, sql: String, span_id: SpanId) {
         if self.expected_queries.len() >= MAX_EXPECTED_QUERIES {
             self.expected_queries.pop_front();
@@ -464,8 +469,9 @@ impl Recording {
         if let Some(entry_point) = entry_point {
             self.add_entry_point(entry_point);
         }
-        // Flare groups commands on `process.command`: the name of the span, like
-        // `import`, as the PHP client sends the name of an Artisan command.
+        // Flare groups commands by `process.command`. The PHP client sends the name
+        // of the Artisan command there, so the layer sends the span name, like
+        // `import`.
         if self.string_attribute("flare.span_type") == Some("command")
             && !self.has_attribute("process.command")
         {
