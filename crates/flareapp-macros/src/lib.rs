@@ -34,6 +34,11 @@ const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
 ///   - `crate = "path"`: the path to the `flareapp` crate, when you renamed it.
 /// - When `main` returns `Result` and the result is an `Err`, the error is reported
 ///   before the program exits. The error is still returned, so Rust prints it.
+///   - The macro reports the error when the return type is named `Result`, like
+///     `Result<(), E>`, `io::Result<()>` or `anyhow::Result<()>`.
+///   - The macro does not see through an alias with another name, like
+///     `type AppResult = Result<(), E>`. With `fn main() -> AppResult`, an `Err`
+///     is not reported.
 /// - Works on `async fn main` together with `#[tokio::main]`, in either order.
 #[proc_macro_attribute]
 pub fn main(arguments: TokenStream, item: TokenStream) -> TokenStream {
@@ -222,8 +227,9 @@ fn config_expression(options: &Options, krate: &Path) -> TokenStream2 {
     config
 }
 
-/// Whether the return type is a `Result`, also through aliases like
-/// `anyhow::Result<()>` or `io::Result<()>`.
+/// Returns `true` when the last name of the return type is `Result`, like in
+/// `anyhow::Result<()>` or `io::Result<()>`. A macro sees only the names of types,
+/// so an alias with another name returns `false`.
 fn returns_result(return_type: &Type) -> bool {
     match return_type {
         Type::Path(path) => path
