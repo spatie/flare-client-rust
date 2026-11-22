@@ -101,6 +101,17 @@ pub trait SpanExt: sealed::Sealed {
     /// database query. It sends no error report: use `flareapp::report_error` for
     /// that. Does nothing when the span isn't sent.
     fn record_error(&self, exception_type: &str, message: &str);
+
+    /// Returns `true` when Flare keeps the details of the span, like its
+    /// attributes. Use it to skip the work for attributes that Flare would drop.
+    ///
+    /// Returns `false` when Flare does not trace the span. That is the case
+    /// without the Flare layer, without a running Flare client, and when
+    /// `traces_sample_rate` is 0. It is also the case for a span below the level
+    /// of [`FlareLayer::spans`](crate::FlareLayer::spans), and for a child span in
+    /// a trace that is not sampled. A root span keeps its details also when it is
+    /// not sampled, because a `traceparent` can still turn sampling on.
+    fn is_recorded(&self) -> bool;
 }
 
 pub(crate) mod sealed {
@@ -136,6 +147,10 @@ impl SpanExt for Span {
 
     fn record_error(&self, exception_type: &str, message: &str) {
         with_span_data(self, |data| data.add_error(exception_type, message));
+    }
+
+    fn is_recorded(&self) -> bool {
+        with_span_data(self, |data| data.is_recording()).unwrap_or(false)
     }
 }
 
@@ -211,9 +226,54 @@ fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -
 
 #[cfg(test)]
 mod tests {
+    use tracing_subscriber::prelude::*;
+
+    use flareapp_core::test_support;
+
     use super::*;
 
     const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
+
+    /// Starts Flare with `sample_rate` and the Flare layer, and returns whether
+    /// Flare records a new root span.
+    fn root_span_is_recorded(sample_rate: f64) -> bool {
+        let mut recorded = false;
+        test_support::run(
+            |config| config.traces_sample_rate(sample_rate),
+            || {
+                let subscriber = tracing_subscriber::registry().with(crate::layer());
+                tracing::subscriber::with_default(subscriber, || {
+                    recorded = tracing::info_span!("request").is_recorded();
+                });
+            },
+        );
+
+        recorded
+    }
+
+    #[test]
+    fn traced_spans_are_recorded() {
+        assert!(root_span_is_recorded(1.0));
+    }
+
+    #[test]
+    fn root_spans_that_are_not_sampled_are_recorded() {
+        assert!(root_span_is_recorded(f64::MIN_POSITIVE));
+    }
+
+    #[test]
+    fn spans_are_not_recorded_when_the_sample_rate_is_0() {
+        assert!(!root_span_is_recorded(0.0));
+    }
+
+    #[test]
+    fn spans_without_the_flare_layer_are_not_recorded() {
+        let recorded = tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+            tracing::info_span!("request").is_recorded()
+        });
+
+        assert!(!recorded);
+    }
 
     #[test]
     fn reads_a_traceparent() {
