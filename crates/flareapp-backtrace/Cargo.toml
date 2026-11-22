@@ -17,5 +17,13 @@ findshlibs.workspace = true
 flareapp-core.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+flareapp-core = { workspace = true, features = ["testing"] }
+
+[[bench]]
+name = "capture"
+harness = false
+
 [lints]
 workspace = true

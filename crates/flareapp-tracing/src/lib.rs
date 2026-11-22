@@ -348,9 +348,9 @@ where
             return;
         };
 
-        if let Some(entry_point) = flareapp_core::nested_entry_point() {
+        flareapp_core::with_nested_entry_point(|entry_point| {
             data.set_nested_entry_point(entry_point);
-        }
+        });
     }
 
     fn on_close(&self, id: Id, context: Context<'_, S>) {

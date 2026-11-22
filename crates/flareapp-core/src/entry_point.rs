@@ -177,20 +177,31 @@ impl EntryPoint {
     /// Used by the Flare integrations. Not part of the public API.
     #[doc(hidden)]
     pub fn attributes(&self) -> Vec<(&'static str, String)> {
+        self.clone().into_attributes()
+    }
+
+    /// Returns the `flare.entry_point.*` attributes, like
+    /// [`EntryPoint::attributes`]. This function moves the strings of the entry
+    /// point into the attributes instead of copying them.
+    pub(crate) fn into_attributes(mut self) -> Vec<(&'static str, String)> {
+        // The default handler type checks the handler identifier, so it comes first.
+        let handler_type = self
+            .handler_type
+            .take()
+            .or_else(|| self.default_handler_type());
+        let handler_identifier = self
+            .handler_identifier
+            .take()
+            .or_else(|| self.default_handler_identifier());
+
         let mut attributes = vec![
             ("flare.entry_point.type", self.kind.as_str().to_owned()),
-            ("flare.entry_point.value", self.value.clone()),
+            ("flare.entry_point.value", self.value),
         ];
         let handler = [
-            (
-                "flare.entry_point.handler.identifier",
-                self.handler_identifier_or_default(),
-            ),
-            ("flare.entry_point.handler.name", self.handler_name.clone()),
-            (
-                "flare.entry_point.handler.type",
-                self.handler_type_or_default(),
-            ),
+            ("flare.entry_point.handler.identifier", handler_identifier),
+            ("flare.entry_point.handler.name", self.handler_name),
+            ("flare.entry_point.handler.type", handler_type),
         ];
         attributes.extend(
             handler
@@ -201,24 +212,12 @@ impl EntryPoint {
         attributes
     }
 
-    fn handler_identifier_or_default(&self) -> Option<String> {
-        self.handler_identifier
-            .clone()
-            .or_else(|| self.default_handler_identifier())
-    }
-
     fn default_handler_identifier(&self) -> Option<String> {
         match self.kind {
             EntryPointKind::Web => Some(url_path(&self.value).to_owned()),
             EntryPointKind::Cli => executable_name().map(str::to_owned),
             EntryPointKind::Queue => Some(self.value.clone()),
         }
-    }
-
-    fn handler_type_or_default(&self) -> Option<String> {
-        self.handler_type
-            .clone()
-            .or_else(|| self.default_handler_type())
     }
 
     /// Returns the handler type of a command without one. A command with its own

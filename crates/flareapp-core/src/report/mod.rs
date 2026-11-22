@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use flareapp_otlp::now_unix_nanos;
 
-pub(crate) use self::encode::to_json;
+pub(crate) use self::encode::fields_to_json;
 use crate::entry_point::{EntryPoint, current_span_entry_point, resolve_entry_point};
 use crate::level::Level;
 use crate::scope::Scope;

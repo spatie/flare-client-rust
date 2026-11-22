@@ -135,6 +135,19 @@ impl Transport for FakeTransport {
     }
 }
 
+/// A transport that answers `200 OK` to every request and keeps nothing.
+///
+/// Benchmarks use this transport. No request goes over the network, and the
+/// memory does not grow with each request, as it does with [`FakeTransport`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiscardTransport;
+
+impl Transport for DiscardTransport {
+    fn send(&self, _request: &Request) -> Result<Response, TransportError> {
+        Ok(Response::new(200))
+    }
+}
+
 /// Parses the JSON body of a request.
 pub fn json(request: &Request) -> Value {
     serde_json::from_slice(&request.body).unwrap()

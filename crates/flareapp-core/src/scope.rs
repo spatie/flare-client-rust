@@ -19,7 +19,7 @@ use std::task::{Context as TaskContext, Poll};
 use pin_project_lite::pin_project;
 use serde_json::Value;
 
-use flareapp_otlp::now_unix_nanos;
+use flareapp_otlp::{KeyValue, now_unix_nanos};
 
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
@@ -102,7 +102,9 @@ pub(crate) struct Glow {
 pub(crate) struct Breadcrumb {
     pub(crate) message: String,
     pub(crate) level: Level,
-    pub(crate) context: BTreeMap<String, Value>,
+    /// The fields of the log line. The encoder turns them into the JSON context of
+    /// the breadcrumb. That work runs on the worker thread, not on the app thread.
+    pub(crate) fields: Vec<KeyValue>,
     /// When the log line was written, in nanoseconds since the Unix epoch.
     pub(crate) time_unix_nano: u64,
 }
@@ -226,18 +228,23 @@ impl Scope {
         if let Some(user) = &top.user {
             self.user = Some(user.clone());
         }
-        self.context.extend(top.context.clone());
+        self.context.extend(clone_entries(&top.context));
         for glow in &top.glows {
             self.add_glow(glow.clone());
         }
         for breadcrumb in &top.breadcrumbs {
             self.add_breadcrumb(breadcrumb.clone());
         }
-        self.attributes.extend(top.attributes.clone());
+        self.attributes.extend(clone_entries(&top.attributes));
         if let Some(entry_point) = &top.entry_point {
             self.entry_point = Some(entry_point.clone());
         }
     }
+}
+
+/// Returns a copy of each entry of `map`, without a copy of the whole map.
+fn clone_entries(map: &BTreeMap<String, Value>) -> impl Iterator<Item = (String, Value)> {
+    map.iter().map(|(key, value)| (key.clone(), value.clone()))
 }
 
 /// Changes the current scope.
@@ -360,16 +367,12 @@ pub fn glow<N: Into<String>, C: Into<Value>>(name: N, level: Level, context: C) 
 
 /// Records a log line as a breadcrumb in the current scope. The logging
 /// integrations call this function. Error reports then show the line on their
-/// timeline.
-pub fn add_log_breadcrumb<M: Into<String>>(
-    message: M,
-    level: Level,
-    context: BTreeMap<String, Value>,
-) {
+/// timeline, with `fields` as the context of the line.
+pub fn add_log_breadcrumb<M: Into<String>>(message: M, level: Level, fields: Vec<KeyValue>) {
     let breadcrumb = Breadcrumb {
         message: message.into(),
         level,
-        context,
+        fields,
         time_unix_nano: now_unix_nanos(),
     };
 
@@ -531,6 +534,27 @@ pub fn nested_entry_point() -> Option<EntryPoint> {
     .flatten()
 }
 
+/// Runs `read` with the entry point of the innermost nested scope that has one.
+/// Does not run `read` when no nested scope has an entry point.
+///
+/// Unlike [`nested_entry_point`], this function does not clone the entry point.
+/// The `tracing` layer calls it each time a root span exits, and clones the entry
+/// point only when it changed.
+///
+/// Used by the Flare integrations. Not part of the public API.
+#[doc(hidden)]
+pub fn with_nested_entry_point<F: FnOnce(&EntryPoint)>(read: F) {
+    with_scope_stack(|stack| {
+        if let Some(entry_point) = stack
+            .iter()
+            .rev()
+            .find_map(|scope| scope.entry_point.as_ref())
+        {
+            read(entry_point);
+        }
+    });
+}
+
 /// Sets the entry point of the app-wide scope, for tests.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_global_entry_point(entry_point: Option<EntryPoint>) {
@@ -610,7 +634,7 @@ mod tests {
             scope.add_breadcrumb(Breadcrumb {
                 message: index.to_string(),
                 level: Level::Info,
-                context: BTreeMap::new(),
+                fields: Vec::new(),
                 time_unix_nano: 0,
             });
         }
