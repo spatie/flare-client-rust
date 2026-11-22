@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Layer, Registry};
 
-use flareapp_otlp::{AnyValue, KeyValue, LogRecord, Severity, Span, SpanId, SpanKind, TraceId};
+use flareapp_otlp::{
+    AnyValue, KeyValue, LogRecord, Severity, Span, SpanId, SpanKind, TraceId, find_attribute,
+};
 
 use crate::config::{Config, OtlpProtocol};
 use crate::entry_point::EntryPoint;
@@ -193,10 +195,7 @@ pub fn secs(seconds: u64) -> Duration {
 
 /// Returns the value of the attribute called `key`, if there is one.
 pub fn attribute<'a>(attributes: &'a [KeyValue], key: &str) -> Option<&'a AnyValue> {
-    attributes
-        .iter()
-        .find(|attribute| attribute.key == key)
-        .map(|attribute| &attribute.value)
+    find_attribute(attributes, key)
 }
 
 /// Returns a short span without a parent.

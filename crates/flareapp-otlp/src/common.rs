@@ -31,6 +31,16 @@ pub enum AnyValue {
     Kvlist(KeyValueList),
 }
 
+impl AnyValue {
+    /// Returns the text of a string value, and `None` for a value of another type.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
 /// A list of values.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ArrayValue {
@@ -66,6 +76,26 @@ impl KeyValue {
             value: value.into(),
         }
     }
+}
+
+/// Returns the value of the first attribute in `attributes` whose name is `key`.
+/// Returns `None` when no attribute has that name.
+///
+/// # Examples
+///
+/// ```
+/// use flareapp_otlp::{KeyValue, find_attribute};
+///
+/// let attributes = [KeyValue::new("http.route", "/users/{id}")];
+///
+/// let route = find_attribute(&attributes, "http.route").and_then(|value| value.as_str());
+/// assert_eq!(route, Some("/users/{id}"));
+/// ```
+pub fn find_attribute<'a>(attributes: &'a [KeyValue], key: &str) -> Option<&'a AnyValue> {
+    attributes
+        .iter()
+        .find(|attribute| attribute.key == key)
+        .map(|attribute| &attribute.value)
 }
 
 /// Describes who sends the data: the service, the process and the machine.

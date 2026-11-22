@@ -177,6 +177,36 @@ fn values_use_otlp_typed_fields() {
 }
 
 #[test]
+fn string_values_have_their_text() {
+    assert_eq!(AnyValue::from("GET").as_str(), Some("GET"));
+}
+
+#[test]
+fn other_values_have_no_text() {
+    assert_eq!(AnyValue::Int(7).as_str(), None);
+}
+
+#[test]
+fn find_attribute_returns_the_first_attribute_with_the_key() {
+    let attributes = [
+        KeyValue::new("order_id", 7_i64),
+        KeyValue::new("order_id", 8_i64),
+    ];
+
+    assert_eq!(
+        find_attribute(&attributes, "order_id"),
+        Some(&AnyValue::Int(7))
+    );
+}
+
+#[test]
+fn find_attribute_returns_none_without_the_key() {
+    let attributes = [KeyValue::new("order_id", 7_i64)];
+
+    assert_eq!(find_attribute(&attributes, "user_id"), None);
+}
+
+#[test]
 fn small_unsigned_numbers_are_integers() {
     assert_eq!(AnyValue::from(7_u64), AnyValue::Int(7));
 }

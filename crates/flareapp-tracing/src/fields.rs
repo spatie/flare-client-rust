@@ -7,7 +7,7 @@ use tracing::Level;
 use tracing::field::{Field, Visit};
 
 use flareapp_core::LoggedError;
-use flareapp_otlp::{AnyValue, KeyValue, Severity};
+use flareapp_otlp::{AnyValue, KeyValue, Severity, find_attribute};
 
 /// The name of the field that holds the error of an event, like
 /// `error!(error = &e as &dyn Error, "request failed")`. `#[instrument(err)]`
@@ -38,13 +38,7 @@ impl Fields {
 
     /// Returns the text of the [`ERROR_FIELD`], when it has text.
     pub(crate) fn error_text(&self) -> Option<&str> {
-        self.values
-            .iter()
-            .find(|field| field.key == ERROR_FIELD)
-            .and_then(|field| match &field.value {
-                AnyValue::String(text) => Some(text.as_str()),
-                _ => None,
-            })
+        find_attribute(&self.values, ERROR_FIELD)?.as_str()
     }
 
     /// Stores the value as the message when the field is `message`, and as an

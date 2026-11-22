@@ -12,7 +12,7 @@ use tracing::span::Attributes;
 use flareapp_core::{EntryPoint, LogLine, Report};
 use flareapp_otlp::{
     AnyValue, Event, KeyValue, KeyValueList, Span, SpanId, SpanKind, Status, StatusCode, TraceId,
-    now_unix_nanos,
+    find_attribute, now_unix_nanos,
 };
 
 use crate::fields::Fields;
@@ -532,12 +532,7 @@ impl Recording {
     /// `tracing-opentelemetry` set the name, kind and status instead.
     fn add_fields(&mut self, fields: Vec<KeyValue>) {
         for field in fields {
-            let text = match &field.value {
-                AnyValue::String(text) => Some(text.as_str()),
-                _ => None,
-            };
-
-            match (field.key.as_ref(), text) {
+            match (field.key.as_ref(), field.value.as_str()) {
                 ("otel.name", Some(name)) => self.span.name = Cow::Owned(name.to_owned()),
                 ("otel.kind", Some(kind)) => {
                     self.span.kind = parse_kind(kind).unwrap_or(self.span.kind);
@@ -611,21 +606,12 @@ impl Recording {
     }
 
     fn has_attribute(&self, key: &str) -> bool {
-        self.span
-            .attributes
-            .iter()
-            .any(|attribute| attribute.key == key)
+        find_attribute(&self.span.attributes, key).is_some()
     }
 
     /// Returns the value of a string attribute.
     fn string_attribute(&self, key: &str) -> Option<&str> {
-        self.span
-            .attributes
-            .iter()
-            .find_map(|attribute| match &attribute.value {
-                AnyValue::String(value) if attribute.key == key => Some(value.as_str()),
-                _ => None,
-            })
+        find_attribute(&self.span.attributes, key)?.as_str()
     }
 
     /// Picks the Flare span type from the span's kind and attributes.
