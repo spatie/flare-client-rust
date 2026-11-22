@@ -210,6 +210,26 @@ impl EntryPoint {
     }
 }
 
+/// The parts of a web request that decide its entry point. See
+/// [`web_entry_point`].
+///
+/// Used by the Flare integrations. Not part of the public API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct WebRequest<'a> {
+    /// The URL of the request, like `https://shop.test/users/7`. It is the value
+    /// of the entry point.
+    pub url: &'a str,
+    /// The HTTP method, like `GET`.
+    pub method: Option<&'a str>,
+    /// The route pattern that matched, like `/users/{id}`.
+    pub route: Option<&'a str>,
+    /// The path, like `/users/7`.
+    pub path: Option<&'a str>,
+    /// The framework that handles the request, like `axum`.
+    pub framework: Option<&'a str>,
+}
+
 /// Creates the entry point of a web request, for the web integrations.
 ///
 /// `url` is the value of the entry point. The handler identifier is
@@ -222,22 +242,19 @@ impl EntryPoint {
 ///
 /// Used by the Flare integrations. Not part of the public API.
 #[doc(hidden)]
-pub fn web_entry_point(
-    url: &str,
-    method: Option<&str>,
-    route: Option<&str>,
-    path: Option<&str>,
-    framework: Option<&str>,
-) -> EntryPoint {
-    let target = route.unwrap_or_else(|| path.unwrap_or_else(|| url_path(url)));
-    let identifier = match method {
+pub fn web_entry_point(request: &WebRequest<'_>) -> EntryPoint {
+    let target = request
+        .route
+        .or(request.path)
+        .unwrap_or_else(|| url_path(request.url));
+    let identifier = match request.method {
         Some(method) => format!("{method} {target}"),
         None => target.to_owned(),
     };
 
-    let entry_point = EntryPoint::web(url).handler_identifier(identifier);
+    let entry_point = EntryPoint::web(request.url).handler_identifier(identifier);
 
-    match (route, framework) {
+    match (request.route, request.framework) {
         (Some(_), Some(framework)) => entry_point.handler_type(format!("{framework}_route")),
         _ => entry_point,
     }
@@ -476,13 +493,13 @@ mod tests {
 
     #[test]
     fn a_web_entry_point_with_a_route_and_framework_has_a_route_handler() {
-        let entry_point = web_entry_point(
-            "https://shop.test/users/7",
-            Some("GET"),
-            Some("/users/{id}"),
-            Some("/users/7"),
-            Some("axum"),
-        );
+        let entry_point = web_entry_point(&WebRequest {
+            url: "https://shop.test/users/7",
+            method: Some("GET"),
+            route: Some("/users/{id}"),
+            path: Some("/users/7"),
+            framework: Some("axum"),
+        });
 
         assert_eq!(
             attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
@@ -496,13 +513,13 @@ mod tests {
 
     #[test]
     fn a_web_entry_point_with_a_route_but_no_framework_has_no_handler_type() {
-        let entry_point = web_entry_point(
-            "https://shop.test/users/7",
-            Some("GET"),
-            Some("/users/{id}"),
-            Some("/users/7"),
-            None,
-        );
+        let entry_point = web_entry_point(&WebRequest {
+            url: "https://shop.test/users/7",
+            method: Some("GET"),
+            route: Some("/users/{id}"),
+            path: Some("/users/7"),
+            framework: None,
+        });
 
         assert_eq!(
             attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
@@ -516,13 +533,13 @@ mod tests {
 
     #[test]
     fn a_web_entry_point_without_a_route_uses_the_given_path() {
-        let entry_point = web_entry_point(
-            "https://shop.test/users/7?tab=orders",
-            Some("GET"),
-            None,
-            Some("/users/7"),
-            Some("axum"),
-        );
+        let entry_point = web_entry_point(&WebRequest {
+            url: "https://shop.test/users/7?tab=orders",
+            method: Some("GET"),
+            route: None,
+            path: Some("/users/7"),
+            framework: Some("axum"),
+        });
 
         assert_eq!(
             attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
@@ -536,13 +553,13 @@ mod tests {
 
     #[test]
     fn a_web_entry_point_with_only_a_url_uses_the_path_of_the_url() {
-        let entry_point = web_entry_point(
-            "https://shop.test/users/7?tab=orders",
-            Some("GET"),
-            None,
-            None,
-            None,
-        );
+        let entry_point = web_entry_point(&WebRequest {
+            url: "https://shop.test/users/7?tab=orders",
+            method: Some("GET"),
+            route: None,
+            path: None,
+            framework: None,
+        });
 
         assert_eq!(
             attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
@@ -552,7 +569,13 @@ mod tests {
 
     #[test]
     fn a_web_entry_point_without_a_method_has_only_the_path() {
-        let entry_point = web_entry_point("https://shop.test/users/7", None, None, None, None);
+        let entry_point = web_entry_point(&WebRequest {
+            url: "https://shop.test/users/7",
+            method: None,
+            route: None,
+            path: None,
+            framework: None,
+        });
 
         assert_eq!(
             attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),

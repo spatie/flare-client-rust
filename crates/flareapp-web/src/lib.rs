@@ -20,7 +20,7 @@ use serde_json::Value;
 use tracing::Span;
 use tracing::field::Empty;
 
-use flareapp_core::{Scope, web_entry_point};
+use flareapp_core::{Scope, WebRequest, web_entry_point};
 use flareapp_otlp::{AnyValue, ArrayValue};
 use flareapp_tracing::SpanExt;
 
@@ -235,13 +235,13 @@ impl RequestDetails {
 
     /// Returns the scope of the request. `url` is the redacted URL.
     fn into_scope(self, url: String) -> Scope {
-        let entry_point = web_entry_point(
-            &url,
-            Some(&self.method),
-            self.route.as_deref(),
-            Some(&self.path),
-            self.framework,
-        );
+        let entry_point = web_entry_point(&WebRequest {
+            url: &url,
+            method: Some(&self.method),
+            route: self.route.as_deref(),
+            path: Some(&self.path),
+            framework: self.framework,
+        });
 
         let mut scope = Scope::default();
         scope.set_entry_point(entry_point);

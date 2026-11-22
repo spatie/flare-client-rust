@@ -15,7 +15,7 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Record};
 use tracing_subscriber::registry::{ExtensionsMut, LookupSpan, SpanRef};
 
-use flareapp_core::{EntryPoint, SpanEntryPoint};
+use flareapp_core::{EntryPoint, SpanEntryPoint, WebRequest};
 use flareapp_otlp::SpanKind;
 
 use crate::spans::parse_kind;
@@ -128,13 +128,13 @@ impl EntryFields {
     fn web(&self) -> Option<EntryPoint> {
         let url = self.url.as_deref().or(self.path.as_deref())?;
 
-        Some(flareapp_core::web_entry_point(
+        Some(flareapp_core::web_entry_point(&WebRequest {
             url,
-            self.method.as_deref(),
-            self.route.as_deref(),
-            self.path.as_deref(),
-            self.framework.as_deref(),
-        ))
+            method: self.method.as_deref(),
+            route: self.route.as_deref(),
+            path: self.path.as_deref(),
+            framework: self.framework.as_deref(),
+        }))
     }
 
     /// Returns a job, listed under the name of its span, like `handle_order_message`. The

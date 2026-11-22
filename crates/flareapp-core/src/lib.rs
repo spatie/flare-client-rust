@@ -37,7 +37,7 @@ pub use config::{Config, OtlpProtocol};
 pub use entry_point::EntryPoint;
 #[doc(hidden)]
 pub use entry_point::{
-    SpanEntryPoint, current_span_entry_point, resolve_entry_point, web_entry_point,
+    SpanEntryPoint, WebRequest, current_span_entry_point, resolve_entry_point, web_entry_point,
 };
 pub use level::Level;
 pub use log_line::{LogLine, LoggedError, Targets, TraceContext};
