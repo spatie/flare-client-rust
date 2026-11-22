@@ -1,11 +1,12 @@
 //! Reads a stack trace in the text format of the standard library, like the stack
 //! trace in an `anyhow::Error`.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use flareapp_core::{Frame, ResolveFrames, StackTrace};
 
-use crate::frames::{FrameBuilder, is_internal};
+use crate::frames::{FrameBuilder, StackFunction};
 
 /// A stack trace in the text format of Rust's standard library, read on the worker
 /// thread.
@@ -20,28 +21,17 @@ pub struct TextBacktrace {
 
 impl ResolveFrames for TextBacktrace {
     fn resolve(self: Box<Self>, _location: &Frame) -> StackTrace {
-        let frames = parse_std_backtrace(&self.text)
-            .into_iter()
-            .map(|mut symbol| {
-                symbol.file = symbol
-                    .file
-                    .map(|file| full_path(file, self.current_dir.as_deref()));
-                symbol
-            })
-            .skip_while(|symbol| is_internal(&symbol.name, symbol.file.as_deref().map(Path::new)))
-            .map(|symbol| {
-                self.frame_builder.frame(
-                    &symbol.name,
-                    symbol.file.as_deref().map(Path::new),
-                    symbol.line,
-                    symbol.column,
-                    None,
-                )
-            })
-            .collect();
+        let symbols = parse_std_backtrace(&self.text, self.current_dir.as_deref());
+        let functions = symbols.iter().map(|symbol| StackFunction {
+            name: Cow::Borrowed(symbol.name.as_str()),
+            file: symbol.file.as_deref(),
+            line: symbol.line,
+            column: symbol.column,
+            address: None,
+        });
 
         StackTrace {
-            frames,
+            frames: self.frame_builder.frames(functions),
             debug_images: Vec::new(),
         }
     }
@@ -52,7 +42,7 @@ impl ResolveFrames for TextBacktrace {
 /// A stripped binary prints only names, and they mean nothing. That text also never
 /// holds addresses, so [`capture`](crate::capture) gives Flare more to work with.
 pub fn has_source_locations(text: &str) -> bool {
-    parse_std_backtrace(text)
+    parse_std_backtrace(text, None)
         .iter()
         .any(|symbol| symbol.file.is_some())
 }
@@ -61,7 +51,7 @@ pub fn has_source_locations(text: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 struct TextSymbol {
     name: String,
-    file: Option<String>,
+    file: Option<PathBuf>,
     line: Option<u32>,
     column: Option<u32>,
 }
@@ -72,14 +62,16 @@ struct TextSymbol {
 ///    3: my_app::load_config
 ///              at ./src/main.rs:12:9
 /// ```
-fn parse_std_backtrace(text: &str) -> Vec<TextSymbol> {
+///
+/// A relative path becomes a full path inside `current_dir`. See [`full_path`].
+fn parse_std_backtrace(text: &str, current_dir: Option<&Path>) -> Vec<TextSymbol> {
     let mut symbols: Vec<TextSymbol> = Vec::new();
 
     for line in text.lines().map(str::trim) {
         if let Some(location) = line.strip_prefix("at ") {
             if let Some(symbol) = symbols.last_mut() {
                 let (file, line, column) = parse_location(location);
-                symbol.file = Some(file.to_owned());
+                symbol.file = Some(full_path(file, current_dir));
                 symbol.line = line;
                 symbol.column = column;
             }
@@ -100,14 +92,12 @@ fn parse_std_backtrace(text: &str) -> Vec<TextSymbol> {
 
 /// Turns a path that the standard library printed relative to the working folder,
 /// like `./src/main.rs`, back into a full path.
-fn full_path(file: String, current_dir: Option<&Path>) -> String {
+fn full_path(file: &str, current_dir: Option<&Path>) -> PathBuf {
     let relative = file.strip_prefix("./").or_else(|| file.strip_prefix(".\\"));
 
     match (relative, current_dir) {
-        (Some(relative), Some(current_dir)) => {
-            current_dir.join(relative).to_string_lossy().into_owned()
-        }
-        _ => file,
+        (Some(relative), Some(current_dir)) => current_dir.join(relative),
+        _ => PathBuf::from(file),
     }
 }
 
@@ -157,14 +147,14 @@ mod tests {
    3: main
 ";
 
-        let symbols = parse_std_backtrace(text);
+        let symbols = parse_std_backtrace(text, None);
 
         assert_eq!(symbols.len(), 4);
         assert_eq!(
             symbols[2],
             TextSymbol {
                 name: "my_app::load_config".to_owned(),
-                file: Some("./src/main.rs".to_owned()),
+                file: Some(PathBuf::from("./src/main.rs")),
                 line: Some(12),
                 column: Some(9),
             }

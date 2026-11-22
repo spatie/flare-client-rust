@@ -4,6 +4,7 @@
 //! also decides which frames are application code, and which frames on top of the
 //! stack belong to the code that captured the stack trace.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use flareapp_core::{Frame, crate_folder, is_application_file, is_dependency};
@@ -38,6 +39,16 @@ const INTERNAL_CRATES: &[&str] = &[
     "flareapp_anyhow",
 ];
 
+/// One function on the stack.
+pub(crate) struct StackFunction<'a> {
+    pub(crate) name: Cow<'a, str>,
+    pub(crate) file: Option<&'a Path>,
+    pub(crate) line: Option<u32>,
+    pub(crate) column: Option<u32>,
+    /// The address to send to Flare. See `native::functions_at`.
+    pub(crate) address: Option<usize>,
+}
+
 /// Turns function names and source locations into Flare frames, using the client's
 /// settings to decide which frames are application code.
 #[derive(Debug)]
@@ -52,28 +63,35 @@ impl FrameBuilder {
         }
     }
 
-    pub(crate) fn frame(
-        &self,
-        name: &str,
-        file: Option<&Path>,
-        line: Option<u32>,
-        column: Option<u32>,
-        instruction_addr: Option<usize>,
-    ) -> Frame {
-        let (class, method) = split_name(name);
-        let is_application_frame = is_application_frame(name, file, &self.app_crates);
+    /// Turns the functions of a stack, innermost first, into Flare frames. The
+    /// functions on top that captured the stack trace or made the report are left out.
+    pub(crate) fn frames<'a, I>(&self, functions: I) -> Vec<Frame>
+    where
+        I: IntoIterator<Item = StackFunction<'a>>,
+    {
+        functions
+            .into_iter()
+            .skip_while(|function| is_internal(&function.name, function.file))
+            .map(|function| self.frame(&function))
+            .collect()
+    }
+
+    fn frame(&self, function: &StackFunction<'_>) -> Frame {
+        let (class, method) = split_name(&function.name);
+        let is_application_frame =
+            is_application_frame(&function.name, function.file, &self.app_crates);
 
         Frame {
-            file: file.map_or_else(
+            file: function.file.map_or_else(
                 || UNKNOWN.to_owned(),
                 |file| file.to_string_lossy().into_owned(),
             ),
-            line_number: line.unwrap_or(0),
-            column_number: column,
+            line_number: function.line.unwrap_or(0),
+            column_number: function.column,
             method: Some(method.to_owned()),
             class: class.map(str::to_owned),
             is_application_frame,
-            instruction_addr,
+            instruction_addr: function.address,
         }
     }
 
@@ -105,7 +123,7 @@ pub(crate) fn is_same_place(frame: &Frame, location: &Frame) -> bool {
     frame.line_number == location.line_number && Path::new(&frame.file).ends_with(&location.file)
 }
 
-pub(crate) fn is_internal(name: &str, file: Option<&Path>) -> bool {
+fn is_internal(name: &str, file: Option<&Path>) -> bool {
     // Methods show up as `<backtrace::Backtrace>::create` or
     // `<&&flareapp::main_error::MainError<E> as …>::report`, so ignore the leading
     // `<` and `&`.

@@ -2,14 +2,14 @@
 //! addresses on the app thread. The worker thread later finds the function, file
 //! and line of each address.
 
-use std::path::Path;
+use std::borrow::Cow;
 
 use backtrace::BacktraceSymbol;
 
 use flareapp_core::{Frame, ResolveFrames, StackTrace};
 
 use crate::debug_images::debug_images;
-use crate::frames::{FrameBuilder, UNKNOWN, is_internal, is_same_place, with_location_on_top};
+use crate::frames::{FrameBuilder, StackFunction, UNKNOWN, is_same_place, with_location_on_top};
 
 /// Function name prefixes of standard library frames that start a panic and call
 /// the panic hook. They always sit right on top of the code that panicked.
@@ -53,19 +53,7 @@ impl ResolveFrames for Backtrace {
             functions.drain(..panic_start(&functions));
         }
 
-        let mut frames: Vec<Frame> = functions
-            .into_iter()
-            .skip_while(|function| is_internal(&function.name, function.file))
-            .map(|function| {
-                self.frame_builder.frame(
-                    &function.name,
-                    function.file,
-                    function.line,
-                    function.column,
-                    function.address,
-                )
-            })
-            .collect();
+        let mut frames = self.frame_builder.frames(functions);
         // Helpers like `Option::unwrap` sit between the panic machinery and the line
         // that called them, which is the panic location.
         if self.in_panic_hook
@@ -88,30 +76,6 @@ impl ResolveFrames for Backtrace {
     }
 }
 
-/// One function on the stack.
-struct StackFunction<'a> {
-    name: String,
-    file: Option<&'a Path>,
-    line: Option<u32>,
-    column: Option<u32>,
-    /// The address to send to Flare. See [`functions_at`].
-    address: Option<usize>,
-}
-
-impl<'a> StackFunction<'a> {
-    fn new(symbol: &'a BacktraceSymbol, address: Option<usize>) -> Self {
-        Self {
-            name: symbol
-                .name()
-                .map_or_else(|| UNKNOWN.to_owned(), |name| format!("{name:#}")),
-            file: symbol.filename(),
-            line: symbol.lineno(),
-            column: symbol.colno(),
-            address,
-        }
-    }
-}
-
 /// Returns the functions at one address of the stack, innermost first.
 ///
 /// An address without symbols still gets a function, because Flare can resolve it.
@@ -123,17 +87,30 @@ impl<'a> StackFunction<'a> {
 fn functions_at(address: usize, symbols: &[BacktraceSymbol]) -> Vec<StackFunction<'_>> {
     match symbols {
         [] => vec![StackFunction {
-            name: UNKNOWN.to_owned(),
+            name: Cow::Borrowed(UNKNOWN),
             file: None,
             line: None,
             column: None,
             address: Some(address),
         }],
-        [symbol] => vec![StackFunction::new(symbol, Some(address))],
+        [symbol] => vec![function_from(symbol, Some(address))],
         symbols => symbols
             .iter()
-            .map(|symbol| StackFunction::new(symbol, None))
+            .map(|symbol| function_from(symbol, None))
             .collect(),
+    }
+}
+
+/// Returns the function of one symbol, with the address to send to Flare.
+fn function_from(symbol: &BacktraceSymbol, address: Option<usize>) -> StackFunction<'_> {
+    StackFunction {
+        name: symbol.name().map_or(Cow::Borrowed(UNKNOWN), |name| {
+            Cow::Owned(format!("{name:#}"))
+        }),
+        file: symbol.filename(),
+        line: symbol.lineno(),
+        column: symbol.colno(),
+        address,
     }
 }
 
@@ -163,7 +140,7 @@ mod tests {
 
     fn function(name: &str) -> StackFunction<'_> {
         StackFunction {
-            name: name.to_owned(),
+            name: Cow::Borrowed(name),
             file: None,
             line: None,
             column: None,
