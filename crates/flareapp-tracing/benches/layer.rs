@@ -1,5 +1,5 @@
 //! Measures the work that the Flare layer does on the app thread: for each event,
-//! for each span, and for each poll of a traced request.
+//! for each span, for each poll of a traced request, and for each error report.
 //!
 //! Run the benchmarks with `cargo bench -p flareapp-tracing`. To measure a change,
 //! save the numbers before the change with
@@ -105,5 +105,46 @@ fn polls(criterion: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, events, spans, polls);
+/// An `error!` event with `report_errors` on, inside a nested scope with the
+/// attributes and the context of a web request. The event becomes an error
+/// report, and the report merges the app-wide scope with the nested scope.
+///
+/// The layer keeps no breadcrumbs here, so the report does not copy a growing
+/// list of breadcrumbs. This benchmark runs first for the same reason: the other
+/// benchmarks add breadcrumbs to the app-wide scope.
+fn reports(criterion: &mut Criterion) {
+    let _flare = start_flare(0.0);
+    let layer = flareapp_tracing::layer()
+        .report_errors(true)
+        .breadcrumbs(None);
+
+    with_layer(layer, || {
+        flareapp_core::with_scope(set_request_data, || {
+            criterion.bench_function("report/in_scope", |bencher| {
+                bencher.iter(|| tracing::error!(order_id = 7, "payment failed"));
+            });
+        });
+    });
+}
+
+/// Sets attributes and context like the scope of a web request.
+fn set_request_data(scope: &mut Scope) {
+    let attributes = [
+        ("http.request.method", "GET"),
+        ("url.full", "https://shop.test/users/7"),
+        ("url.path", "/users/7"),
+        ("url.scheme", "https"),
+        ("server.address", "shop.test"),
+        ("user_agent.original", "Mozilla/5.0 Firefox/128.0"),
+        ("http.route", "/users/{id}"),
+        ("flare.framework.name", "axum"),
+    ];
+    for (key, value) in attributes {
+        scope.set_attribute(key, value);
+    }
+    scope.set_context("order", serde_json::json!({ "id": 7 }));
+    scope.set_context("cart", serde_json::json!({ "items": 3 }));
+}
+
+criterion_group!(benches, reports, events, spans, polls);
 criterion_main!(benches);
