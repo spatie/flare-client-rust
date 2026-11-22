@@ -17,8 +17,8 @@ impl TraceId {
         Self(fastrand::u128(1..).to_be_bytes())
     }
 
-    /// Creates an id from its bytes, for example from an incoming `traceparent`
-    /// header.
+    /// Creates an id from its raw bytes, for example a fixed id in a test. OTLP
+    /// treats an id of only zero bytes as invalid.
     pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
@@ -42,8 +42,8 @@ impl SpanId {
         Self(fastrand::u64(1..).to_be_bytes())
     }
 
-    /// Creates an id from its bytes, for example from an incoming `traceparent`
-    /// header.
+    /// Creates an id from its raw bytes, for example a fixed id in a test. OTLP
+    /// treats an id of only zero bytes as invalid.
     pub const fn from_bytes(bytes: [u8; 8]) -> Self {
         Self(bytes)
     }

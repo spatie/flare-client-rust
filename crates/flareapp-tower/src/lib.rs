@@ -25,6 +25,10 @@
 //! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
 //! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
 //!
+//! Behind a proxy, the URL has the host and scheme that the client used. The
+//! middleware reads them from the `Forwarded`, `X-Forwarded-Host` and
+//! `X-Forwarded-Proto` headers, like the actix middleware.
+//!
 //! With the `axum` feature, the IP address of the client is sent as
 //! `client.address`. axum only knows it when the app serves with
 //! `into_make_service_with_connect_info::<SocketAddr>()`. Turn it off with
@@ -146,15 +150,16 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
     let uri = request.uri();
     let headers = request.headers();
 
-    // Servers usually get only the path. The host and scheme come from headers.
-    let host = uri
-        .host()
-        .map(str::to_owned)
+    // Servers usually get only the path, so the host and scheme come from headers.
+    // OpenTelemetry asks for the host and scheme of the client, which a proxy sends
+    // in the `Forwarded` and `X-Forwarded-*` headers.
+    let host = forwarded(headers, "host")
+        .or_else(|| first_value(headers, "x-forwarded-host"))
+        .or_else(|| uri.host().map(str::to_owned))
         .or_else(|| header(headers, "host"));
-    let scheme = uri
-        .scheme_str()
-        .map(str::to_owned)
-        .or_else(|| header(headers, "x-forwarded-proto"))
+    let scheme = forwarded(headers, "proto")
+        .or_else(|| first_value(headers, "x-forwarded-proto"))
+        .or_else(|| uri.scheme_str().map(str::to_owned))
         .unwrap_or_else(|| "http".to_owned());
     let path_and_query = uri
         .path_and_query()
@@ -189,6 +194,38 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
+}
+
+/// Returns the first value of a header that proxies can turn into a list, like
+/// `X-Forwarded-Proto: https, http`. The first value comes from the proxy that the
+/// client connected to.
+fn first_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?;
+
+    value
+        .split(',')
+        .next()
+        .map(str::trim)
+        .filter(|first| !first.is_empty())
+        .map(str::to_owned)
+}
+
+/// Returns the value of `key`, like `host` or `proto`, from the `Forwarded` header
+/// of RFC 7239: `for=192.0.2.60;proto=https;host=shop.test`. When the header has
+/// more than one entry, the first entry with `key` wins.
+fn forwarded(headers: &HeaderMap, key: &str) -> Option<String> {
+    headers
+        .get_all("forwarded")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split([',', ';']))
+        .find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+
+            name.trim()
+                .eq_ignore_ascii_case(key)
+                .then(|| value.trim().trim_matches('"').to_owned())
+        })
 }
 
 /// The route pattern of the request, like `/users/{id}`, when axum has routed it.

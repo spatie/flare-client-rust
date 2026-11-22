@@ -4,7 +4,8 @@ use ureq::tls::{RootCerts, TlsConfig};
 
 use super::{Request, Response, Transport, TransportError};
 
-/// We only read the response body for debug output, so we read at most 16 KB of it.
+/// Flare only reads the response body in debug mode, so the transport reads at most
+/// 16 KB of it.
 const MAX_BODY_BYTES: u64 = 16 * 1024;
 
 /// The default transport. Sends requests with the `ureq` HTTP client.
@@ -61,7 +62,7 @@ impl Transport for UreqTransport {
             .body_mut()
             .with_config()
             .limit(MAX_BODY_BYTES)
-            .read_to_string()
+            .read_to_vec()
             .unwrap_or_default();
 
         Ok(result.with_body(body))

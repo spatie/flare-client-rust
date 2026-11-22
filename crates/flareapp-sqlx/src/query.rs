@@ -183,8 +183,8 @@ impl<DB: Database> Drop for TracedStream<'_, DB> {
     }
 }
 
-/// Records the row or the error of a query that returns at most one row. The
-/// span closes when the query is done.
+/// Records the row count (0 or 1) or the error of a query that returns at most
+/// one row. The span closes when the query is done.
 fn traced_row<DB: Database>(
     span: Span,
     future: BoxFuture<'_, Result<Option<DB::Row>, sqlx::Error>>,
@@ -197,6 +197,7 @@ fn traced_row<DB: Database>(
             }
             Err(error) => record_error(&span, error),
         }
+
         result
     })
 }

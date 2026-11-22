@@ -44,10 +44,11 @@
 //!
 //! # How data is sent
 //!
-//! Logs and traces are sent as OTLP/JSON, the standard format of OpenTelemetry. A
-//! background thread collects them and sends them in batches, so your code never
-//! waits for the network. When a request fails, it is tried again a few times, with
-//! a longer wait before each new try.
+//! Logs and traces are sent as OTLP, the standard format of OpenTelemetry, encoded
+//! as protobuf. [`Config::otlp_protocol`] switches to OTLP/JSON. A background
+//! thread collects them and sends them in batches, so your code never waits for the
+//! network. When a request fails, the thread tries it again up to 3 times, and waits
+//! longer before each new try.
 //!
 //! # Features
 //!
@@ -55,7 +56,7 @@
 //!   own [`Transport`] to [`Config::transport`].
 //! - `backtrace` (default): adds stack traces to reports. Without it, a report only
 //!   has the line where it was made.
-//! - `panic` (default): reports panics.
+//! - `panic` (default): reports panics. Turns on `backtrace`.
 //! - `macros` (default): the `#[flareapp::main]` attribute.
 //! - `dotenv` (default): reads the settings of [`Config::new`] from the `.env`
 //!   file, when the environment doesn't set them.
@@ -69,12 +70,14 @@
 //! - `axum`: `tower`, plus the route name (`GET /users/{id}`) for axum apps. Axum
 //!   itself is detected without this feature.
 //! - `actix`: actix-web middleware that gives each request its own scope and root
-//!   span, and reports server errors. See the `flareapp::actix` module.
+//!   span, and reports server errors. See the `flareapp::actix` module. Turns on
+//!   `backtrace`.
 //! - `reqwest`: continues traces in outgoing reqwest calls. See the
 //!   `flareapp::reqwest` module.
 //! - `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`: a sqlx pool whose query spans
 //!   name the database and show failed queries. See the `flareapp::sqlx` module.
-//! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module.
+//! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module. Turns on
+//!   `backtrace`.
 
 mod main_error;
 #[cfg(feature = "ureq")]

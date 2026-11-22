@@ -304,14 +304,9 @@ impl Report {
         self.scope = scope;
         self.application_path = application_path;
 
-        let frames = match &mut self.frames {
-            Frames::Resolved(stack_trace) => stack_trace.frames.as_mut_slice(),
-            Frames::Unresolved(_) => &mut [],
-        };
-        for frame in std::iter::once(&mut self.location).chain(frames) {
-            if frame.is_application_frame {
-                frame.file = source_path::absolute(workspace_root, &frame.file);
-            }
+        // The frames are not resolved yet: the worker thread does that later.
+        if self.location.is_application_frame {
+            self.location.file = source_path::absolute(workspace_root, &self.location.file);
         }
     }
 

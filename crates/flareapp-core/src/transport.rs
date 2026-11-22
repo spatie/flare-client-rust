@@ -53,8 +53,9 @@ pub struct Response {
     /// How long the server asks us to wait before trying again. Comes from the
     /// `Retry-After` header.
     pub retry_after: Option<Duration>,
-    /// The response body. Only used for debug output.
-    pub body: String,
+    /// The response body. In debug mode, Flare reads the partial success of an
+    /// OTLP response from it, and prints the body of a failed request.
+    pub body: Vec<u8>,
 }
 
 impl Response {
@@ -63,7 +64,7 @@ impl Response {
         Self {
             status,
             retry_after: None,
-            body: String::new(),
+            body: Vec::new(),
         }
     }
 
@@ -77,8 +78,9 @@ impl Response {
         self
     }
 
-    /// Sets the response body.
-    pub fn with_body<S: Into<String>>(mut self, body: S) -> Self {
+    /// Sets the response body. It takes bytes, so a protobuf body works too, and
+    /// also a `String` or a `&str`.
+    pub fn with_body<B: Into<Vec<u8>>>(mut self, body: B) -> Self {
         self.body = body.into();
 
         self
@@ -133,29 +135,33 @@ pub trait Transport: Send + Sync + fmt::Debug + 'static {
 }
 
 /// The error for a request that got no HTTP response, like a connection failure or a timeout.
+///
+/// The error shows the message of the wrapped error, and returns the cause of the
+/// wrapped error as its [`Error::source`]. So a tool that prints the whole chain of
+/// causes shows each message once.
 #[derive(Debug)]
 pub struct TransportError {
-    source: Box<dyn Error + Send + Sync>,
+    error: Box<dyn Error + Send + Sync>,
 }
 
 impl TransportError {
     /// Wraps the error of your HTTP client.
-    pub fn new<E: Into<Box<dyn Error + Send + Sync>>>(source: E) -> Self {
+    pub fn new<E: Into<Box<dyn Error + Send + Sync>>>(error: E) -> Self {
         Self {
-            source: source.into(),
+            error: error.into(),
         }
     }
 }
 
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "request failed: {}", self.source)
+        fmt::Display::fmt(&self.error, f)
     }
 }
 
 impl Error for TransportError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&*self.source)
+        self.error.source()
     }
 }
 
@@ -194,5 +200,38 @@ mod tests {
     #[test]
     fn invalid_retry_after_is_ignored() {
         assert_eq!(parse_retry_after("soon"), None);
+    }
+
+    #[test]
+    fn transport_errors_show_the_message_of_the_wrapped_error() {
+        let error = TransportError::new("connection refused");
+
+        assert_eq!(error.to_string(), "connection refused");
+    }
+
+    /// An error with a cause, like the errors of most HTTP clients.
+    #[derive(Debug)]
+    struct ConnectError(std::io::Error);
+
+    impl fmt::Display for ConnectError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("could not connect")
+        }
+    }
+
+    impl Error for ConnectError {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn transport_errors_return_the_cause_of_the_wrapped_error() {
+        let error = TransportError::new(ConnectError(std::io::Error::other("connection refused")));
+
+        assert_eq!(
+            error.source().map(ToString::to_string),
+            Some("connection refused".to_owned())
+        );
     }
 }

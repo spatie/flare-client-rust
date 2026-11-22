@@ -151,19 +151,26 @@ impl RequestDetails {
     /// route it is only the method: a path like `/users/7` would give every user
     /// a name of its own.
     ///
+    /// An unknown method, like `PURGE`, becomes `HTTP` in the name and `_OTHER` in
+    /// `http.request.method`, as OpenTelemetry asks. `http.request.method_original`
+    /// then has the real method. See [`known_method`].
+    ///
     /// Each header becomes an `http.request.header.<name>` attribute, the
     /// OpenTelemetry name, with sensitive values redacted.
     pub fn span(&self) -> Span {
+        let method = known_method(&self.method);
+        let name_method = if method == OTHER { "HTTP" } else { method };
         let span = tracing::info_span!(
             parent: None,
             "request",
             otel.name = %match &self.route {
-                Some(route) => format!("{} {route}", self.method),
-                None => self.method.clone(),
+                Some(route) => format!("{name_method} {route}"),
+                None => name_method.to_owned(),
             },
             otel.kind = "server",
             otel.status_code = Empty,
-            http.request.method = %self.method,
+            http.request.method = method,
+            http.request.method_original = (method != self.method).then_some(self.method.as_str()),
             http.route = self.route.as_deref(),
             http.response.status_code = Empty,
             flare.framework.name = self.framework,
@@ -189,6 +196,21 @@ impl RequestDetails {
         }
 
         span
+    }
+}
+
+/// The value that OpenTelemetry uses for an HTTP method or an error type that the
+/// instrumentation does not know.
+pub const OTHER: &str = "_OTHER";
+
+/// Returns the method as OpenTelemetry names it: one of the methods of RFC 9110,
+/// `PATCH` from RFC 5789, `QUERY`, or [`OTHER`]. Custom methods would make many
+/// span names.
+pub fn known_method(method: &str) -> &str {
+    match method {
+        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH"
+        | "QUERY" => method,
+        _ => OTHER,
     }
 }
 
@@ -321,6 +343,21 @@ pub fn redact_query(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_methods_keep_their_name() {
+        assert_eq!(known_method("QUERY"), "QUERY");
+    }
+
+    #[test]
+    fn unknown_methods_become_other() {
+        assert_eq!(known_method("PURGE"), OTHER);
+    }
+
+    #[test]
+    fn methods_are_case_sensitive() {
+        assert_eq!(known_method("get"), OTHER);
+    }
 
     #[test]
     fn sensitive_headers_are_redacted() {

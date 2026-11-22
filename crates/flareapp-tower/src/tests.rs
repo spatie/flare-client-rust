@@ -177,6 +177,45 @@ fn reports_get_the_request_data() {
     assert_eq!(attributes["user_agent.original"], "curl/8.0");
 }
 
+/// Returns the URL that the middleware reads from a request to `/users/7` with
+/// `headers`.
+fn url_with_headers(headers: &[(&str, &str)]) -> String {
+    let mut request = Request::builder().uri("/users/7");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+
+    request_details(&request.body(()).unwrap(), None).url
+}
+
+#[test]
+fn the_url_has_the_host_and_scheme_of_the_forwarded_header() {
+    let url = url_with_headers(&[
+        ("host", "app.internal:8080"),
+        ("forwarded", "for=192.0.2.60;proto=https;host=shop.test"),
+    ]);
+
+    assert_eq!(url, "https://shop.test/users/7");
+}
+
+#[test]
+fn the_first_entry_of_the_forwarded_header_wins() {
+    let url = url_with_headers(&[("forwarded", "host=\"shop.test\", host=proxy.internal")]);
+
+    assert_eq!(url, "http://shop.test/users/7");
+}
+
+#[test]
+fn the_url_has_the_host_and_scheme_of_the_x_forwarded_headers() {
+    let url = url_with_headers(&[
+        ("host", "app.internal:8080"),
+        ("x-forwarded-host", "shop.test"),
+        ("x-forwarded-proto", "https, http"),
+    ]);
+
+    assert_eq!(url, "https://shop.test/users/7");
+}
+
 #[test]
 fn reports_get_the_request_headers() {
     let attributes = report_attributes(200);
@@ -240,6 +279,49 @@ fn request_spans_are_request_server_spans() {
     assert_eq!(
         attribute(&span, "flare.span_type"),
         Some(&json!({ "stringValue": "request" }))
+    );
+}
+
+/// Sends a `PURGE` request, a method that OpenTelemetry does not know, and returns
+/// the request's span.
+fn unknown_method_span() -> Value {
+    let recorder = run(|| {
+        let mut service = layer().layer(ReportingHandler { status: 200 });
+        let request = Request::builder()
+            .method("PURGE")
+            .uri("/cache")
+            .body(())
+            .unwrap();
+        block_on(service.call(request)).unwrap();
+    });
+
+    recorder.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0].clone()
+}
+
+#[test]
+fn request_spans_with_an_unknown_method_are_named_http() {
+    let span = unknown_method_span();
+
+    assert_eq!(span["name"], "HTTP");
+}
+
+#[test]
+fn request_spans_with_an_unknown_method_have_the_method_other() {
+    let span = unknown_method_span();
+
+    assert_eq!(
+        attribute(&span, "http.request.method"),
+        Some(&json!({ "stringValue": "_OTHER" }))
+    );
+}
+
+#[test]
+fn request_spans_with_an_unknown_method_keep_the_original_method() {
+    let span = unknown_method_span();
+
+    assert_eq!(
+        attribute(&span, "http.request.method_original"),
+        Some(&json!({ "stringValue": "PURGE" }))
     );
 }
 
