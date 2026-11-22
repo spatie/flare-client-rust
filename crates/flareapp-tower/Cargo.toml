@@ -28,7 +28,7 @@ tracing.workspace = true
 flareapp-core = { workspace = true, features = ["testing"] }
 flareapp-tracing.workspace = true
 serde_json.workspace = true
-axum = { version = "0.8.9", default-features = false, features = ["matched-path", "tokio"] }
+axum = { workspace = true, features = ["tokio"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }
 

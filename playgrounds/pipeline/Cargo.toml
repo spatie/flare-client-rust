@@ -1,14 +1,14 @@
 [package]
 name = "pipeline-playground"
 version = "0.0.0"
-edition = "2024"
+edition.workspace = true
 publish = false
 
 [dependencies]
 anyhow.workspace = true
-flareapp = { path = "../../crates/flareapp", features = ["tracing", "anyhow"] }
+flareapp = { workspace = true, features = ["tracing", "anyhow"] }
 serde_json.workspace = true
-tracing = "0.1.44"
+tracing.workspace = true
 tracing-subscriber = "0.3.23"
 
 [lints]
