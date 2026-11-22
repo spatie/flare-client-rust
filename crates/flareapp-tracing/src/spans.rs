@@ -270,12 +270,20 @@ impl SpanData {
         }
     }
 
+    /// Returns the recording of a sampled span. A root span records also when it
+    /// is not sampled, see [`SpanData::root`], so span events check `sampled`
+    /// first.
+    fn sampled_recording(&mut self) -> Option<&mut Recording> {
+        if !self.sampled {
+            return None;
+        }
+
+        self.recording.as_mut()
+    }
+
     /// Adds a log line as a `log` span event.
     pub(crate) fn add_log_event(&mut self, line: &LogLine) {
-        if !self.sampled {
-            return;
-        }
-        let Some(recording) = &mut self.recording else {
+        let Some(recording) = self.sampled_recording() else {
             return;
         };
 
@@ -298,19 +306,14 @@ impl SpanData {
     /// Adds a report as an `exception` span event. An unhandled report, like a
     /// panic, also marks the span as failed.
     pub(crate) fn add_exception(&mut self, report: &Report) {
-        if !self.sampled {
-            return;
-        }
-        let Some(recording) = &mut self.recording else {
+        let Some(recording) = self.sampled_recording() else {
             return;
         };
 
-        recording.add_event(
-            format!("Exception - {}", report.exception_class()),
+        recording.add_exception_event(
+            report.exception_class(),
+            report.message(),
             vec![
-                KeyValue::new("flare.span_event_type", "exception"),
-                KeyValue::new("exception.type", report.exception_class().to_owned()),
-                KeyValue::new("exception.message", report.message().to_owned()),
                 KeyValue::new("exception.handled", report.handled()),
                 KeyValue::new("exception.id", report.id().to_string()),
             ],
@@ -324,21 +327,11 @@ impl SpanData {
     /// Adds an error that the span's code caught, like a failed database query,
     /// as an `exception` span event, and marks the span as failed.
     pub(crate) fn add_error(&mut self, exception_type: &str, message: &str) {
-        if !self.sampled {
-            return;
-        }
-        let Some(recording) = &mut self.recording else {
+        let Some(recording) = self.sampled_recording() else {
             return;
         };
 
-        recording.add_event(
-            format!("Exception - {exception_type}"),
-            vec![
-                KeyValue::new("flare.span_event_type", "exception"),
-                KeyValue::new("exception.type", exception_type.to_owned()),
-                KeyValue::new("exception.message", message.to_owned()),
-            ],
-        );
+        recording.add_exception_event(exception_type, message, Vec::new());
         recording.mark_error(message);
     }
 
@@ -578,6 +571,19 @@ impl Recording {
         self.span
             .events
             .push(Event::new(now_unix_nanos(), name, attributes));
+    }
+
+    /// Adds an `exception` span event with the type and the message of an error.
+    /// `extra` attributes come after those two.
+    fn add_exception_event(&mut self, exception_type: &str, message: &str, extra: Vec<KeyValue>) {
+        let mut attributes = vec![
+            KeyValue::new("flare.span_event_type", "exception"),
+            KeyValue::new("exception.type", exception_type.to_owned()),
+            KeyValue::new("exception.message", message.to_owned()),
+        ];
+        attributes.extend(extra);
+
+        self.add_event(format!("Exception - {exception_type}"), attributes);
     }
 
     fn mark_error(&mut self, message: &str) {
