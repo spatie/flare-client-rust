@@ -2,6 +2,7 @@
 //! OTLP span.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -104,7 +105,7 @@ pub(crate) struct SpanData {
     pub(crate) trace: Arc<TraceBuffer>,
     /// Queries of `flareapp-sqlx` that run inside this span, with the id of their
     /// query span. See [`SpanData::expect_query`].
-    expected_queries: Vec<(String, SpanId)>,
+    expected_queries: VecDeque<(String, SpanId)>,
     /// The details that become the OTLP span. `None` when the span isn't sent.
     recording: Option<Recording>,
 }
@@ -173,7 +174,7 @@ impl SpanData {
                 nested_entry_point: None,
             },
             trace,
-            expected_queries: Vec::new(),
+            expected_queries: VecDeque::new(),
             recording: Some(Recording::new(trace_id, span_id, None, attributes)),
         }
     }
@@ -209,7 +210,7 @@ impl SpanData {
                 parent_span_id: parent.span_id,
             },
             trace: Arc::clone(&parent.trace),
-            expected_queries: Vec::new(),
+            expected_queries: VecDeque::new(),
             recording: records.then(|| {
                 Recording::new(parent.trace_id, span_id, Some(parent.span_id), attributes)
             }),
@@ -342,9 +343,9 @@ impl SpanData {
     /// nothing takes them out again.
     pub(crate) fn expect_query(&mut self, sql: String, span_id: SpanId) {
         if self.expected_queries.len() >= MAX_EXPECTED_QUERIES {
-            self.expected_queries.remove(0);
+            self.expected_queries.pop_front();
         }
-        self.expected_queries.push((sql, span_id));
+        self.expected_queries.push_back((sql, span_id));
     }
 
     /// Takes out a query that [`SpanData::expect_query`] remembered, and returns
@@ -355,7 +356,9 @@ impl SpanData {
             .iter()
             .position(|(expected, _)| expected == sql)?;
 
-        Some(self.expected_queries.remove(index).1)
+        self.expected_queries
+            .remove(index)
+            .map(|(_, span_id)| span_id)
     }
 
     /// Returns `true` when the span describes a database call, because it has
@@ -703,7 +706,7 @@ mod tests {
                 nested_entry_point: None,
             },
             trace: Arc::new(TraceBuffer::new()),
-            expected_queries: Vec::new(),
+            expected_queries: VecDeque::new(),
             recording: Some(recording()),
         }
     }
