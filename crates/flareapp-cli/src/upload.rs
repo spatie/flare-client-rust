@@ -228,7 +228,7 @@ pub(crate) fn output_line(label: &str, text: impl fmt::Display) -> String {
 }
 
 /// How the upload ended, when Flare didn't refuse it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// Every file is on Flare now.
     Done,

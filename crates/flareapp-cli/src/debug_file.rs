@@ -47,7 +47,7 @@ pub(crate) struct DebugObject {
 }
 
 /// The reason why Flare cannot use a debug object.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Missing {
     DebugId,
     BuildId,
