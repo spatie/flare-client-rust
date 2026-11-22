@@ -213,17 +213,18 @@ impl FlareLayer {
         self
     }
 
-    /// Returns `true` when spans like this one are part of a trace.
-    fn traces(&self, metadata: &Metadata<'_>) -> bool {
-        *metadata.level() <= self.spans
-    }
-
     /// Also sends `error!` events as error reports. Off by default, because reports
     /// use your Flare error quota. See [error reports](crate#error-reports).
     pub fn report_errors(mut self, report_errors: bool) -> Self {
         self.report_errors = report_errors;
 
         self
+    }
+
+    /// Returns `true` when a span with this metadata is at or above the
+    /// [`FlareLayer::spans`] level, so it is part of a trace.
+    fn is_traced(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() <= self.spans
     }
 }
 
@@ -239,7 +240,7 @@ where
             entry_spans::store(&span, fields);
         }
 
-        if !self.traces(attributes.metadata()) {
+        if !self.is_traced(attributes.metadata()) {
             return;
         }
 
@@ -259,7 +260,7 @@ where
         let parent = span
             .scope()
             .skip(1)
-            .find(|ancestor| self.traces(ancestor.metadata()));
+            .find(|ancestor| self.is_traced(ancestor.metadata()));
         let parent = match parent {
             Some(parent) => match parent.extensions().get::<SpanData>() {
                 Some(parent_data) => Some(parent_data.as_parent()),
@@ -361,7 +362,7 @@ where
         let event_span = context.event_span(event);
         let span = event_span
             .as_ref()
-            .and_then(|span| span.scope().find(|span| self.traces(span.metadata())));
+            .and_then(|span| span.scope().find(|span| self.is_traced(span.metadata())));
 
         // A sqlx query becomes a span of its own, so it isn't also a span event.
         // A query of `flareapp-sqlx`, or one inside a database span, has its span
