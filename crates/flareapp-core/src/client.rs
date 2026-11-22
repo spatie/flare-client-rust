@@ -326,17 +326,18 @@ impl Client {
 
         let _ = self.sender.try_send(Message::Shutdown);
 
-        let worker = self
+        let Some(worker) = self
             .worker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .take()
+        else {
+            return;
+        };
 
-        if let Some(worker) = worker {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if worker.stopped.recv_timeout(remaining).is_ok() {
-                let _ = worker.handle.join();
-            }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if worker.stopped.recv_timeout(remaining).is_ok() {
+            let _ = worker.handle.join();
         }
     }
 }
