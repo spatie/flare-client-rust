@@ -15,7 +15,7 @@ mod discover;
 mod fixture;
 mod upload;
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -87,33 +87,36 @@ fn check(path: &Path) -> anyhow::Result<()> {
         );
     }
 
+    let mut out = io::stdout().lock();
     for object in objects {
-        print_details(&object);
+        print_details(&object, &mut out)?;
     }
 
     Ok(())
 }
 
-fn print_details(object: &DebugObject) {
+/// Writes what Flare reads from `object` to `out`, one fact per line, and says
+/// whether Flare can use it.
+fn print_details<W: Write>(object: &DebugObject, out: &mut W) -> io::Result<()> {
     let yes_no = |value: bool| if value { "yes" } else { "no" };
 
-    println!("{}", object.path.display());
-    println!("  format        {}", object.format);
-    println!("  kind          {}", object.kind.human_name());
-    println!("  architecture  {}", object.arch);
-    println!("  debug ID      {}", object.debug_id);
+    writeln!(out, "{}", object.path.display())?;
+    writeln!(out, "  format        {}", object.format)?;
+    writeln!(out, "  kind          {}", object.kind.human_name())?;
+    writeln!(out, "  architecture  {}", object.arch)?;
+    writeln!(out, "  debug ID      {}", object.debug_id)?;
     match &object.code_id {
-        Some(code_id) => println!("  code ID       {code_id}"),
-        None => println!("  code ID       none"),
+        Some(code_id) => writeln!(out, "  code ID       {code_id}")?,
+        None => writeln!(out, "  code ID       none")?,
     }
-    println!("  symbols       {}", yes_no(object.has_symbols));
-    println!("  debug info    {}", yes_no(object.has_debug_info));
-    println!("  unwind info   {}", yes_no(object.has_unwind_info));
-    println!("  sources       {}", yes_no(object.has_sources));
+    writeln!(out, "  symbols       {}", yes_no(object.has_symbols))?;
+    writeln!(out, "  debug info    {}", yes_no(object.has_debug_info))?;
+    writeln!(out, "  unwind info   {}", yes_no(object.has_unwind_info))?;
+    writeln!(out, "  sources       {}", yes_no(object.has_sources))?;
 
     match object.missing() {
-        Some(missing) => println!("  Flare cannot use this file: {missing}."),
-        None => println!("  Flare can use this file."),
+        Some(missing) => writeln!(out, "  Flare cannot use this file: {missing}."),
+        None => writeln!(out, "  Flare can use this file."),
     }
 }
 
@@ -176,4 +179,75 @@ fn api_key() -> anyhow::Result<String> {
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty())
         .context("set FLARE_KEY to the private API key of your Flare project")
+}
+
+#[cfg(test)]
+mod tests {
+    use debugid::CodeId;
+
+    use super::*;
+    use crate::fixture;
+
+    const DEBUG_ID: &str = "1c877035-9424-3a67-aa37-a2c7360781ed";
+
+    /// Runs [`print_details`] for `object` and returns what it wrote.
+    fn details(object: &DebugObject) -> String {
+        let mut out = Vec::new();
+        print_details(object, &mut out).unwrap();
+
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn check_prints_what_flare_reads_from_an_object() {
+        let object = DebugObject {
+            code_id: Some(CodeId::new("1c87703594243a67aa37a2c7360781ed".to_owned())),
+            ..fixture::object("app.dSYM/Contents/Resources/DWARF/app", DEBUG_ID)
+        };
+
+        let output = details(&object);
+
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "app.dSYM/Contents/Resources/DWARF/app",
+                "  format        macho",
+                "  kind          debug companion",
+                "  architecture  arm64",
+                "  debug ID      1c877035-9424-3a67-aa37-a2c7360781ed",
+                "  code ID       1c87703594243a67aa37a2c7360781ed",
+                "  symbols       yes",
+                "  debug info    yes",
+                "  unwind info   yes",
+                "  sources       no",
+                "  Flare can use this file.",
+            ]
+        );
+    }
+
+    #[test]
+    fn check_prints_none_for_an_object_without_a_code_id() {
+        let object = fixture::object("app", DEBUG_ID);
+
+        let output = details(&object);
+
+        assert!(output.contains("\n  code ID       none\n"), "{output}");
+    }
+
+    #[test]
+    fn check_explains_why_flare_cannot_use_an_object() {
+        let object = DebugObject {
+            has_debug_info: false,
+            ..fixture::object("app", DEBUG_ID)
+        };
+
+        let output = details(&object);
+
+        assert!(
+            output
+                .ends_with("\n  Flare cannot use this file: the file has no debug information.\n"),
+            "{output}"
+        );
+    }
 }
