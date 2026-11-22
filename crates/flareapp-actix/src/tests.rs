@@ -52,6 +52,11 @@ async fn find_order() -> Result<HttpResponse, Error> {
     Err(actix_web::error::ErrorNotFound("no such order"))
 }
 
+/// Fails with an I/O error, which actix turns into a 500 response.
+async fn export_orders() -> Result<HttpResponse, Error> {
+    Err(io::Error::other("disk full").into())
+}
+
 /// Sends a request for `path` through an app with the middleware.
 fn send(middleware: Middleware, path: &str) -> FakeTransport {
     send_configured(|config| config, middleware, path)
@@ -71,7 +76,8 @@ where
                 .wrap(middleware)
                 .route("/users/{id}", web::get().to(show_user))
                 .route("/orders/{id}/pay", web::post().to(pay))
-                .route("/orders/{id}", web::get().to(find_order)),
+                .route("/orders/{id}", web::get().to(find_order))
+                .route("/exports", web::get().to(export_orders)),
         )
         .await;
 
@@ -299,6 +305,14 @@ fn server_errors_are_reported() {
     assert_eq!(reports[0]["exceptionClass"], "PaymentFailed");
     assert_eq!(reports[0]["message"], "payment for order 7 failed");
     assert_eq!(reports[0]["attributes"]["url.path"], "/orders/7/pay");
+}
+
+#[test]
+fn io_errors_of_handlers_are_named_after_their_std_type() {
+    let reports = send(middleware(), "/exports").bodies("/v1/errors");
+
+    let class = reports[0]["exceptionClass"].as_str().unwrap();
+    assert!(class.ends_with("io::error::Error"), "{class}");
 }
 
 #[test]

@@ -262,6 +262,19 @@ impl Report {
         Self::new(exception_class(error), error.to_string(), location)
     }
 
+    /// Creates a report for an error whose type is hidden, like the error in a
+    /// `Box<dyn Error>`. The message is the `Display` output of the error.
+    ///
+    /// The exception class is the class that [`erased_exception_class`] returns,
+    /// so a `std::io::Error` gets its real type name. When that function finds no
+    /// class, the class is `Error`.
+    pub fn from_erased_error(error: &(dyn Error + 'static), location: &Location<'_>) -> Self {
+        let class =
+            erased_exception_class(error).unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned());
+
+        Self::new(class, error.to_string(), location)
+    }
+
     /// Creates a report for a message, like a log line that needs attention.
     pub fn from_message<M: Into<String>>(
         message: M,
@@ -586,6 +599,34 @@ mod tests {
         let error: Box<dyn Error> = "plain message".into();
 
         assert_eq!(erased_exception_class(error.as_ref()), None);
+    }
+
+    #[test]
+    fn reports_of_hidden_io_errors_keep_their_type_name() {
+        let error: Box<dyn Error> = Box::new(io::Error::other("disk full"));
+
+        let report = Report::from_erased_error(error.as_ref(), Location::caller());
+
+        let class = report.exception_class();
+        assert!(class.ends_with("io::error::Error"), "{class}");
+    }
+
+    #[test]
+    fn reports_of_hidden_errors_without_a_debug_name_are_named_error() {
+        let error: Box<dyn Error> = "plain message".into();
+
+        let report = Report::from_erased_error(error.as_ref(), Location::caller());
+
+        assert_eq!(report.exception_class(), "Error");
+    }
+
+    #[test]
+    fn reports_of_hidden_errors_have_the_display_output_as_message() {
+        let error: Box<dyn Error> = Box::new(OrderFailed { order_id: 7 });
+
+        let report = Report::from_erased_error(error.as_ref(), Location::caller());
+
+        assert_eq!(report.message(), "order 7 failed");
     }
 
     #[test]

@@ -39,6 +39,7 @@
 
 use std::error::Error as StdError;
 use std::future::{Future, Ready, ready};
+use std::io;
 use std::panic::Location;
 use std::pin::Pin;
 
@@ -72,7 +73,8 @@ impl Middleware {
     ///
     /// `actix_web::Error` hides the type of the error inside, so the exception
     /// class is the name at the start of the `Debug` output of the error, like a
-    /// struct or enum variant name. The stack trace shows where the middleware got
+    /// struct or enum variant name. A `std::io::Error` gets its real type name, like
+    /// `std::io::error::Error`. The stack trace shows where the middleware got
     /// the error, not where the handler created the error.
     pub fn report_server_errors(mut self, report_server_errors: bool) -> Self {
         self.report_server_errors = report_server_errors;
@@ -217,13 +219,24 @@ fn report(error: &Error) {
         return;
     };
 
-    // `Report::from_error` takes the class of a `dyn Error` from its `Debug`
-    // output. `actix_web::Error` prints the `Debug` output of the error inside, so
-    // the class is the error type of the handler, like `PaymentFailed`.
-    let error: &(dyn StdError + 'static) = error;
-    let mut report = Report::from_error(error, Location::caller());
+    let mut report = Report::from_erased_error(handler_error(error), Location::caller());
     report.set_frames(flareapp_backtrace::capture(&client));
     client.send_report(report);
+}
+
+/// Returns the error of the handler that `error` holds, for
+/// [`Report::from_erased_error`].
+///
+/// `actix_web::Error` hides the type of the error inside. A `std::io::Error` is
+/// common enough to look for, so the report gets its real type name. Other errors
+/// stay inside `actix_web::Error`, which prints the `Debug` output of the error
+/// inside. The class is then the name at the start of that output, like
+/// `PaymentFailed`.
+fn handler_error(error: &Error) -> &(dyn StdError + 'static) {
+    match error.as_error::<io::Error>() {
+        Some(io_error) => io_error,
+        None => error,
+    }
 }
 
 #[cfg(test)]
