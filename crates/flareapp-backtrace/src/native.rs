@@ -41,39 +41,52 @@ impl ResolveFrames for Backtrace {
     fn resolve(mut self: Box<Self>, location: &Frame) -> StackTrace {
         self.inner.resolve();
 
-        let mut functions: Vec<StackFunction<'_>> = self
-            .inner
-            .frames()
-            .iter()
-            // The stack can end with an empty address. No code lives there.
-            .filter(|frame| !frame.ip().is_null())
-            .flat_map(|frame| functions_at(frame.ip() as usize, frame.symbols()))
-            .collect();
+        let mut functions = stack_functions(&self.inner);
         if self.in_panic_hook {
             functions.drain(..panic_start(&functions));
         }
 
         let mut frames = self.frame_builder.frames(functions);
-        // Helpers like `Option::unwrap` sit between the panic machinery and the line
-        // that called them, which is the panic location.
-        if self.in_panic_hook
-            && let Some(index) = frames
-                .iter()
-                .position(|frame| is_same_place(frame, location))
-        {
-            frames.drain(..index);
+        if self.in_panic_hook {
+            remove_frames_above(&mut frames, location);
         }
 
-        let addresses: Vec<usize> = frames
-            .iter()
-            .filter_map(|frame| frame.instruction_addr)
-            .collect();
-
         StackTrace {
-            debug_images: debug_images(&addresses),
+            debug_images: debug_images(&instruction_addresses(&frames)),
             frames: with_location_on_top(frames, self.frame_builder.location_frame(location)),
         }
     }
+}
+
+/// Returns the functions on the stack, innermost first.
+fn stack_functions(backtrace: &backtrace::Backtrace) -> Vec<StackFunction<'_>> {
+    backtrace
+        .frames()
+        .iter()
+        // The stack can end with an empty address. No code lives there.
+        .filter(|frame| !frame.ip().is_null())
+        .flat_map(|frame| functions_at(frame.ip() as usize, frame.symbols()))
+        .collect()
+}
+
+/// Removes the frames above the panic location, when the stack has a frame for
+/// that place. Helpers like `Option::unwrap` sit between the panic machinery and
+/// the line that called them, which is the panic location.
+fn remove_frames_above(frames: &mut Vec<Frame>, location: &Frame) {
+    if let Some(index) = frames
+        .iter()
+        .position(|frame| is_same_place(frame, location))
+    {
+        frames.drain(..index);
+    }
+}
+
+/// Returns the addresses that the frames send to Flare.
+fn instruction_addresses(frames: &[Frame]) -> Vec<usize> {
+    frames
+        .iter()
+        .filter_map(|frame| frame.instruction_addr)
+        .collect()
 }
 
 /// Returns the functions at one address of the stack, innermost first.
