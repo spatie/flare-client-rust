@@ -43,18 +43,19 @@ pub struct Request {
     pub body: Vec<u8>,
 }
 
-/// The parts of an HTTP response that Flare needs: the status, the retry time and the body.
+/// The parts of an HTTP response that the Flare client needs: the status, the retry
+/// time and the body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[must_use]
 pub struct Response {
     /// The HTTP status code.
     pub status: u16,
-    /// How long the server asks us to wait before trying again. Comes from the
-    /// `Retry-After` header.
+    /// How long the server asks the Flare client to wait before it tries again.
+    /// Comes from the `Retry-After` header.
     pub retry_after: Option<Duration>,
-    /// The response body. In debug mode, Flare reads the partial success of an
-    /// OTLP response from it, and prints the body of a failed request.
+    /// The response body. In debug mode, the Flare client reads the partial
+    /// success of an OTLP response from it, and prints the body of a failed request.
     pub body: Vec<u8>,
 }
 
@@ -104,7 +105,7 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
 /// Sends requests to Flare. Implement this trait to send data with your own HTTP
 /// client.
 ///
-/// Flare handles retries and rate limits itself. A transport only sends one
+/// The Flare client handles retries and rate limits. A transport only sends one
 /// request and returns the response.
 ///
 /// ```
@@ -129,8 +130,8 @@ pub trait Transport: Send + Sync + fmt::Debug + 'static {
     ///
     /// Returns an error when no HTTP response came back, for example when the
     /// connection failed or timed out. An HTTP error status, like 500, is not an
-    /// error here: return it as a [`Response`], so Flare can decide whether to try
-    /// again.
+    /// error here: return it as a [`Response`], so the Flare client can decide
+    /// whether to try again.
     fn send(&self, request: &Request) -> Result<Response, TransportError>;
 }
 
