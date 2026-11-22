@@ -1,5 +1,6 @@
 //! Turns batches into HTTP requests and sends them with the transport.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -9,7 +10,7 @@ use super::batcher::{Batchable, Batcher};
 use super::retry::{Outcome, classify};
 use crate::config::{Config, OtlpProtocol};
 use crate::debug::flare_debug;
-use crate::transport::{Request, Signal, Transport};
+use crate::transport::{Request, Signal, Transport, TransportError};
 use crate::{SDK_NAME, SDK_VERSION, resource};
 
 /// The largest JSON body we send. A batch that is bigger is split in half until
@@ -156,7 +157,10 @@ impl Exporter {
             body,
         };
 
-        let result = self.transport.send(&request);
+        // A panic in the transport fails only this request. Without the catch, the
+        // panic stops the worker thread, and Flare sends nothing after that.
+        let result = panic::catch_unwind(AssertUnwindSafe(|| self.transport.send(&request)))
+            .unwrap_or_else(|_| Err(TransportError::new("the transport panicked")));
         let outcome = classify(&result);
 
         if self.debug {

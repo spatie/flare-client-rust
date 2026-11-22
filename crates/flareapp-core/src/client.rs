@@ -190,12 +190,12 @@ impl Client {
         let report = self.prepare_report(report)?;
         let id = report.id();
 
-        if !self.send_until(Message::Report(Box::new(report)), deadline) {
-            flare_debug!(self.debug, WARN, "queue full, dropped a report");
+        if let Err(error) = self.send_until(Message::Report(Box::new(report)), deadline) {
+            flare_debug!(self.debug, WARN, "{error}, dropped a report");
             return None;
         }
 
-        self.flush_until(deadline);
+        let _ = self.flush_until(deadline);
 
         Some(id)
     }
@@ -230,27 +230,26 @@ impl Client {
 
     /// Puts a message on the queue without waiting.
     ///
-    /// When the queue is full, the message is dropped. That way, a slow network
-    /// never slows down the application.
+    /// When the queue is full, or the worker thread has stopped, the message is
+    /// dropped. That way, a slow network never slows down the application.
     fn send(&self, message: Message) {
-        if let Err(TrySendError::Full(_)) = self.sender.try_send(message) {
-            flare_debug!(self.debug, WARN, "queue full, dropped a record");
+        if let Err(error) = self.sender.try_send(message) {
+            let error = QueueError::from(error);
+            flare_debug!(self.debug, WARN, "{error}, dropped a record");
         }
     }
 
     /// Puts a message on the queue. The queue can be full, but the worker thread
-    /// empties it while it works, so this tries again until `deadline`.
-    ///
-    /// Returns `false` when the message could not be queued.
-    fn send_until(&self, mut message: Message, deadline: Instant) -> bool {
+    /// empties it while it works, so this function tries again until `deadline`.
+    fn send_until(&self, mut message: Message, deadline: Instant) -> Result<(), QueueError> {
         loop {
             match self.sender.try_send(message) {
-                Ok(()) => return true,
+                Ok(()) => return Ok(()),
                 Err(TrySendError::Full(returned)) if Instant::now() < deadline => {
                     message = returned;
                     thread::sleep(Duration::from_millis(5));
                 }
-                Err(_) => return false,
+                Err(error) => return Err(error.into()),
             }
         }
     }
@@ -263,19 +262,18 @@ impl Client {
     /// this returns `false` right away.
     pub fn flush(&self, timeout: Duration) -> bool {
         self.flush_until(later(Instant::now(), timeout))
+            .unwrap_or(false)
     }
 
     /// Same as [`Client::flush`], but with an end time instead of a duration.
-    fn flush_until(&self, deadline: Instant) -> bool {
+    /// Returns an error when the flush request could not be queued.
+    fn flush_until(&self, deadline: Instant) -> Result<bool, QueueError> {
         let (done, finished) = mpsc::sync_channel(1);
+        self.send_until(Message::Flush(FlushWaiter { done, deadline }), deadline)?;
 
-        if !self.send_until(Message::Flush(FlushWaiter { done, deadline }), deadline) {
-            return false;
-        }
-
-        finished
+        Ok(finished
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or(false)
+            .unwrap_or(false))
     }
 
     /// Sends everything that is still queued, then stops the worker thread.
@@ -286,12 +284,14 @@ impl Client {
     fn close(&self) {
         let deadline = later(Instant::now(), self.shutdown_timeout);
 
-        if !self.flush_until(deadline) {
-            flare_debug!(
+        match self.flush_until(deadline) {
+            Ok(true) => {}
+            Ok(false) => flare_debug!(
                 self.debug,
                 WARN,
                 "shutdown timeout reached, some data was not sent"
-            );
+            ),
+            Err(error) => flare_debug!(self.debug, WARN, "{error}, some data was not sent"),
         }
 
         let _ = self.sender.try_send(Message::Shutdown);
@@ -308,6 +308,34 @@ impl Client {
                 let _ = worker.handle.join();
             }
         }
+    }
+}
+
+/// The reason why a message did not reach the worker thread.
+#[derive(Debug, Clone, Copy)]
+enum QueueError {
+    /// The queue had no room.
+    Full,
+    /// The worker thread has stopped, so nothing reads the queue anymore. This
+    /// happens when code on the worker thread panics.
+    Stopped,
+}
+
+impl<T> From<TrySendError<T>> for QueueError {
+    fn from(error: TrySendError<T>) -> Self {
+        match error {
+            TrySendError::Full(_) => Self::Full,
+            TrySendError::Disconnected(_) => Self::Stopped,
+        }
+    }
+}
+
+impl fmt::Display for QueueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Full => "queue full",
+            Self::Stopped => "the worker thread has stopped",
+        })
     }
 }
 
@@ -836,6 +864,42 @@ mod tests {
             .collect();
         assert_eq!(signals[..2], [Signal::Errors, Signal::Errors]);
         assert_eq!(signals.len(), 5);
+    }
+
+    /// Wraps a [`FakeTransport`] and panics on the first request.
+    #[derive(Debug)]
+    struct PanicsOnceTransport {
+        inner: FakeTransport,
+        panicked: AtomicBool,
+    }
+
+    impl Transport for PanicsOnceTransport {
+        #[expect(
+            clippy::manual_assert,
+            reason = "the panic is what the test needs, not a check"
+        )]
+        fn send(&self, request: &Request) -> Result<Response, TransportError> {
+            if !self.panicked.swap(true, Ordering::SeqCst) {
+                panic!("the connection pool is broken");
+            }
+
+            self.inner.send(request)
+        }
+    }
+
+    #[test]
+    fn a_panic_in_the_transport_is_retried_like_a_failed_request() {
+        let transport = FakeTransport::default();
+        let panics_once = PanicsOnceTransport {
+            inner: transport.clone(),
+            panicked: AtomicBool::new(false),
+        };
+        let client = Client::start(config(&transport).transport(panics_once)).unwrap();
+
+        client.send_log("shop", log("one"));
+
+        assert!(client.flush(WAIT));
+        assert_eq!(transport.requests().len(), 1);
     }
 
     fn report() -> Report {
