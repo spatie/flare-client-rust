@@ -239,12 +239,16 @@ impl SpanData {
     /// nested scope of a request usually ends before the root span closes, so
     /// the layer reads the entry point back with
     /// [`SpanData::take_nested_entry_point`]. Does nothing on a child span.
-    pub(crate) fn set_nested_entry_point(&mut self, entry_point: EntryPoint) {
+    ///
+    /// An instrumented future exits its span after each poll, so this function
+    /// clones the entry point only when it differs from the kept one.
+    pub(crate) fn set_nested_entry_point(&mut self, entry_point: &EntryPoint) {
         if let Role::LocalRoot {
             nested_entry_point, ..
         } = &mut self.role
+            && nested_entry_point.as_ref() != Some(entry_point)
         {
-            *nested_entry_point = Some(entry_point);
+            *nested_entry_point = Some(entry_point.clone());
         }
     }
 

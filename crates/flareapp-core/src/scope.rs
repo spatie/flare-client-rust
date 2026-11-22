@@ -531,6 +531,27 @@ pub fn nested_entry_point() -> Option<EntryPoint> {
     .flatten()
 }
 
+/// Runs `read` with the entry point of the innermost nested scope that has one.
+/// Does not run `read` when no nested scope has an entry point.
+///
+/// Unlike [`nested_entry_point`], this function does not clone the entry point.
+/// The `tracing` layer calls it each time a root span exits, and clones the entry
+/// point only when it changed.
+///
+/// Used by the Flare integrations. Not part of the public API.
+#[doc(hidden)]
+pub fn with_nested_entry_point<F: FnOnce(&EntryPoint)>(read: F) {
+    with_scope_stack(|stack| {
+        if let Some(entry_point) = stack
+            .iter()
+            .rev()
+            .find_map(|scope| scope.entry_point.as_ref())
+        {
+            read(entry_point);
+        }
+    });
+}
+
 /// Sets the entry point of the app-wide scope, for tests.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_global_entry_point(entry_point: Option<EntryPoint>) {
