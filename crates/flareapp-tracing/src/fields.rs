@@ -43,12 +43,22 @@ impl Fields {
 
     /// Stores the value as the message when the field is `message`, and as an
     /// attribute otherwise. A message is text, so it uses the plain `Display` form of
-    /// the value.
+    /// the value. For text that is already a `String`, use [`Fields::push_text`].
     fn push<V: fmt::Display + Into<AnyValue>>(&mut self, field: &Field, value: V) {
         if field.name() == "message" {
             self.message = Some(value.to_string());
         } else {
             self.values.push(KeyValue::new(field.name(), value));
+        }
+    }
+
+    /// Stores text like [`Fields::push`] does, but moves the `String` instead of
+    /// copying it.
+    fn push_text(&mut self, field: &Field, text: String) {
+        if field.name() == "message" {
+            self.message = Some(text);
+        } else {
+            self.values.push(KeyValue::new(field.name(), text));
         }
     }
 }
@@ -78,11 +88,11 @@ impl Visit for Fields {
         if self.copy_error && field.name() == ERROR_FIELD {
             self.error = Some(LoggedError::new(value));
         }
-        self.push(field, value.to_string());
+        self.push_text(field, value.to_string());
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.push(field, format!("{value:?}"));
+        self.push_text(field, format!("{value:?}"));
     }
 }
 
