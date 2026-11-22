@@ -16,6 +16,6 @@ fn main() {
         .and_then(|output| output.split_whitespace().nth(1).map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_owned());
 
-    println!("cargo:rustc-env=FLARE_RUSTC_VERSION={version}");
-    println!("cargo:rerun-if-env-changed=RUSTC");
+    println!("cargo::rustc-env=FLARE_RUSTC_VERSION={version}");
+    println!("cargo::rerun-if-env-changed=RUSTC");
 }
