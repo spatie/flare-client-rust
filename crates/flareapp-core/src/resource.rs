@@ -18,28 +18,23 @@ use flareapp_otlp::{KeyValue, Resource};
 use crate::config::Config;
 use crate::{SDK_NAME, SDK_VERSION};
 
+/// The version of the Rust compiler that built this crate, like `1.94.0`.
+/// `build.rs` saves it, or `unknown` when it cannot run `rustc`.
+const RUSTC_VERSION: &str = env!("FLARE_RUSTC_VERSION");
+
 /// Builds the resource for this process from the config and the system.
 pub(crate) fn detect(config: &Config) -> Resource {
-    let executable = env::current_exe().ok();
     let executable_name = crate::process::executable_name();
 
-    let service_name = config.service_name.clone().unwrap_or_else(|| {
-        // OpenTelemetry's naming rule for a service without a configured name.
-        match &executable_name {
-            Some(name) => format!("unknown_service:{name}"),
-            None => "unknown_service".to_owned(),
-        }
-    });
-
     let mut attributes = vec![
-        KeyValue::new("service.name", service_name),
+        KeyValue::new("service.name", service_name(config, executable_name)),
         KeyValue::new("telemetry.sdk.name", SDK_NAME),
         KeyValue::new("telemetry.sdk.language", "rust"),
         KeyValue::new("telemetry.sdk.version", SDK_VERSION),
         KeyValue::new("process.runtime.name", "rustc"),
-        KeyValue::new("process.runtime.version", env!("FLARE_RUSTC_VERSION")),
+        KeyValue::new("process.runtime.version", RUSTC_VERSION),
         KeyValue::new("flare.language.name", "rust"),
-        KeyValue::new("flare.language.version", env!("FLARE_RUSTC_VERSION")),
+        KeyValue::new("flare.language.version", RUSTC_VERSION),
         KeyValue::new("process.pid", i64::from(std::process::id())),
         KeyValue::new("process.command_args", crate::command_args().to_vec()),
         KeyValue::new(
@@ -52,6 +47,29 @@ pub(crate) fn detect(config: &Config) -> Resource {
 
     #[cfg(feature = "host-details")]
     attributes.extend(host_details::attributes());
+
+    attributes.extend(optional_attributes(config));
+    attributes.extend(executable_attributes(executable_name));
+
+    Resource::new(attributes)
+}
+
+/// Returns the name of the service from the config. Without a name, this is
+/// `unknown_service:<name of the executable>`, the naming rule of OpenTelemetry.
+fn service_name(config: &Config, executable_name: Option<&str>) -> String {
+    config
+        .service_name
+        .clone()
+        .unwrap_or_else(|| match executable_name {
+            Some(name) => format!("unknown_service:{name}"),
+            None => "unknown_service".to_owned(),
+        })
+}
+
+/// Returns the attributes of the settings that the config can leave out: the
+/// service version, the git hash, the environment and the framework.
+fn optional_attributes(config: &Config) -> Vec<KeyValue> {
+    let mut attributes = Vec::new();
 
     if let Some(version) = &config.service_version {
         attributes.push(KeyValue::new("service.version", version.clone()));
@@ -74,18 +92,26 @@ pub(crate) fn detect(config: &Config) -> Resource {
         attributes.extend(framework_attributes(name.clone(), version.clone()));
     }
 
+    attributes
+}
+
+/// Returns the name and the path of the executable of this process, as far as
+/// the operating system tells them.
+fn executable_attributes(executable_name: Option<&str>) -> Vec<KeyValue> {
+    let mut attributes = Vec::new();
+
     if let Some(name) = executable_name {
         attributes.push(KeyValue::new("process.executable.name", name.to_owned()));
     }
 
-    if let Some(path) = executable.map(PathBuf::into_os_string) {
+    if let Some(path) = env::current_exe().ok().map(PathBuf::into_os_string) {
         attributes.push(KeyValue::new(
             "process.executable.path",
             path.to_string_lossy().into_owned(),
         ));
     }
 
-    Resource::new(attributes)
+    attributes
 }
 
 /// Returns the resource attributes of the framework that the app runs on:
