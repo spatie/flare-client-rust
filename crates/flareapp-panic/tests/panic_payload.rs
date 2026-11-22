@@ -1,7 +1,7 @@
 //! Panic reports for a panic whose payload is not text, like a panic from
 //! `std::panic::panic_any`.
 //!
-//! This is its own test binary, because the panic hook is global.
+//! This test has its own test binary, because the panic hook is global.
 
 use std::panic;
 use std::thread;

@@ -9,7 +9,8 @@ use flareapp_core::test_support::{self, FakeTransport};
 
 use super::*;
 
-/// Polls a future until it is ready. Enough for these tests, which never wait.
+/// Polls a future until it is ready. This loop is enough for these tests, because
+/// their futures never wait.
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = Context::from_waker(Waker::noop());
@@ -21,8 +22,8 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Starts Flare with a recording transport and a tracing subscriber with the Flare
-/// layer, and runs `work`.
+/// Starts the Flare client with a recording transport and a tracing subscriber
+/// with the Flare layer, and runs `work`.
 fn run<W: FnOnce()>(work: W) -> FakeTransport {
     run_configured(|config| config, work)
 }
@@ -67,6 +68,7 @@ impl Service<Request<()>> for ReportingHandler {
                 "failed",
                 std::panic::Location::caller(),
             ));
+
             Ok(Response::builder().status(status).body(()).unwrap())
         })
     }
@@ -94,6 +96,7 @@ impl Service<Request<()>> for EntryPointHandler {
                         .handler_identifier("query GetUser"),
                 );
             });
+
             Ok(Response::builder().status(200).body(()).unwrap())
         })
     }
@@ -285,7 +288,8 @@ fn requests_continue_the_incoming_trace() {
 fn request_spans_are_request_server_spans() {
     let span = request_span(200);
 
-    // Without a route, the path would give every user a span name of its own.
+    // Without a route, the name has no path, because a path gives every user a
+    // span name of its own.
     assert_eq!(span["name"], "GET");
     assert_eq!(span["kind"], 2);
     assert_eq!(
@@ -449,7 +453,7 @@ fn axum_report_attributes() -> Value {
 }
 
 /// Sends a request through an axum app with a handler that reports an error, and
-/// returns what Flare sent.
+/// returns what the Flare client sent.
 fn axum_recorder() -> FakeTransport {
     use axum::Router;
     use axum::routing::get;
@@ -466,6 +470,7 @@ fn axum_recorder() -> FakeTransport {
                         "failed",
                         std::panic::Location::caller(),
                     ));
+
                     "ok"
                 }),
             )
@@ -526,7 +531,7 @@ fn axum_routes_become_the_entry_point_handler() {
 }
 
 /// Sends `request()` from the client `192.0.2.1`, as axum's `ConnectInfo` gives
-/// it, and returns what Flare sent.
+/// it, and returns what the Flare client sent.
 #[cfg(feature = "axum")]
 fn send_from_client(censor_client_ips: bool) -> FakeTransport {
     run_configured(

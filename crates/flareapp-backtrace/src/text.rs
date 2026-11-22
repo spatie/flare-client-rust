@@ -8,18 +8,22 @@ use flareapp_core::{Frame, ResolveFrames, StackTrace};
 
 use crate::frames::{FrameBuilder, StackFunction};
 
-/// A stack trace in the text format of Rust's standard library, read on the worker
-/// thread.
+/// A stack trace in the text format of the standard library. The worker thread
+/// reads the text.
 #[derive(Debug)]
 pub struct TextBacktrace {
     pub(crate) text: String,
-    /// The working folder when the text was printed. The standard library prints
-    /// paths inside it as relative paths, like `./src/main.rs`.
+    /// The working folder of the process when the app called
+    /// [`from_std_backtrace`](crate::from_std_backtrace). The standard library
+    /// prints the paths inside this folder as relative paths, like `./src/main.rs`.
     pub(crate) current_dir: Option<PathBuf>,
     pub(crate) frame_builder: FrameBuilder,
 }
 
 impl ResolveFrames for TextBacktrace {
+    // The text starts where the standard library captured it, like where an
+    // `anyhow` error was created. That is not the report location, so the report
+    // location does not go on top, unlike in `Backtrace`.
     fn resolve(self: Box<Self>, _location: &Frame) -> StackTrace {
         let symbols = parse_std_backtrace(&self.text, self.current_dir.as_deref());
         let functions = symbols.iter().map(|symbol| StackFunction {
@@ -37,10 +41,12 @@ impl ResolveFrames for TextBacktrace {
     }
 }
 
-/// Returns whether a stack trace that Rust's standard library printed has files.
+/// Returns whether a stack trace that the standard library printed has files.
 ///
-/// A stripped binary prints only names, and they mean nothing. That text also never
-/// holds addresses, so [`capture`](crate::capture) gives Flare more to work with.
+/// The stack trace of a stripped binary has only function names, and those names
+/// are useless, like `__mh_execute_header`. The text never has addresses. When
+/// this function returns `false`, use [`capture`](crate::capture) instead,
+/// because Flare can resolve the addresses of a capture.
 pub fn has_source_locations(text: &str) -> bool {
     text.lines()
         .map(str::trim)
@@ -111,8 +117,8 @@ fn full_path(file: &str, current_dir: Option<&Path>) -> PathBuf {
     }
 }
 
-/// Splits `file:line:column`. File paths can contain `:` too, so the numbers are
-/// taken from the end. The line and column can be missing.
+/// Splits `file:line:column`. File paths can contain `:` too, so the function
+/// takes the numbers from the end. The line and column can be missing.
 fn parse_location(location: &str) -> (&str, Option<u32>, Option<u32>) {
     let Some((rest, last)) = split_number(location) else {
         return (location, None, None);
@@ -124,7 +130,7 @@ fn parse_location(location: &str) -> (&str, Option<u32>, Option<u32>) {
     }
 }
 
-/// Splits `text:number` at the last `:`. Returns `None` when `text` doesn't end
+/// Splits `text:number` at the last `:`. Returns `None` when `text` does not end
 /// with a number.
 fn split_number(text: &str) -> Option<(&str, u32)> {
     let (rest, number) = text.rsplit_once(':')?;

@@ -3,8 +3,8 @@
 //! `run.sh` builds this job, uploads its debug file to Flare, and then runs a
 //! stripped copy of the binary. The job sends one trace, logs, and three error
 //! reports: a handled error, an `anyhow` error and a panic. The stripped binary
-//! has no symbols, so Flare can only show the functions, files and lines of the
-//! stack traces when it found the uploaded debug file.
+//! has no symbols, so Flare can show the functions, files and lines of the stack
+//! traces only when Flare finds the uploaded debug file.
 //!
 //! Some functions have `#[inline(never)]`. A release build can inline a small
 //! function into its caller, and then the function has no frame of its own in a
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 /// Creates the invoices of three customers in one trace. The customer in Narnia
-/// has no tax rate, which is reported as a handled error.
+/// has no tax rate. The job reports this as a handled error.
 #[tracing::instrument]
 fn run_invoices() {
     tracing::info!(customers = CUSTOMERS.len(), "invoice run started");
@@ -142,15 +142,15 @@ fn send_email(customer: &Customer) {
     tracing::info!(customer.name, "invoice email sent");
 }
 
-/// Reads the invoice template. The file doesn't exist, so this always returns an
-/// `anyhow` error with context.
+/// Reads the invoice template. The file does not exist, so the function always
+/// returns an `anyhow` error with context.
 #[inline(never)]
 fn load_template() -> anyhow::Result<String> {
     std::fs::read_to_string("/does/not/exist/invoice.html").context("loading the invoice template")
 }
 
-/// Panics on another thread, so the job keeps running after the panic hook
-/// reported it.
+/// Panics on another thread, so that the job keeps running after the panic hook
+/// reports the panic.
 fn panic_on_worker_thread() {
     let worker = thread::Builder::new()
         .name("invoice-archiver".to_owned())
@@ -172,7 +172,7 @@ fn archive_invoices() {
     tracing::info!(first, "archived invoices");
 }
 
-/// An error of this job, to show how Flare names exception classes.
+/// An error of this job, to show how the Flare client names exception classes.
 #[derive(Debug)]
 enum InvoiceError {
     TaxRateMissing { country: String },

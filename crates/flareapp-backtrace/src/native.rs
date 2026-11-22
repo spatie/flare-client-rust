@@ -14,9 +14,10 @@ use crate::frames::{
 };
 
 /// Function name prefixes of standard library frames that start a panic and call
-/// the panic hook. They always sit right on top of the code that panicked.
+/// the panic hook. These frames always sit right on top of the code that panicked.
 ///
-/// `std::panicking::catch_unwind` is not one of them: it sits below the app code.
+/// `std::panicking::catch_unwind` is not in this list, because that frame sits
+/// below the application code.
 const PANIC_START_PREFIXES: &[&str] = &[
     "core::panicking::",
     "std::panicking::begin_panic",
@@ -29,7 +30,7 @@ const PANIC_START_PREFIXES: &[&str] = &[
     "__rustc::rust_begin_unwind",
 ];
 
-/// A captured stack trace that isn't resolved yet.
+/// A captured stack trace that is not resolved yet.
 #[derive(Debug)]
 pub struct Backtrace {
     pub(crate) inner: backtrace::Backtrace,
@@ -96,9 +97,10 @@ fn instruction_addresses(frames: &[Frame]) -> Vec<usize> {
 /// An address without symbols still gets a function, because Flare can resolve it.
 /// On Linux, almost no address of a stripped binary has a symbol.
 ///
-/// An address with several functions, because the compiler inlined them, is not
-/// sent. Flare replaces a frame that has an address with all functions at that
-/// address, so every inlined function would show up several times.
+/// When the compiler inlined several functions at one address, the frames of
+/// these functions get no address. Flare replaces a frame that has an address with
+/// all the functions at that address. With an address on each of these frames,
+/// every inlined function shows up several times.
 fn functions_at(address: usize, symbols: &[BacktraceSymbol]) -> Vec<StackFunction<'_>> {
     match symbols {
         [] => vec![StackFunction {
@@ -119,6 +121,7 @@ fn functions_at(address: usize, symbols: &[BacktraceSymbol]) -> Vec<StackFunctio
 /// Returns the function of one symbol, with the address to send to Flare.
 fn function_from(symbol: &BacktraceSymbol, address: Option<usize>) -> StackFunction<'_> {
     StackFunction {
+        // `{:#}` leaves out the hash at the end of a Rust name, like `::h1a2b3c4d`.
         name: symbol.name().map_or(Cow::Borrowed(UNKNOWN), |name| {
             Cow::Owned(format!("{name:#}"))
         }),
@@ -139,7 +142,8 @@ fn panic_start(functions: &[StackFunction<'_>]) -> usize {
         .map_or(0, |index| index + 1)
 }
 
-/// Whether a function is part of the standard library code that starts a panic.
+/// Returns whether a function is part of the standard library code that starts a
+/// panic.
 fn starts_panic(name: &str) -> bool {
     let path = without_type_prefix(name);
 
@@ -246,6 +250,7 @@ mod tests {
         assert!(frames.len() > 1);
         assert!(frames.iter().all(|frame| {
             let class = frame.class.as_deref().unwrap_or_default();
+
             !class.starts_with("backtrace::") && !class.starts_with("flareapp_backtrace::")
         }));
     }

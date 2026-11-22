@@ -1,18 +1,19 @@
-//! Reports the error that `main` returned. Used by `#[flareapp::main]`.
+//! Reports the error that `main` returned. `#[flareapp::main]` uses this module.
 //!
 //! Rust only promises `Debug` for the error type of `main`, but most errors have
 //! more to offer. The macro calls `.report()` on `&&&MainError(error)`, and Rust's
 //! method lookup picks the first [`ReportMainError`] implementation that fits the
 //! error type:
 //!
-//! 1. `Box<dyn Error>` and `anyhow::Error`, which don't implement `Error`
+//! 1. `Box<dyn Error>` and `anyhow::Error`, which do not implement `Error`
 //!    themselves.
 //! 2. Any type that implements `Error`.
 //! 3. Any other type, with its `Debug` text as the message.
 //!
 //! Each step is implemented for one less `&` than the step before. Rust tries the
 //! receiver with all three `&` first, then removes one at a time, so the most
-//! specific step that applies wins. This is known as "autoref specialization".
+//! specific step that applies wins. This trick is called "autoref
+//! specialization".
 
 use std::error::Error;
 use std::fmt::Debug;
@@ -29,7 +30,7 @@ pub trait ReportMainError {
     fn report(&self);
 }
 
-// Step 1: error types that don't implement `Error`, but hold one.
+// Step 1: error types that do not implement `Error`, but hold one.
 impl ReportMainError for &&MainError<'_, Box<dyn Error>> {
     #[track_caller]
     fn report(&self) {
@@ -52,8 +53,8 @@ impl ReportMainError for &&MainError<'_, anyhow::Error> {
     }
 }
 
-/// Reports a boxed error. Its type is hidden, so the class comes from
-/// [`erased_exception_class`].
+/// Reports a boxed error. The type of a boxed error is hidden, so the class comes
+/// from [`erased_exception_class`].
 #[track_caller]
 fn report_boxed(error: &(dyn Error + 'static)) {
     crate::report_error_with(error, |report| {
@@ -88,7 +89,7 @@ impl<E: Debug + ?Sized> ReportMainError for MainError<'_, E> {
     }
 }
 
-/// Reports the error that `main` returned. Used by `#[flareapp::main]`.
+/// Reports the error that `main` returned. `#[flareapp::main]` calls this macro.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __report_main_error {
@@ -125,8 +126,8 @@ mod tests {
         TRANSPORT.bodies("/v1/errors")
     }
 
-    /// The tests live in the `flareapp` crate, so their own frames are removed
-    /// too. What matters is that no frame of the reporting code is left.
+    /// Asserts that no frame of the reporting code is left in `frames`. The tests
+    /// live in the `flareapp` crate, so their own frames are removed too.
     fn assert_no_reporting_frames(frames: &Value) {
         for frame in frames.as_array().unwrap() {
             let method = frame["method"].as_str().unwrap_or_default();

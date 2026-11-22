@@ -1,8 +1,9 @@
 //! Sends sqlx queries to Flare as `query` spans, with the database they run on
 //! and the error when they fail.
 //!
-//! Wrap your sqlx pool in a [`Pool`], and run queries on it like on the sqlx
-//! pool. Transactions and connections from the wrapped pool are traced too:
+//! Wrap your sqlx pool in a [`Pool`], and run queries on the wrapper like on the
+//! sqlx pool. Queries in transactions and on connections from the wrapper also
+//! become `query` spans:
 //!
 //! ```no_run
 //! # #[cfg(feature = "sqlite")]
@@ -24,9 +25,10 @@
 //!
 //! Turn on a feature for each database you use: `postgres`, `mysql` or `sqlite`.
 //!
-//! Each query span gets, following OpenTelemetry:
+//! Each query span gets these attributes, with the names of OpenTelemetry:
 //!
-//! - `db.system.name`, like `postgresql`. Flare reads the SQL dialect from it.
+//! - `db.system.name`, like `postgresql`. Flare reads the SQL dialect from this
+//!   attribute.
 //! - `db.namespace`, the name of the database, and `server.address` and
 //!   `server.port`, from the connect options of the pool. SQLite has none of these.
 //! - `db.query.text`, the SQL, also used as the span name, and
@@ -34,7 +36,7 @@
 //! - On an error: the status Error, `error.type`, `db.response.status_code` for
 //!   errors of the database, and an `exception` event with the error message.
 //!
-//! The spans need the `flareapp-tracing` layer. Queries that don't run through
+//! The spans need the `flareapp-tracing` layer. Queries that do not run through
 //! a [`Pool`], like queries on `&mut *transaction` of a plain sqlx transaction,
 //! still become `query` spans from the log events of sqlx, without these
 //! attributes. See the `flareapp-tracing` docs.
@@ -52,11 +54,11 @@ use crate::database::DatabaseAttributes;
 pub use crate::database::TracedDatabase;
 use crate::query::QueryStream;
 
-/// A sqlx pool whose queries become `query` spans. Create it from a sqlx pool
-/// with `Pool::from`.
+/// A sqlx pool whose queries become `query` spans. Create the wrapper from a sqlx
+/// pool with `Pool::from`.
 ///
-/// Cloning it is cheap: the clones share the same connections, like clones of a
-/// sqlx pool.
+/// A clone of the wrapper is cheap, because the clones share the same
+/// connections, like clones of a sqlx pool.
 pub struct Pool<DB: Database> {
     pool: sqlx::Pool<DB>,
     database: Arc<DatabaseAttributes>,
@@ -71,7 +73,8 @@ impl<DB: TracedDatabase> From<sqlx::Pool<DB>> for Pool<DB> {
 }
 
 impl<DB: Database> Pool<DB> {
-    /// Takes a connection from the pool. Queries on it are traced.
+    /// Takes a connection from the pool. Queries on the returned
+    /// [`PoolConnection`] become `query` spans.
     ///
     /// # Errors
     ///
@@ -86,9 +89,9 @@ impl<DB: Database> Pool<DB> {
         })
     }
 
-    /// Starts a transaction on a connection from the pool. Queries in it are
-    /// traced. Dropping the transaction without [`Transaction::commit`] rolls it
-    /// back.
+    /// Starts a transaction on a connection from the pool. Queries in the
+    /// transaction become `query` spans. Dropping the transaction without
+    /// [`Transaction::commit`] rolls the transaction back.
     ///
     /// # Errors
     ///
@@ -103,13 +106,17 @@ impl<DB: Database> Pool<DB> {
         })
     }
 
-    /// Returns the sqlx pool, for what the wrapper doesn't offer, like
-    /// migrations or closing the pool. Queries on it are not traced by this crate.
+    /// Returns the wrapped sqlx pool. Use the sqlx pool for what the wrapper does
+    /// not offer, like migrations or closing the pool.
+    ///
+    /// Queries on the sqlx pool get a `query` span only from the sqlx event, without
+    /// the database attributes of this crate.
     pub fn inner(&self) -> &sqlx::Pool<DB> {
         &self.pool
     }
 }
 
+// `derive(Clone)` adds a `DB: Clone` bound, which the pool does not need.
 impl<DB: Database> Clone for Pool<DB> {
     fn clone(&self) -> Self {
         Self {
@@ -169,8 +176,8 @@ where
     }
 }
 
-/// A connection from a [`Pool`]. Queries on it become `query` spans. Dropping it
-/// gives the connection back to the pool.
+/// A connection from a [`Pool`]. Queries on this connection become `query` spans.
+/// Dropping the connection returns it to the pool.
 pub struct PoolConnection<DB: Database> {
     connection: sqlx::pool::PoolConnection<DB>,
     database: Arc<DatabaseAttributes>,
@@ -225,8 +232,9 @@ where
     }
 }
 
-/// A transaction from [`Pool::begin`]. Queries in it become `query` spans.
-/// Dropping it without [`Transaction::commit`] rolls it back.
+/// A transaction from [`Pool::begin`]. Queries in the transaction become `query`
+/// spans. Dropping the transaction without [`Transaction::commit`] rolls the
+/// transaction back.
 pub struct Transaction<DB: Database> {
     transaction: sqlx::Transaction<'static, DB>,
     database: Arc<DatabaseAttributes>,

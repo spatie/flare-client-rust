@@ -1,4 +1,5 @@
-//! Checks that the stack trace of a report starts at the function that made it.
+//! Checks that the stack trace of a report starts at the function that made the
+//! report.
 //!
 //! This is an integration test, so its crate is not an internal Flare crate and
 //! its frames are kept.
@@ -10,7 +11,8 @@ use serde_json::Value;
 use flareapp::Level;
 use flareapp_core::test_support;
 
-/// Runs `report` with Flare started, and returns the stack trace of the report.
+/// Runs `report` with the Flare client started, and returns the stack trace of
+/// the report.
 fn stack_trace_of<F: FnOnce()>(report: F) -> Value {
     let transport = test_support::run_with(flareapp::config!().api_key("secret"), report);
 
@@ -56,7 +58,8 @@ fn report_message_starts_at_the_calling_function() {
     assert_starts_at(&stack_trace_of(report_a_message), "report_a_message");
 }
 
-/// Reads an address in the format that Flare sends it, like `0x100bb1070`.
+/// Reads an address in the format that the Flare client sends, like
+/// `0x100bb1070`.
 fn parse_address(address: &Value) -> Option<u64> {
     let digits = address.as_str()?.strip_prefix("0x")?;
 
@@ -82,7 +85,7 @@ fn frames_send_their_address() {
 }
 
 /// A binary on Linux only has a debug ID when the linker wrote a build ID, so this
-/// test doesn't run there.
+/// test does not run there.
 #[test]
 #[cfg(target_os = "macos")]
 fn every_address_is_inside_a_debug_image() {

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use flareapp_core::{Frame, crate_folder, is_application_file, is_dependency};
 
-/// The file or function of a frame when it isn't known.
+/// The file or function of a frame when it is not known.
 pub(crate) const UNKNOWN: &str = "<unknown>";
 
 /// Function name prefixes of standard library frames that capture the stack trace
@@ -115,14 +115,18 @@ pub(crate) fn with_location_on_top(mut frames: Vec<Frame>, location: Frame) -> V
     frames
 }
 
-/// Whether a frame points at the same line as the report location. Debug info has
-/// full paths. The report location only has one when the workspace root is known,
-/// and stays relative without it, like `src/main.rs`, so only the end of the path
-/// has to match.
+/// Returns whether `frame` points at the same file and line as the report
+/// location. Frames from debug info have full paths. The report location has a
+/// full path only when the workspace root is known, and a relative path like
+/// `src/main.rs` without it. So only the end of the path must match.
 pub(crate) fn is_same_place(frame: &Frame, location: &Frame) -> bool {
     frame.line_number == location.line_number && Path::new(&frame.file).ends_with(&location.file)
 }
 
+/// Returns whether a function belongs to the code that captured the stack trace
+/// or made the report: the panic and backtrace code of the standard library, the
+/// `backtrace` crate, `anyhow`, or a Flare crate. [`FrameBuilder::frames`] removes
+/// these functions from the top of the stack.
 fn is_internal(name: &str, file: Option<&Path>) -> bool {
     let path = without_type_prefix(name);
 
@@ -136,7 +140,7 @@ fn is_internal(name: &str, file: Option<&Path>) -> bool {
 }
 
 /// Splits a function name into the part before the last `::` and the function
-/// itself. `::` inside `<…>` doesn't count, and generic arguments like
+/// itself. `::` inside `<…>` does not count, and generic arguments like
 /// `create::<Order>` stay with the function.
 fn split_name(name: &str) -> (Option<&str>, &str) {
     let mut depth = 0_i32;
@@ -147,7 +151,7 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
     while let Some((index, character)) = characters.next() {
         match character {
             '<' => depth += 1,
-            // The `>` of `->` in a function type doesn't close a `<`.
+            // The `>` of `->` in a function type does not close a `<`.
             '>' if previous != '-' => depth -= 1,
             ':' if depth == 0 && characters.peek().is_some_and(|(_, next)| *next == ':') => {
                 separators.push(index);
@@ -173,9 +177,9 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// Whether `file` is part of a dependency that captures stack traces, like the
-/// `backtrace` crate or Flare itself. Builds with `debug = "line-tables-only"`
-/// need this, because their function names have no module path.
+/// Returns whether `file` belongs to a dependency in [`INTERNAL_CRATES`], like the
+/// `backtrace` crate or a Flare crate. Builds with `debug = "line-tables-only"`
+/// need this check, because their function names have no module path.
 fn is_internal_file(file: &Path) -> bool {
     is_dependency(file)
         && crate_folder(file)
@@ -196,10 +200,11 @@ pub(crate) fn without_type_prefix(name: &str) -> &str {
     name.trim_start_matches(['<', '&'])
 }
 
-/// Decides whether a frame is your code. The file decides first: code in the
-/// standard library, in a dependency or in the Flare client isn't, even when it
-/// runs a trait method for one of your types. Only a dependency that you marked
-/// with `Config::app_crate` is. Without a file, the crate name decides.
+/// Returns whether a frame is application code. The file decides first. Code in
+/// the standard library, in a dependency or in the Flare client is not application
+/// code, also when that code runs a trait method for a type of the app. Only a
+/// dependency that the app marked with `Config::app_crate` is application code.
+/// Without a file, the crate name decides.
 fn is_application_frame(name: &str, file: Option<&Path>, app_crates: &[String]) -> bool {
     if let Some(file) = file {
         return is_application_file(file, app_crates);

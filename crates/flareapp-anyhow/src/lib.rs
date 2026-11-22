@@ -1,7 +1,8 @@
 //! Reports `anyhow` errors to Flare.
 //!
-//! `anyhow::Error` doesn't implement `std::error::Error`, so
-//! `flareapp::report_error` can't take it. Use [`report`] instead:
+//! `anyhow::Error` does not implement `std::error::Error`, so
+//! `flareapp::report_error` cannot take an `anyhow::Error`. Use [`report`]
+//! instead:
 //!
 //! ```no_run
 //! fn load_config() -> anyhow::Result<String> {
@@ -19,11 +20,12 @@
 //!   output, like a struct or enum variant name, or `reqwest::Error`. A
 //!   `std::io::Error` gets its type name. `anyhow!("…")` errors have no type,
 //!   so they get `anyhow::Error`.
-//! - **Stack trace**: the one `anyhow` captured where the error was created. `anyhow`
-//!   only captures it when `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` is set;
-//!   otherwise the stack trace is taken where the error is reported. It is also
-//!   taken there for a stripped binary, because the one from `anyhow` has no files
-//!   and no addresses that Flare can resolve.
+//! - **Stack trace**: the stack trace that `anyhow` captured where the error was
+//!   created. `anyhow` captures a stack trace only when `RUST_BACKTRACE` or
+//!   `RUST_LIB_BACKTRACE` is set. Without one, this crate captures the stack trace
+//!   where you report the error. This crate also captures a new stack trace for a
+//!   stripped binary, because the text from `anyhow` then has no files. That text
+//!   also never has addresses that Flare can resolve.
 
 use std::backtrace::BacktraceStatus;
 use std::panic::Location;
@@ -32,14 +34,26 @@ use flareapp_core::{Report, ReportId, erased_exception_class};
 
 /// Reports an `anyhow::Error`.
 ///
-/// Returns the tracking id of the report, or `None` when Flare is disabled or
-/// `before_send` dropped the report.
+/// Returns the tracking id of the report, or `None` when the Flare client is
+/// disabled or `before_send` dropped the report.
 #[track_caller]
 pub fn report(error: &anyhow::Error) -> Option<ReportId> {
     report_with(error, |_| {})
 }
 
 /// Reports an `anyhow::Error`, and lets you change the report before it is sent.
+///
+/// Returns the tracking id of the report, or `None` when the Flare client is
+/// disabled or `before_send` dropped the report.
+///
+/// # Examples
+///
+/// ```no_run
+/// # let error = anyhow::anyhow!("timeout");
+/// flareapp_anyhow::report_with(&error, |report| {
+///     report.set_context("payment", serde_json::json!({ "provider": "mollie" }));
+/// });
+/// ```
 #[track_caller]
 pub fn report_with<F: FnOnce(&mut Report)>(
     error: &anyhow::Error,

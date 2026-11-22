@@ -1,17 +1,18 @@
-//! What the Flare web integrations share: the request data that goes on the
-//! scope of a request, and the root span of a request.
+//! Builds the request data and the root span that the Flare web integrations
+//! send for each request.
 //!
 //! `flareapp-tower` and `flareapp-actix` use this crate, so both send the same
-//! attributes. Applications don't need it.
+//! attributes. Apps do not need this crate.
 //!
-//! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
+//! This crate redacts sensitive headers: `Authorization`, `Cookie`, `Set-Cookie`,
 //! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`. When
 //! [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on,
-//! headers that hold the IP address of the client are redacted too, like
-//! `X-Forwarded-For`.
+//! this crate also redacts the headers that hold the IP address of the client,
+//! like `X-Forwarded-For`.
 //!
-//! URLs are redacted as OpenTelemetry asks: the user name and password, and the
-//! values of signed URL parameters, like `X-Amz-Signature`. See [`redact_url`].
+//! This crate also redacts URLs as OpenTelemetry asks: the user name, the
+//! password, and the values of signed URL parameters, like `X-Amz-Signature`. See
+//! [`redact_url`].
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -25,7 +26,7 @@ use flareapp_otlp::{AnyValue, ArrayValue};
 use flareapp_tracing::SpanExt;
 
 /// Headers whose values are always redacted. The list has the same defaults as
-/// the PHP client.
+/// the Flare PHP client.
 const REDACTED_HEADERS: &[&str] = &[
     "authorization",
     "cookie",
@@ -35,8 +36,8 @@ const REDACTED_HEADERS: &[&str] = &[
     "x-xsrf-token",
 ];
 
-/// Headers that proxies use to pass on the IP address of the client. They are
-/// redacted when
+/// Headers that proxies use to pass on the IP address of the client.
+/// [`redact_headers`] redacts these headers when
 /// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on.
 const CLIENT_IP_HEADERS: &[&str] = &[
     "forwarded",
@@ -49,7 +50,7 @@ const CLIENT_IP_HEADERS: &[&str] = &[
 ];
 
 /// URL parameters whose values are redacted: the signatures and credentials of
-/// signed URLs, like the presigned URLs of S3. The list of OpenTelemetry.
+/// signed URLs, like the presigned URLs of S3. OpenTelemetry defines this list.
 const REDACTED_QUERY_KEYS: &[&str] = &[
     "X-Amz-Signature",
     "X-Amz-Credential",
@@ -70,8 +71,8 @@ const REDACTED: &str = "REDACTED";
 /// OpenTelemetry, which asks for [`REDACTED`] in `url.full`.
 const CENSORED: &str = "<CENSORED>";
 
-/// The parts of a request that Flare sends. A web integration reads them from
-/// its framework's request type.
+/// The parts of a request that the Flare client sends to Flare. A web integration
+/// reads these parts from the request type of its framework.
 ///
 /// # Examples
 ///
@@ -104,7 +105,7 @@ pub struct RequestDetails {
     pub path: String,
     /// The query string without the `?`, like `tab=orders`.
     pub query: Option<String>,
-    /// `http` or `https`.
+    /// The URL scheme, `http` or `https`.
     pub scheme: String,
     /// The host, from the URL or the `Host` header.
     pub host: Option<String>,
@@ -153,7 +154,7 @@ impl RedactedHeaders {
     }
 }
 
-/// The IP address of a client, as Flare sends it in `client.address`.
+/// The IP address of a client, as the Flare client sends it in `client.address`.
 ///
 /// Only [`client_address`] creates this type. That function returns `None` when
 /// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on,
@@ -211,7 +212,7 @@ impl RequestDetails {
     ///
     /// The name of the span is the method and the route, like `GET /users/{id}`.
     /// Without a route, the name is only the method. A name with the path, like
-    /// `GET /users/7`, would give each user a separate span name. An unknown
+    /// `GET /users/7`, gives each user a separate span name. An unknown
     /// method, like `PURGE`, becomes `HTTP` in the name and `_OTHER` in
     /// `http.request.method`, as OpenTelemetry asks. `http.request.method_original`
     /// then has the real method. See [`known_method`].
@@ -321,8 +322,8 @@ impl RequestDetails {
 pub const OTHER: &str = "_OTHER";
 
 /// Returns the method as OpenTelemetry names it: one of the methods of RFC 9110,
-/// `PATCH` from RFC 5789, `QUERY`, or [`OTHER`]. Custom methods would make many
-/// span names.
+/// `PATCH` from RFC 5789, `QUERY`, or [`OTHER`]. Each custom method becomes
+/// [`OTHER`], so that custom methods do not make many span names.
 pub fn known_method(method: &str) -> &str {
     match method {
         "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH"
@@ -333,10 +334,10 @@ pub fn known_method(method: &str) -> &str {
 
 /// Returns the IP address of a client for [`RequestDetails::client_address`].
 ///
-/// Returns `None` when Flare isn't running, or when
+/// Returns `None` when the Flare client is not running, or when
 /// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on.
-/// An IPv4 address that the server got as an IPv6 address, like
-/// `::ffff:192.0.2.1`, is sent as IPv4.
+/// An IPv4 address in IPv6 form, like `::ffff:192.0.2.1`, becomes the plain IPv4
+/// address `192.0.2.1`.
 pub fn client_address(ip: IpAddr) -> Option<ClientAddress> {
     let client = flareapp_core::current()?;
     if client.censors_client_ips() {
@@ -360,11 +361,25 @@ pub fn record_failure(span: &Span) {
     span.record("otel.status_code", "error");
 }
 
-/// Returns all headers, with sensitive values redacted. The value of a sensitive
-/// header becomes `<CENSORED>`. A header that appears more than once is joined
-/// with `, `.
+/// Returns all headers, with the sensitive values redacted. The value of a
+/// sensitive header becomes `<CENSORED>`. The crate docs list the sensitive
+/// headers. A header that appears more than once is joined with `, `.
 ///
 /// The names must be lowercase, which is how the `http` crate stores them.
+///
+/// # Examples
+///
+/// ```
+/// let headers = flareapp_web::redact_headers([
+///     ("authorization", b"Bearer secret".as_slice()),
+///     ("accept", b"text/html".as_slice()),
+///     ("accept", b"application/json".as_slice()),
+/// ]);
+///
+/// let headers = format!("{headers:?}");
+/// assert!(headers.contains(r#""authorization": "<CENSORED>""#));
+/// assert!(headers.contains(r#""accept": "text/html, application/json""#));
+/// ```
 pub fn redact_headers<'a, I>(headers: I) -> RedactedHeaders
 where
     I: IntoIterator<Item = (&'a str, &'a [u8])>,
@@ -407,12 +422,16 @@ fn header_text(value: &[u8]) -> Option<String> {
     is_visible.then(|| text.to_owned())
 }
 
-/// Returns `url` without its user name and password, and with the values of
-/// signed URL parameters replaced by `REDACTED`, as OpenTelemetry asks for
-/// `url.full`.
+/// Returns `url` with the user name, the password and the values of signed URL
+/// parameters replaced by `REDACTED`, as OpenTelemetry asks for `url.full`.
 ///
-/// `https://me:secret@shop.test/a?X-Amz-Signature=abc&page=2` becomes
-/// `https://REDACTED:REDACTED@shop.test/a?X-Amz-Signature=REDACTED&page=2`.
+/// # Examples
+///
+/// ```
+/// let url = flareapp_web::redact_url("https://me:secret@shop.test/a?X-Amz-Signature=abc&page=2");
+///
+/// assert_eq!(url, "https://REDACTED:REDACTED@shop.test/a?X-Amz-Signature=REDACTED&page=2");
+/// ```
 pub fn redact_url(url: &str) -> String {
     let (url, fragment) = match url.split_once('#') {
         Some((url, fragment)) => (url, Some(fragment)),
@@ -436,8 +455,8 @@ pub fn redact_url(url: &str) -> String {
     redacted
 }
 
-/// Redacts the user name and password in `start`, the part of a URL before the
-/// `?`.
+/// Returns `start` with the user name and password replaced by `REDACTED`.
+/// `start` is the part of a URL before the `?`.
 fn redact_user_info(start: &str) -> String {
     let Some((scheme, rest)) = start.split_once("://") else {
         return start.to_owned();
@@ -457,9 +476,16 @@ fn redact_user_info(start: &str) -> String {
     format!("{scheme}://{user_info}@{host}{path}")
 }
 
-/// Returns a query string, without the `?`, with the values of signed URL
-/// parameters replaced by `REDACTED`. The names match exactly, as OpenTelemetry
-/// asks.
+/// Returns `query`, a query string without the `?`, with the values of signed URL
+/// parameters replaced by `REDACTED`. Parameter names are case-sensitive, as
+/// OpenTelemetry asks.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(flareapp_web::redact_query("sig=abc&page=2"), "sig=REDACTED&page=2");
+/// assert_eq!(flareapp_web::redact_query("SIG=abc&page=2"), "SIG=abc&page=2");
+/// ```
 pub fn redact_query(query: &str) -> String {
     let has_signed_parameter = query
         .split('&')

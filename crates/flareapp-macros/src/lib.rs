@@ -1,5 +1,5 @@
-//! The `#[flareapp::main]` attribute. Use it through the `flareapp` crate, which
-//! re-exports it.
+//! Defines the `#[flareapp::main]` attribute. Use the attribute through the
+//! `flareapp` crate, which re-exports it.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -11,7 +11,30 @@ use syn::{Block, ItemFn, Lit, LitBool, LitStr, Path, ReturnType, Signature, Type
 /// The arguments the attribute accepts, for error messages.
 const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
 
-/// Starts Flare at the beginning of `main` and keeps it running until `main` ends.
+/// Starts the Flare client at the start of `main`, and keeps the client running
+/// until `main` ends.
+///
+/// - The configuration comes from the environment variables or the `.env` file
+///   (see `flareapp::Config::new`), the name and version of your crate, and these
+///   arguments, each at most once:
+///   - `environment = "production"`
+///   - `traces_sample_rate = 0.1`
+///   - `debug = true`
+///   - `config = my_config`: a function `fn my_config() -> flareapp::Config` that
+///     returns the starting configuration. Use a function for settings that need
+///     code. Start the function body with `flareapp::config!()`.
+///   - `crate = "path"`: the path to the `flareapp` crate, when you renamed it.
+/// - If `main` returns an `Err`, the macro reports the error before the program
+///   exits. The error is still returned, so Rust still prints the error.
+///   - The macro reports the error when the return type is named `Result`, like
+///     `Result<(), E>`, `io::Result<()>` or `anyhow::Result<()>`.
+///   - The macro does not see through an alias with another name, like
+///     `type AppResult = Result<(), E>`. With `fn main() -> AppResult`, an `Err`
+///     is not reported.
+/// - The attribute works on `async fn main` together with `#[tokio::main]`, in
+///   either order.
+///
+/// # Examples
 ///
 /// ```no_run
 /// # fn run_app() -> Result<(), Box<dyn std::error::Error>> { Ok(()) }
@@ -21,25 +44,6 @@ const ARGUMENTS: &str = "environment, traces_sample_rate, debug, config, crate";
 ///     Ok(())
 /// }
 /// ```
-///
-/// - Configuration comes from the environment variables or the `.env` file (see
-///   `flareapp::Config::new`), the name and version of your crate, and these
-///   arguments, each at most once:
-///   - `environment = "production"`
-///   - `traces_sample_rate = 0.1`
-///   - `debug = true`
-///   - `config = my_config`: a function `fn my_config() -> flareapp::Config` that
-///     returns the starting config. Use it for settings that need code. Start it
-///     with `flareapp::config!()`.
-///   - `crate = "path"`: the path to the `flareapp` crate, when you renamed it.
-/// - When `main` returns `Result` and the result is an `Err`, the error is reported
-///   before the program exits. The error is still returned, so Rust prints it.
-///   - The macro reports the error when the return type is named `Result`, like
-///     `Result<(), E>`, `io::Result<()>` or `anyhow::Result<()>`.
-///   - The macro does not see through an alias with another name, like
-///     `type AppResult = Result<(), E>`. With `fn main() -> AppResult`, an `Err`
-///     is not reported.
-/// - Works on `async fn main` together with `#[tokio::main]`, in either order.
 #[proc_macro_attribute]
 pub fn main(arguments: TokenStream, item: TokenStream) -> TokenStream {
     let original = TokenStream2::from(item.clone());
@@ -53,8 +57,8 @@ pub fn main(arguments: TokenStream, item: TokenStream) -> TokenStream {
 
     match expanded {
         Ok(tokens) => tokens.into(),
-        // Keep the function, so the compiler shows only our error, not a second one
-        // about a missing `main`.
+        // Keep the function, so that the compiler shows only the error of this
+        // macro, and no second error about a missing `main`.
         Err(error) => {
             let mut tokens = error.into_compile_error();
             tokens.extend(original);
@@ -98,7 +102,7 @@ impl Options {
 }
 
 /// Stores `value` in `slot`. Fails when the attribute sets the same argument
-/// twice, because the last value would otherwise win without a warning.
+/// twice. Without this check, the last value wins without a warning.
 fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta<'_>) -> syn::Result<()> {
     if slot.is_some() {
         let name = meta.path.to_token_stream().to_string();
@@ -159,7 +163,7 @@ fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
         .unwrap_or_else(|| syn::parse_quote!(::flareapp));
     let config = config_expression(options, &krate);
 
-    // `modifiers` only holds the unstable `default` keyword, which `main` can't use.
+    // `modifiers` only holds the unstable `default` keyword, which `main` cannot use.
     let ItemFn {
         attrs,
         vis,
@@ -175,12 +179,13 @@ fn expand(options: &Options, function: ItemFn) -> syn::Result<TokenStream2> {
     })
 }
 
-/// Returns the body of the new `main` function. The body starts Flare and runs the
-/// original body. When the function returns a `Result`, the body also reports an
-/// `Err`.
+/// Returns the body of the new `main` function. The body starts the Flare client
+/// and runs the original body. When the function returns a `Result`, the body also
+/// reports an `Err`.
 fn wrap_body(sig: &Signature, block: &Block, krate: &Path, config: &TokenStream2) -> TokenStream2 {
-    // Generated code gets macro hygiene: its names can't clash with the app's, and
-    // lints treat it as generated, so they only check the app's own code.
+    // With `Span::mixed_site()`, local names in the generated code, like `result`,
+    // cannot clash with names in the app. Lints also treat that code as generated
+    // and skip it.
     let span = Span::mixed_site();
 
     // Without a return type, the body can stay as it is.
@@ -193,10 +198,9 @@ fn wrap_body(sig: &Signature, block: &Block, krate: &Path, config: &TokenStream2
         };
     };
 
-    // With a return type, the body moves into a closure, so `return` and `?` keep
-    // working, and the result can be checked before it is returned. A closure, not
-    // an inner function, because lints like `clippy::unnecessary_wraps` would check
-    // an inner function as if the app had written it.
+    // The body moves into a closure, so `return` and `?` still work, and the code
+    // can check the result. Lints like `clippy::unnecessary_wraps` check an inner
+    // function as app code, but not a closure.
     let call = if sig.asyncness.is_some() {
         quote_spanned!(span=> (async move || -> #return_type #block)().await)
     } else {
@@ -220,8 +224,8 @@ fn wrap_body(sig: &Signature, block: &Block, krate: &Path, config: &TokenStream2
     }
 }
 
-/// Builds the config: the `config` function or `config!()`, with the attribute
-/// arguments on top.
+/// Returns the expression that builds the configuration: the `config` function
+/// or `config!()`, with the attribute arguments on top.
 fn config_expression(options: &Options, krate: &Path) -> TokenStream2 {
     let mut config = options
         .config

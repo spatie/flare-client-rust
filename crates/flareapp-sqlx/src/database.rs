@@ -1,13 +1,15 @@
-//! What a query span says about its database: the type, the name and the server.
-//! Each sqlx driver keeps these in its own connect options, so each supported
-//! driver has its own implementation of [`TracedDatabase`].
+//! Reads the database attributes of a query span from the connect options of a
+//! pool: the database system, the database name and the server.
+//!
+//! Each sqlx driver keeps these values in its own connect options, so each
+//! supported driver has its own implementation of [`TracedDatabase`].
 
 use sqlx::{Connection, Database};
 
 /// The database that a pool connects to, as OpenTelemetry attributes.
 ///
-/// Public only because the sealed trait returns it: code outside this crate
-/// can't name it.
+/// This type is public only because the sealed trait returns it. Code outside
+/// this crate cannot name the type.
 #[derive(Debug)]
 pub struct DatabaseAttributes {
     /// `db.system.name`, like `postgresql`.
@@ -62,17 +64,18 @@ impl DatabaseAttributes {
 pub(crate) mod sealed {
     use super::{Connection, Database, DatabaseAttributes};
 
-    /// Reads the attributes of a database from its connect options. Sealed, so
-    /// only this crate decides which databases are supported.
+    /// A database whose attributes this crate reads from its connect options.
+    /// The trait is sealed, so only this crate decides which databases are
+    /// supported.
     pub trait Sealed: Database {
         /// Returns the attributes of the database that `options` connect to.
         fn attributes(options: &<Self::Connection as Connection>::Options) -> DatabaseAttributes;
     }
 }
 
-/// A sqlx database that Flare can describe on its query spans: PostgreSQL,
-/// MySQL or SQLite. Turn on the `postgres`, `mysql` or `sqlite` feature for each
-/// database you use.
+/// A sqlx database that the Flare client can describe on its query spans:
+/// PostgreSQL, MySQL or SQLite. Turn on the `postgres`, `mysql` or `sqlite`
+/// feature for each database you use.
 pub trait TracedDatabase: sealed::Sealed {}
 
 impl<DB: sealed::Sealed> TracedDatabase for DB {}
@@ -103,7 +106,8 @@ impl sealed::Sealed for sqlx_mysql::MySql {
     }
 }
 
-// SQLite has no server, and its file name is no name of the database.
+// SQLite has no server. The file name of a SQLite database is not a database
+// name, so `db.namespace` stays empty.
 #[cfg(feature = "sqlite")]
 impl sealed::Sealed for sqlx_sqlite::Sqlite {
     fn attributes(_options: &sqlx_sqlite::SqliteConnectOptions) -> DatabaseAttributes {
