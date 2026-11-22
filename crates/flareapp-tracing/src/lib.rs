@@ -275,23 +275,28 @@ where
             return;
         };
 
-        let parent = span
+        let traced_ancestor = span
             .scope()
             .skip(1)
             .find(|ancestor| self.is_traced(ancestor.metadata()));
-        let parent = match parent {
-            Some(parent) => match parent.extensions().get::<SpanData>() {
-                Some(parent_data) => Some(parent_data.as_parent()),
-                None => return,
-            },
-            None => None,
-        };
 
         // Recording the fields runs app code, like a `Display` impl that logs or
-        // panics. Logs and the panic hook lock spans too, so no span is locked here.
-        let data = match &parent {
-            Some(parent) => SpanData::child(parent, attributes),
+        // panics. Logs and the panic hook lock spans too, so no span is locked
+        // while `root` or `child` records the fields.
+        let data = match traced_ancestor {
             None => SpanData::root(attributes, sample_rate),
+            Some(ancestor) => {
+                // A traced ancestor without data started while tracing was off.
+                // Its children stay out of traces too, and start no new trace.
+                let Some(parent) = ancestor
+                    .extensions()
+                    .get::<SpanData>()
+                    .map(SpanData::as_parent)
+                else {
+                    return;
+                };
+                SpanData::child(&parent, attributes)
+            }
         };
 
         // `insert` panics when the span already has data, and the span has data
