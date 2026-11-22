@@ -22,7 +22,7 @@ use crate::worker::{FlushWaiter, Log, Message, Worker};
 ///
 /// [`init`] stores the client here, and public functions like [`flush`] read it
 /// from here. It is `None` before `init` runs, after the [`Guard`] is dropped,
-/// and when Flare is disabled.
+/// and when the Flare client is disabled.
 static CLIENT: RwLock<Option<Arc<Client>>> = RwLock::new(None);
 
 /// A function that sees every report before it is queued. See
@@ -32,7 +32,8 @@ static REPORT_LISTENER: OnceLock<fn(&Report)> = OnceLock::new();
 /// Sets a function that sees every report on the thread that made it, just before
 /// the report is queued. Only the first call has an effect.
 ///
-/// The `tracing` integration uses this to add the error to the current span.
+/// The `tracing` integration uses this function to add the error to the current
+/// span.
 pub fn set_report_listener(listener: fn(&Report)) {
     let _ = REPORT_LISTENER.set(listener);
 }
@@ -54,7 +55,7 @@ thread_local! {
 /// queue, groups them into batches and sends them to Flare.
 ///
 /// Applications use [`init`], which creates the global client. Integrations get
-/// it with [`current`].
+/// the global client with [`current`].
 pub struct Client {
     sender: SyncSender<Message>,
     debug: bool,
@@ -65,7 +66,8 @@ pub struct Client {
     workspace_root: Option<String>,
     traces_sample_rate: f64,
     censor_client_ips: bool,
-    /// The resource has a framework, from the config or from [`Client::set_framework`].
+    /// `true` when the resource already has a framework, from the config or from an
+    /// earlier [`Client::set_framework`] call.
     has_framework: AtomicBool,
     worker: Mutex<Option<WorkerThread>>,
 }
@@ -74,7 +76,9 @@ pub struct Client {
 #[derive(Debug)]
 struct WorkerThread {
     handle: JoinHandle<()>,
-    /// Gets a message when the worker thread has finished.
+    /// Gets a message when the worker thread has finished. [`JoinHandle::join`]
+    /// has no timeout, so `close` waits on this channel with a timeout. `close`
+    /// joins the worker thread only after the worker thread has finished.
     stopped: Receiver<()>,
 }
 
@@ -207,14 +211,14 @@ impl Client {
     }
 
     /// Queues an error report and waits until it is sent, or until the shutdown
-    /// timeout has passed. When the queue is full, it waits for room instead of
-    /// dropping the report.
+    /// timeout has passed. When the queue is full, this function waits for room
+    /// and does not drop the report.
     ///
-    /// Returns `None` when the hook dropped the report, or when the queue had no
-    /// room before the timeout.
+    /// Returns `None` when the `before_send` hook dropped the report, or when the
+    /// queue had no room before the timeout.
     ///
-    /// The panic integration uses this: after a panic, the process may end right
-    /// away.
+    /// The panic integration uses this function, because the process can end
+    /// right after a panic.
     pub fn send_report_and_wait(&self, report: Report) -> Option<ReportId> {
         let deadline = later(Instant::now(), self.shutdown_timeout);
         let report = self.prepare_report(report)?;
@@ -230,8 +234,9 @@ impl Client {
         Some(id)
     }
 
-    /// Resolves the entry point of a report and adds the current scope to it, then
-    /// runs the `before_send` hook and the report listener. Returns `None` when the hook dropped the report.
+    /// Resolves the entry point and adds the current scope. Then runs the
+    /// `before_send` hook and the report listener. Returns `None` when the
+    /// `before_send` hook drops the report.
     fn prepare_report(&self, mut report: Report) -> Option<Report> {
         report.resolve_entry_point();
         report.attach(
@@ -269,8 +274,9 @@ impl Client {
         }
     }
 
-    /// Puts a message on the queue. The queue can be full, but the worker thread
-    /// empties it while it works, so this function tries again until `deadline`.
+    /// Puts a message on the queue. When the queue is full, this function tries
+    /// again every 5 ms until `deadline`. The worker thread takes messages off the
+    /// queue in the meantime.
     fn send_until(&self, mut message: Message, deadline: Instant) -> Result<(), QueueError> {
         loop {
             match self.sender.try_send(message) {
@@ -288,8 +294,9 @@ impl Client {
     /// `timeout` has passed. Returns `true` when nothing is left to send.
     ///
     /// Data that Flare refused, or that still failed after all retries, is dropped
-    /// and also counts as done. When the rest can only be retried after `timeout`,
-    /// this returns `false` right away.
+    /// and also counts as done. When the worker thread must wait longer than
+    /// `timeout` before the next retry, for example because of a `Retry-After`
+    /// header, this function returns `false` right away.
     pub fn flush(&self, timeout: Duration) -> bool {
         self.flush_until(later(Instant::now(), timeout))
             .unwrap_or(false)
@@ -313,8 +320,8 @@ impl Client {
     /// Sends everything that is still queued, then stops the worker thread.
     ///
     /// Waits at most `shutdown_timeout` in total. When the worker thread is still
-    /// busy after that, for example on a slow network, it is left to finish on
-    /// its own.
+    /// busy after that, for example on a slow network, this function stops
+    /// waiting, and the worker thread finishes on its own.
     fn close(&self) {
         let deadline = later(Instant::now(), self.shutdown_timeout);
 
@@ -374,13 +381,14 @@ impl fmt::Display for QueueError {
     }
 }
 
-/// Returns `true` on the worker thread. Integrations use this to skip their work
-/// there: waiting on the worker from the worker itself would hang.
+/// Returns `true` on the worker thread. Integrations use this function to skip
+/// their work on the worker thread, because the worker thread must not wait for
+/// itself.
 pub fn is_worker_thread() -> bool {
     IS_WORKER_THREAD.try_with(Cell::get).unwrap_or(false)
 }
 
-/// Returns the global client, or `None` when Flare isn't running.
+/// Returns the global client, or `None` when the Flare client is not running.
 pub fn current() -> Option<Arc<Client>> {
     read_client().clone()
 }
@@ -401,19 +409,21 @@ fn write_client() -> RwLockWriteGuard<'static, Option<Arc<Client>>> {
 
 /// Returns the global client, unless this is the worker thread.
 ///
-/// Integrations use this to capture data. The worker thread's HTTP client logs
-/// too, and capturing that would loop.
+/// Integrations use this function to capture data. The HTTP client on the worker
+/// thread also writes logs. If the Flare client captures those logs, each send
+/// creates new logs to send, without end.
 pub fn active_client() -> Option<Arc<Client>> {
     if is_worker_thread() { None } else { current() }
 }
 
-/// Starts Flare and returns a guard that keeps it running.
+/// Starts the Flare client and returns a guard that keeps it running.
 ///
-/// Without an API key, Flare stays disabled. All functions still work, but they
-/// do nothing.
+/// Without an API key, the Flare client stays disabled. All functions still work,
+/// but they do nothing. With [`Config::debug`] on, this function prints why the
+/// Flare client did not start.
 ///
 /// Keep the guard until your program ends. When the guard is dropped, it sends
-/// the queued data and stops Flare.
+/// the queued data and stops the Flare client.
 ///
 /// The config needs a [`Transport`](crate::Transport). The `flareapp` crate sets
 /// its default HTTP client before it calls this function.
@@ -437,27 +447,26 @@ pub fn init(config: Config) -> Guard {
 }
 
 /// Waits until all queued logs, spans and error reports are sent, or until
-/// `timeout` has passed.
+/// `timeout` has passed. Returns `true` when nothing is left to send.
 ///
-/// Returns `true` when nothing is left to send. Data that Flare refused, or that
-/// still failed after all retries, is dropped and also counts as done. When the
-/// rest can only be retried after `timeout`, it returns `false` right away. When
-/// Flare is disabled, nothing is queued, so it also returns `true`.
+/// When the Flare client is disabled, nothing is queued, so this function also
+/// returns `true`. [`Client::flush`] explains the other cases.
 pub fn flush(timeout: Duration) -> bool {
     current().is_none_or(|client| client.flush(timeout))
 }
 
-/// Keeps Flare running until it is dropped. [`init`] returns it.
+/// A handle that keeps the Flare client running. [`init`] returns the guard.
 ///
-/// When the guard is dropped, it sends the queued data, waiting at most
-/// [`Config::shutdown_timeout`], and then stops Flare.
+/// When you drop the guard, the guard sends the queued data and stops the Flare
+/// client. The guard waits at most [`Config::shutdown_timeout`] for the data.
 #[must_use = "Flare stops when the guard is dropped; keep it with `let _flare = …`"]
 pub struct Guard {
     client: Option<Arc<Client>>,
 }
 
 impl Guard {
-    /// Returns `true` when Flare is running. Flare is disabled when no API key is set.
+    /// Returns `true` when the Flare client is running. The Flare client is
+    /// disabled when it did not start, for example without an API key.
     pub fn is_enabled(&self) -> bool {
         self.client.is_some()
     }
@@ -472,7 +481,8 @@ impl Drop for Guard {
         {
             let mut installed = write_client();
             // When `init` was called again, the global client is a newer one.
-            // Only remove the global client when it is still ours.
+            // Only remove the global client when it is still the client of this
+            // guard.
             if installed
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, &client))

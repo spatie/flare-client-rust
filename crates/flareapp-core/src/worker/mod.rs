@@ -3,8 +3,8 @@
 //!
 //! The application puts records on a queue and never waits for the network. The
 //! worker thread never sleeps either. When a request has to be tried again later,
-//! the worker writes down when that is allowed, and keeps taking new records from
-//! the queue in the meantime.
+//! the worker thread keeps the time when the next try is allowed. In the meantime,
+//! the worker thread keeps taking new records from the queue.
 //!
 //! - [`batcher`] holds the records that wait, and decides when a batch is due.
 //! - [`exporter`] turns a batch into an HTTP request and sends it.
@@ -34,7 +34,8 @@ use crate::transport::Transport;
 /// How long the worker thread waits for a message when it has nothing else to do.
 const IDLE_WAIT: Duration = Duration::from_secs(3600);
 
-/// Adds a record to `batcher`, and prints a warning when that dropped the oldest one.
+/// Adds `record` to `batcher`. Prints a warning when the batcher was full and
+/// dropped its oldest record.
 fn enqueue<T: Batchable>(batcher: &mut Batcher<T>, record: T, now: Instant, debug: bool) {
     if !batcher.push(record, now) {
         flare_debug!(
@@ -52,22 +53,31 @@ pub(crate) enum Message {
     Log(Log),
     /// All finished spans of one trace.
     Trace(Vec<Span>),
-    /// An error report to send. The worker resolves its stack trace first.
+    /// An error report to send. The worker thread resolves its stack trace first.
     Report(Box<Report>),
     /// Adds the framework to the resource: its name, and its version when known.
     Framework(String, Option<String>),
-    /// Asks the worker to send everything that was queued before it now. The
-    /// worker sends `true` on `flushed_sender` when that is sent, and `false`
-    /// when the rest can only be retried after `deadline`. It gives up when
-    /// `deadline` has passed.
+    /// Asks the worker thread to send, right away, every record that was queued
+    /// before this message. The worker thread answers the [`FlushWaiter`] when
+    /// those records are sent, or when they can only be retried at or after its
+    /// deadline.
     Flush(FlushWaiter),
     /// Stops the worker thread. Records that still wait are dropped.
     Shutdown,
 }
 
-/// A caller of `flush` that waits for the worker thread to send everything.
+/// A flush that a caller waits for, like a call of
+/// [`Client::flush`](crate::Client::flush).
 pub(crate) struct FlushWaiter {
+    /// The channel for the answer. The worker thread sends `true` when all
+    /// flushed records are sent. It sends `false` when the records that are left
+    /// can only be retried at or after `deadline`.
+    ///
+    /// Records that Flare refused, or that failed after all retries, are dropped
+    /// and count as sent.
     pub(crate) flushed_sender: SyncSender<bool>,
+    /// When the caller stops waiting. After this time, the worker thread drops the
+    /// waiter without an answer.
     pub(crate) deadline: Instant,
 }
 
@@ -119,9 +129,10 @@ impl Worker {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
 
-            // Also take the other messages that wait, so an error report isn't stuck
-            // behind a long line of logs. At most one full queue, so an app that
-            // keeps logging can't stop the worker from sending.
+            // Also take the other messages that wait now, so an error report does
+            // not wait behind a long line of logs. Take at most one full queue, so
+            // an app that logs without a pause cannot keep the worker thread from
+            // sending.
             let now = Instant::now();
             let waiting = messages.try_iter().take(self.queue_capacity);
             for message in first.into_iter().chain(waiting) {
@@ -130,7 +141,7 @@ impl Worker {
                 }
             }
 
-            // Reports first: after a panic, the process may end soon.
+            // Send the reports first, because the process can end soon after a panic.
             self.exporter.send_due(&mut self.reports, now);
             self.exporter.send_due(&mut self.logs, now);
             self.exporter.send_due(&mut self.traces, now);
@@ -160,7 +171,8 @@ impl Worker {
     }
 
     /// Returns the next time the worker thread has something to do: send a batch,
-    /// or give up on a flush. `None` means it only has to wait for the next message.
+    /// or give up on a flush. `None` means that the worker thread only waits for
+    /// the next message.
     fn next_wake(&self) -> Option<Instant> {
         [
             self.logs.next_send_at(),
@@ -176,9 +188,9 @@ impl Worker {
         .min()
     }
 
-    /// Tells the flush callers when their records are sent, or when nothing more
-    /// can be sent before their deadline. Callers whose deadline has passed are
-    /// forgotten.
+    /// Answers each flush waiter whose records are sent, or whose records that are
+    /// left can only be retried at or after its deadline. Drops the waiters whose
+    /// deadline has passed, without an answer.
     fn answer_flush_waiters(&mut self, now: Instant) {
         let sent_all =
             self.logs.is_flushed() && self.traces.is_flushed() && self.reports.is_flushed();
@@ -190,7 +202,8 @@ impl Worker {
                 && self.reports.is_flush_done_by(deadline);
 
             if done {
-                // The caller may have stopped waiting already. That is fine.
+                // The caller can stop waiting before the answer arrives. The answer
+                // is then lost, and that is fine.
                 let _ = waiter.flushed_sender.try_send(sent_all);
                 return false;
             }
