@@ -209,7 +209,7 @@ where
     E: Error + ?Sized,
     F: FnOnce(&mut Report),
 {
-    report_with_frames(|location| Report::from_error(error, location), configure)
+    capture_and_send(|location| Report::from_error(error, location), configure)
 }
 
 /// Reports a message, like a log line that needs attention.
@@ -218,7 +218,7 @@ where
 /// `before_send` dropped the report.
 #[track_caller]
 pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<ReportId> {
-    report_with_frames(
+    capture_and_send(
         |location| Report::from_message(message, level, location),
         |_| {},
     )
@@ -229,7 +229,7 @@ pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<Repor
 /// Every function that sends a report goes through here. `make_report` only runs
 /// when Flare is enabled, and gets the place where the public function was called.
 #[track_caller]
-fn report_with_frames<M, C>(make_report: M, configure: C) -> Option<ReportId>
+fn capture_and_send<M, C>(make_report: M, configure: C) -> Option<ReportId>
 where
     M: FnOnce(&'static Location<'static>) -> Report,
     C: FnOnce(&mut Report),

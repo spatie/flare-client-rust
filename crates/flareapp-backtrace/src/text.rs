@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn only_the_top_of_the_stack_is_removed() {
-        let text = "   0: flareapp::report_with_frames
+        let text = "   0: flareapp::capture_and_send
    1: my_app::main
    2: flareapp::report_error
 ";
