@@ -1039,6 +1039,42 @@ fn otel_status_code_sets_the_span_status() {
 }
 
 #[test]
+fn a_status_description_is_not_sent_without_an_error_status() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _checkout = tracing::info_span!(
+            "checkout",
+            otel.status_code = "ok",
+            otel.status_description = "the order is paid",
+        )
+        .entered();
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(
+        span_named(&spans, "checkout")["status"].get("message"),
+        None
+    );
+}
+
+#[test]
+fn a_status_description_is_sent_with_an_error_status() {
+    let recorder = run_traced(1.0, layer(), || {
+        let _checkout = tracing::info_span!(
+            "checkout",
+            otel.status_code = "error",
+            otel.status_description = "the card was declined",
+        )
+        .entered();
+    });
+
+    let spans = spans(&recorder);
+    assert_eq!(
+        span_named(&spans, "checkout")["status"]["message"],
+        "the card was declined"
+    );
+}
+
+#[test]
 fn server_spans_with_a_method_are_requests() {
     assert_eq!(
         attribute(&otel_request_span(), "flare.span_type"),

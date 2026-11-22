@@ -49,7 +49,8 @@ impl Serialize for StatusCode {
 /// The status of a span, with an optional message that explains an error.
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Status {
-    /// Explains what went wrong. Only used with [`StatusCode::Error`].
+    /// Explains what went wrong. Set it only with [`StatusCode::Error`], because
+    /// OpenTelemetry ignores it with other codes. The encoders do not check this.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Whether the operation succeeded.

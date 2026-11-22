@@ -379,6 +379,10 @@ impl Recording {
         {
             self.set_attribute("process.command", self.span.name.to_string());
         }
+        // OpenTelemetry allows a status description only with an error status.
+        if self.span.status.code != StatusCode::Error {
+            self.span.status.message = None;
+        }
 
         self.span
     }
