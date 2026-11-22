@@ -1,6 +1,6 @@
 //! A small axum app to try the Flare client by hand.
 //!
-//! Each route triggers one SDK feature.
+//! Each route tries one feature of the Flare client.
 
 use std::error::Error;
 use std::fmt;
@@ -22,9 +22,10 @@ use tracing_subscriber::prelude::*;
 use flareapp::sqlx::Pool;
 use flareapp::{Level, User};
 
-/// Loads `playgrounds/axum/.env` before Flare reads its `FLARE_*` variables.
+/// Loads `playgrounds/axum/.env` before the Flare client reads its `FLARE_*`
+/// variables.
 fn flare_config() -> flareapp::Config {
-    // `.env` is optional: the variables may also come from the shell.
+    // `.env` is optional, because the variables can also come from the shell.
     let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
 
     flareapp::config!()
@@ -68,7 +69,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     tracing::info!("listening on http://127.0.0.1:3000");
 
-    // Connect info gives the client IP to Flare.
+    // `into_make_service_with_connect_info` puts the client address in each
+    // request. The Flare middleware sends that address as `client.address`.
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -82,15 +84,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// What the handlers share: an HTTP client for outgoing calls and the database.
+/// The state that all handlers share: an HTTP client for outgoing calls and the
+/// database.
 #[derive(Clone)]
 struct AppState {
     http: ClientWithMiddleware,
     database: Pool<Sqlite>,
 }
 
-/// Creates an in-memory SQLite database with two users. One connection, because
-/// every SQLite connection to `:memory:` has a database of its own.
+/// Creates an in-memory SQLite database with two users. The pool has one
+/// connection, because each SQLite connection to `:memory:` opens its own empty
+/// database.
 async fn database() -> Result<Pool<Sqlite>, sqlx::Error> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -110,7 +114,8 @@ async fn database() -> Result<Pool<Sqlite>, sqlx::Error> {
     Ok(Pool::from(pool))
 }
 
-/// An error type of this app, to show how Flare names exception classes.
+/// An error type of this app, to show how the Flare client names exception
+/// classes.
 #[derive(Debug)]
 struct PaymentFailed {
     order_id: u32,
@@ -242,8 +247,8 @@ async fn load_user(
     Ok((user, count))
 }
 
-/// A reqwest client that continues the trace in outgoing calls. Build it once:
-/// the client keeps a pool of connections.
+/// Creates a reqwest client that continues the trace in outgoing calls. Create
+/// the client only once, because the client keeps a pool of connections.
 fn traced_client() -> ClientWithMiddleware {
     reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
         .with(flareapp::reqwest::TracePropagation)

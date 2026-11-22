@@ -9,8 +9,9 @@ root="$(cd "$here/../.." && pwd)"
 # A target folder of its own, because this build uses other profile settings.
 target="$root/target/pipeline"
 build="$target/release/pipeline-playground"
-# Like a server: only the stripped binary. The SDK finds debug files next to the
-# binary and resolves frames itself, so they must not be in this folder.
+# This folder is like a server: it holds only the stripped binary. The Flare
+# client finds debug files next to the binary and resolves the frames itself, so
+# the debug files must not be in this folder.
 server="$target/server"
 bin="$server/pipeline-playground"
 

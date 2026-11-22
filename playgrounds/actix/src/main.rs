@@ -1,6 +1,6 @@
 //! A small actix-web app with sqlx to try the Flare client by hand.
 //!
-//! Each route triggers one SDK feature.
+//! Each route tries one feature of the Flare client.
 
 use std::error::Error;
 use std::fmt;
@@ -15,9 +15,10 @@ use tracing_subscriber::prelude::*;
 use flareapp::User;
 use flareapp::sqlx::Pool;
 
-/// Loads `playgrounds/actix/.env` before Flare reads its `FLARE_*` variables.
+/// Loads `playgrounds/actix/.env` before the Flare client reads its `FLARE_*`
+/// variables.
 fn flare_config() -> flareapp::Config {
-    // `.env` is optional: the variables may also come from the shell.
+    // `.env` is optional, because the variables can also come from the shell.
     let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
 
     flareapp::config!()
@@ -59,9 +60,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Creates an in-memory SQLite database with two users. One connection, because
-/// every SQLite connection to `:memory:` has a database of its own. The Flare pool
-/// adds the database and failed queries to the query spans.
+/// Creates an in-memory SQLite database with two users. The pool has one
+/// connection, because each SQLite connection to `:memory:` opens its own empty
+/// database. The Flare pool adds the database and failed queries to the query
+/// spans.
 async fn database() -> Result<Pool<Sqlite>, sqlx::Error> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -81,8 +83,8 @@ async fn database() -> Result<Pool<Sqlite>, sqlx::Error> {
     Ok(Pool::from(pool))
 }
 
-/// An error of this app. actix turns it into a 500 response, and the middleware
-/// reports it.
+/// An error of this app. actix turns this error into a 500 response, and the
+/// middleware reports the error.
 #[derive(Debug)]
 struct PaymentFailed {
     order_id: u32,
@@ -136,7 +138,8 @@ async fn load_user(
     Ok((user, count))
 }
 
-/// Returns an error, which the middleware reports because it becomes a 500.
+/// Returns an error. The error becomes a 500 response, so the middleware reports
+/// the error.
 async fn error() -> Result<HttpResponse, PaymentFailed> {
     Err(PaymentFailed { order_id: 7 })
 }
@@ -154,7 +157,9 @@ async fn panic() -> &'static str {
     "unreachable"
 }
 
-/// Runs a query on a table that doesn't exist. Its query span is marked as failed.
+/// Runs a query on a table that does not exist, so the query span is marked as
+/// failed. The handler still answers with 200, so the middleware sends no error
+/// report. The failure shows on the query span.
 async fn query_error(database: web::Data<Pool<Sqlite>>) -> HttpResponse {
     match sqlx::query("SELECT * FROM orders")
         .fetch_all(database.get_ref())
