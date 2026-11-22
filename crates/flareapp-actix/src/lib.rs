@@ -164,13 +164,13 @@ fn request_details(request: &ServiceRequest) -> RequestDetails {
         .uri()
         .path_and_query()
         .map_or("/", |path_and_query| path_and_query.as_str());
-    let query = request.query_string();
+    let query = request.uri().query().filter(|query| !query.is_empty());
 
     let mut details = RequestDetails {
         method: request.method().as_str().to_owned(),
         url: format!("{scheme}://{host}{path_and_query}"),
         path: request.path().to_owned(),
-        query: (!query.is_empty()).then(|| query.to_owned()),
+        query: query.map(str::to_owned),
         scheme,
         host: Some(host),
         route: request.match_pattern(),

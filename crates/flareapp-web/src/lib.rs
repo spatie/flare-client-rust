@@ -331,8 +331,11 @@ pub fn known_method(method: &str) -> &str {
 /// `::ffff:192.0.2.1`, is sent as IPv4.
 pub fn client_address(ip: IpAddr) -> Option<ClientAddress> {
     let client = flareapp_core::current()?;
+    if client.censors_client_ips() {
+        return None;
+    }
 
-    (!client.censors_client_ips()).then(|| ClientAddress(ip.to_canonical().to_string()))
+    Some(ClientAddress(ip.to_canonical().to_string()))
 }
 
 /// Records the response status on a request span. A 5xx status marks the span as
@@ -432,18 +435,17 @@ fn redact_user_info(start: &str) -> String {
     };
     let authority_end = rest.find('/').unwrap_or(rest.len());
     let (authority, path) = rest.split_at(authority_end);
+    let Some((user_info, host)) = authority.rsplit_once('@') else {
+        return start.to_owned();
+    };
 
-    match authority.rsplit_once('@') {
-        Some((user_info, host)) => {
-            let user_info = if user_info.contains(':') {
-                "REDACTED:REDACTED"
-            } else {
-                REDACTED
-            };
-            format!("{scheme}://{user_info}@{host}{path}")
-        }
-        None => start.to_owned(),
-    }
+    let user_info = if user_info.contains(':') {
+        "REDACTED:REDACTED"
+    } else {
+        REDACTED
+    };
+
+    format!("{scheme}://{user_info}@{host}{path}")
 }
 
 /// Returns a query string, without the `?`, with the values of signed URL

@@ -143,6 +143,13 @@ fn reports_get_the_request_data() {
 }
 
 #[test]
+fn reports_of_a_url_with_an_empty_query_have_no_query() {
+    let attributes = report_attributes("/users/7?");
+
+    assert_eq!(attributes.get("url.query"), None);
+}
+
+#[test]
 fn the_resource_gets_the_framework() {
     let traces = send(middleware(), "/users/7").bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
