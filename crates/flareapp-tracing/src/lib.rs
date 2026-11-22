@@ -495,23 +495,27 @@ fn log_line(event: &Event<'_>, for_report: bool) -> LogLine {
 
     let mut target = Cow::Borrowed(metadata.target());
     let mut file = metadata.file().map(str::to_owned);
-    let mut line = metadata.line();
+    let mut line_number = metadata.line();
 
     // `tracing-log` passes on events of the `log` crate with the target `log` and
     // no file or line. The real ones are in its `log.*` fields.
     if metadata.target() == "log" && metadata.name() == "log event" {
-        fields.values.retain(|field| {
-            match (field.key.as_ref(), &field.value) {
-                ("log.target", AnyValue::String(value)) => {
-                    target = Cow::Owned(value.clone());
-                }
-                ("log.file", AnyValue::String(value)) => file = Some(value.clone()),
-                ("log.line", AnyValue::Int(value)) => line = u32::try_from(*value).ok(),
-                ("log.module_path", _) => {}
-                _ => return true,
-            }
-            false
+        let log_fields = fields.values.extract_if(.., |field| {
+            matches!(
+                (field.key.as_ref(), &field.value),
+                ("log.target" | "log.file", AnyValue::String(_))
+                    | ("log.line", AnyValue::Int(_))
+                    | ("log.module_path", _)
+            )
         });
+        for field in log_fields {
+            match (field.key.as_ref(), field.value) {
+                ("log.target", AnyValue::String(value)) => target = Cow::Owned(value),
+                ("log.file", AnyValue::String(value)) => file = Some(value),
+                ("log.line", AnyValue::Int(value)) => line_number = u32::try_from(value).ok(),
+                _ => {}
+            }
+        }
     }
 
     fields
@@ -527,7 +531,7 @@ fn log_line(event: &Event<'_>, for_report: bool) -> LogLine {
     log_line.fields = fields.values;
     log_line.error = fields.error;
     log_line.file = file;
-    log_line.line = line;
+    log_line.line = line_number;
 
     log_line
 }
