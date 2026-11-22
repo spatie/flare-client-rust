@@ -86,6 +86,7 @@ mod tests {
     use std::fmt;
 
     use anyhow::Context;
+
     use flareapp_core::test_support;
 
     use super::*;
