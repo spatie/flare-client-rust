@@ -161,7 +161,9 @@ impl Config {
     ///
     /// Logs and traces need the private API key of your project.
     pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
-        self.api_key = Some(api_key.into().trim().to_owned());
+        let api_key = api_key.into();
+        let api_key = api_key.trim();
+        self.api_key = (!api_key.is_empty()).then(|| api_key.to_owned());
 
         self
     }
@@ -440,9 +442,9 @@ impl Config {
         self
     }
 
-    /// Returns the API key, or `None` when it is missing or empty.
+    /// Returns the API key, or `None` when it is not set.
     pub(crate) fn api_key_if_set(&self) -> Option<&str> {
-        self.api_key.as_deref().filter(|key| !key.is_empty())
+        self.api_key.as_deref()
     }
 }
 
@@ -517,6 +519,13 @@ mod tests {
         let config = from([("FLARE_KEY", "secret\r\n")]);
 
         assert_eq!(config.api_key_if_set(), Some("secret"));
+    }
+
+    #[test]
+    fn a_blank_api_key_is_not_set() {
+        let config = Config::new().api_key("secret").api_key(" \n");
+
+        assert_eq!(config.api_key, None);
     }
 
     #[test]
