@@ -30,6 +30,13 @@ const QUERY: &str = "SELECT 1";
 /// thread.
 static CLOSED_ON_WORKER: AtomicUsize = AtomicUsize::new(0);
 
+/// The number of root spans and of query spans in one trace.
+#[derive(Debug, Default, PartialEq)]
+struct TraceCounts {
+    roots: usize,
+    queries: usize,
+}
+
 /// A layer that counts the query spans that close on a sqlx worker thread.
 struct CloseThread;
 
@@ -95,21 +102,25 @@ fn every_trace_keeps_its_query_span_under_load() {
         },
     );
 
-    let spans = transport.spans();
-
-    // Per trace: the number of root spans and of query spans.
-    let mut traces: HashMap<String, (usize, usize)> = HashMap::new();
-    for span in &spans {
+    let mut traces: HashMap<String, TraceCounts> = HashMap::new();
+    for span in &transport.spans() {
         let counts = traces
             .entry(span["traceId"].as_str().unwrap().to_owned())
             .or_default();
         if span["name"] == "checkout" {
-            counts.0 += 1;
+            counts.roots += 1;
         } else if span["name"] == QUERY {
-            counts.1 += 1;
+            counts.queries += 1;
         }
     }
-    let incomplete = traces.values().filter(|&&counts| counts != (1, 1)).count();
+    let complete = TraceCounts {
+        roots: 1,
+        queries: 1,
+    };
+    let incomplete = traces
+        .values()
+        .filter(|counts| **counts != complete)
+        .count();
     let closed_on_worker = CLOSED_ON_WORKER.load(Ordering::Relaxed);
 
     assert_eq!(traces.len(), TASKS * QUERIES_PER_TASK);
