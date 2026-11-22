@@ -410,7 +410,11 @@ pub fn erased_exception_class(error: &(dyn Error + 'static)) -> Option<String> {
 /// own `Debug` output.
 fn debug_name(debug: &str) -> Option<&str> {
     let is_name_character = |character: char| character.is_alphanumeric() || character == '_';
+    if !debug.starts_with(is_name_character) {
+        return None;
+    }
 
+    // Skip the first name, then each `::name` after it.
     let mut rest = debug.trim_start_matches(is_name_character);
     while let Some(after) = rest.strip_prefix("::")
         && after.starts_with(is_name_character)
@@ -418,9 +422,7 @@ fn debug_name(debug: &str) -> Option<&str> {
         rest = after.trim_start_matches(is_name_character);
     }
 
-    debug
-        .get(..debug.len() - rest.len())
-        .filter(|name| name.starts_with(is_name_character))
+    debug.get(..debug.len() - rest.len())
 }
 
 #[cfg(test)]
