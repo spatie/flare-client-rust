@@ -432,9 +432,12 @@ impl SpanData {
     /// Adds a span that ended before the layer heard of it, like a sqlx query, as
     /// a child of this span. `span` must already have the trace id of this span,
     /// and this span as its parent.
+    ///
+    /// When this span is not sampled, the layer drops `span` and does not count
+    /// it as a child. A remote parent can then still continue the trace, see
+    /// [`SpanData::set_remote_parent`].
     pub(crate) fn add_finished_child(&self, span: Span) {
-        let has_room = self.trace.start_span();
-        if !self.sampled || !has_room {
+        if !self.sampled || !self.trace.start_span() {
             return;
         }
 

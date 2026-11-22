@@ -81,6 +81,15 @@ pub(crate) struct FlushWaiter {
     pub(crate) deadline: Instant,
 }
 
+/// A [`FlushWaiter`] and, for each batcher, the mark of the flush that it waits
+/// for. [`Batcher::flush`] explains the marks.
+struct PendingFlush {
+    waiter: FlushWaiter,
+    logs: u64,
+    traces: u64,
+    reports: u64,
+}
+
 /// The state of the worker thread: one batcher for each kind of record, and the
 /// callers that wait for a flush.
 pub(crate) struct Worker {
@@ -88,7 +97,7 @@ pub(crate) struct Worker {
     logs: Batcher<Log>,
     traces: Batcher<Trace>,
     reports: Batcher<ResolvedReport>,
-    flush_waiters: Vec<FlushWaiter>,
+    flush_waiters: Vec<PendingFlush>,
     /// How many messages the queue holds.
     queue_capacity: usize,
     /// The folder to read the git commit from, once the worker thread runs.
@@ -159,12 +168,12 @@ impl Worker {
                 enqueue(&mut self.reports, report.resolve_frames(), now, self.debug);
             }
             Message::Framework(name, version) => self.exporter.set_framework(name, version),
-            Message::Flush(waiter) => {
-                self.logs.flush();
-                self.traces.flush();
-                self.reports.flush();
-                self.flush_waiters.push(waiter);
-            }
+            Message::Flush(waiter) => self.flush_waiters.push(PendingFlush {
+                waiter,
+                logs: self.logs.flush(),
+                traces: self.traces.flush(),
+                reports: self.reports.flush(),
+            }),
             Message::Shutdown => return false,
         }
 
@@ -181,7 +190,7 @@ impl Worker {
             self.reports.next_send_at(),
             self.flush_waiters
                 .iter()
-                .map(|waiter| waiter.deadline)
+                .map(|flush| flush.waiter.deadline)
                 .min(),
         ]
         .into_iter()
@@ -193,23 +202,72 @@ impl Worker {
     /// left can only be retried at or after its deadline. Drops the waiters whose
     /// deadline has passed, without an answer.
     fn answer_flush_waiters(&mut self, now: Instant) {
-        let sent_all =
-            self.logs.is_flushed() && self.traces.is_flushed() && self.reports.is_flushed();
-
-        self.flush_waiters.retain(|waiter| {
-            let deadline = waiter.deadline;
-            let done = self.logs.is_flush_done_by(deadline)
-                && self.traces.is_flush_done_by(deadline)
-                && self.reports.is_flush_done_by(deadline);
+        self.flush_waiters.retain(|flush| {
+            let deadline = flush.waiter.deadline;
+            let done = self.logs.is_flush_done_by(flush.logs, deadline)
+                && self.traces.is_flush_done_by(flush.traces, deadline)
+                && self.reports.is_flush_done_by(flush.reports, deadline);
 
             if done {
+                let sent_all = self.logs.is_flushed(flush.logs)
+                    && self.traces.is_flushed(flush.traces)
+                    && self.reports.is_flushed(flush.reports);
                 // The caller can stop waiting before the answer arrives. The answer
                 // is then lost, and that is fine.
-                let _ = waiter.flushed_sender.try_send(sent_all);
+                let _ = flush.waiter.flushed_sender.try_send(sent_all);
                 return false;
             }
 
             deadline > now
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Receiver};
+
+    use super::*;
+    use crate::test_support::{FakeTransport, log, secs};
+    use crate::transport::Response;
+
+    fn log_message(body: &str) -> Message {
+        Message::Log(Log {
+            target: "shop".into(),
+            record: log(body),
+        })
+    }
+
+    /// Returns a flush message, and the channel that gets its answer.
+    fn flush_message(deadline: Instant) -> (Message, Receiver<bool>) {
+        let (flushed_sender, flushed) = mpsc::sync_channel(1);
+        let waiter = FlushWaiter {
+            flushed_sender,
+            deadline,
+        };
+
+        (Message::Flush(waiter), flushed)
+    }
+
+    #[test]
+    fn a_flush_is_done_when_its_own_records_are_sent() {
+        let transport = FakeTransport::default();
+        transport
+            .respond_with(Response::new(201))
+            .respond_with(Response::new(429).with_retry_after_header("60"));
+        let config = Config::new().batch_size(1);
+        let mut worker = Worker::new(&config, Arc::new(transport), "key".to_owned());
+        let now = Instant::now();
+        let (first_flush, first_flushed) = flush_message(now + secs(2));
+        let (second_flush, _second_flushed) = flush_message(now + secs(120));
+
+        worker.handle(log_message("one"), now);
+        worker.handle(first_flush, now);
+        worker.handle(log_message("two"), now);
+        worker.handle(second_flush, now);
+        worker.exporter.send_due(&mut worker.logs, now);
+        worker.answer_flush_waiters(now);
+
+        assert_eq!(first_flushed.try_recv(), Ok(true));
     }
 }
