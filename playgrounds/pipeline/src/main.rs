@@ -53,7 +53,7 @@ fn run_invoices() {
     flareapp::glow(
         "invoice run started",
         Level::Info,
-        json!({ "customers": 3 }),
+        json!({ "customers": CUSTOMERS.len() }),
     );
 
     for customer in CUSTOMERS {
