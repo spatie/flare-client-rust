@@ -1,6 +1,8 @@
-//! Checks the query spans with a global subscriber, like in an app. Only then do
-//! the log events of sqlx reach the layer: SQLite runs queries on a thread of its
-//! own.
+//! Checks the query spans with a global subscriber, like in an app.
+//!
+//! SQLite runs queries on its own worker thread. `with_default` sets the
+//! subscriber for the current thread only, so the sqlx events reach the layer
+//! only with a global subscriber.
 
 #![cfg(feature = "sqlite")]
 #![expect(

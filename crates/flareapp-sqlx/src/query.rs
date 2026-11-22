@@ -1,10 +1,19 @@
-//! The `query` span of one query: created before sqlx runs the query, filled in
-//! while it runs, and closed when its result is in.
+//! Creates the `query` span of each query on a [`Pool`](crate::Pool), and fills
+//! in the span. The span starts before sqlx runs the query, and closes when the
+//! result is in.
 //!
-//! The span is never entered. The SQLite driver of sqlx gives a copy of the
-//! current span to its worker thread, and a query span that the worker holds
-//! closes late, on that thread. Without entering, the log event of sqlx comes in
-//! the parent span, so the span tells the layer which SQL it runs.
+//! The query span is never entered, so the query span never becomes the current
+//! span. The SQLite driver of sqlx sends a copy of the current span to its worker
+//! thread, and a span closes only when its last copy is dropped. If the worker
+//! thread holds the last copy of a query span, the query span closes late, on
+//! that thread.
+//!
+//! Because the query span is not entered, the query event of sqlx belongs to the
+//! parent span. Without help, the `flareapp-tracing` layer turns that event into a
+//! second `query` span. So [`query_span`] calls `expect_sqlx_event`, which tells
+//! the layer the SQL of the query span. When the event with that SQL comes in,
+//! the layer makes no second span, and links the log line of the event to the
+//! query span.
 
 use std::mem;
 use std::pin::Pin;
@@ -30,8 +39,8 @@ pub(crate) type QueryStream<'e, DB> = BoxStream<
 
 /// Creates the span of a query that runs `sql`.
 fn query_span(database: &DatabaseAttributes, sql: &str) -> Span {
-    // Like Flare's PHP client, the span is named after its SQL. sqlx binds values
-    // as parameters, so the SQL has no values in it.
+    // Like the Flare PHP client, this crate names the span after its SQL. sqlx
+    // binds values as parameters, so the SQL has no values in it.
     let span = tracing::info_span!(
         "query",
         otel.name = sql,
@@ -50,9 +59,13 @@ fn query_span(database: &DatabaseAttributes, sql: &str) -> Span {
     span
 }
 
-/// A query taken apart before it runs, so its span has the SQL from the start,
-/// also when the query fails before sqlx reads it, like on a pool timeout.
-/// `sqlx-otel` does the same in its `RebuiltQuery`.
+/// A sqlx query, split into its SQL, statement and arguments before the query
+/// runs.
+///
+/// `Execute::sql` takes the query by value, and sqlx calls it only when the query
+/// runs. With the split, the query span has the SQL from the start, also when the
+/// query fails before it runs, for example on a pool timeout. `sqlx-otel` does the
+/// same in its `RebuiltQuery`.
 struct SplitQuery<DB: Database> {
     sql: SqlStr,
     statement: Option<DB::Statement>,
@@ -62,8 +75,9 @@ struct SplitQuery<DB: Database> {
 
 impl<DB: Database> SplitQuery<DB> {
     fn new<'q, E: Execute<'q, DB>>(mut query: E) -> Self {
-        // The order of the sqlx drivers: `sql` takes the query, and a query of the
-        // `query!` macro is only persistent while it still has its arguments.
+        // Read the parts in the same order as the sqlx drivers. `sql` takes the
+        // query by value, so it comes last. A `query!` query is persistent only
+        // while it still has its arguments, so `persistent` comes after them.
         let statement = query.statement().cloned();
         let arguments = query.take_arguments();
         let persistent = query.persistent();
@@ -77,8 +91,9 @@ impl<DB: Database> SplitQuery<DB> {
         }
     }
 
-    /// Returns the SQL without the spaces around it, like the layer reads it from
-    /// the log event of sqlx.
+    /// Returns the SQL without leading and trailing whitespace. The
+    /// `flareapp-tracing` layer trims the SQL of the sqlx event the same way, so
+    /// the two strings match.
     fn text(&self) -> &str {
         self.sql.as_str().trim()
     }
@@ -144,8 +159,8 @@ where
     traced_row::<DB>(span, future)
 }
 
-/// Counts the rows of a query and records its error. The span closes when the
-/// stream is dropped.
+/// Wraps the row stream of a query. The wrapper counts the rows, and records the
+/// error on `span`. The span closes when the stream is dropped.
 fn traced_stream<'e, DB: Database>(span: Span, stream: QueryStream<'e, DB>) -> QueryStream<'e, DB> {
     Box::pin(TracedStream::<'e, DB> {
         stream,
@@ -164,6 +179,7 @@ impl<DB: Database> Stream for TracedStream<'_, DB> {
     type Item = Result<Either<DB::QueryResult, DB::Row>, sqlx::Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        // Every field is `Unpin`, so no pin projection is needed.
         let this = &mut *self;
         let item = ready!(this.stream.as_mut().poll_next(context));
 
@@ -183,8 +199,9 @@ impl<DB: Database> Drop for TracedStream<'_, DB> {
     }
 }
 
-/// Records the row count (0 or 1) or the error of a query that returns at most
-/// one row. The span closes when the query is done.
+/// Wraps a query that returns at most one row. When the query ends, the wrapper
+/// records the row count (0 or 1), or the error, on `span`. The span closes when
+/// the query is done.
 fn traced_row<DB: Database>(
     span: Span,
     future: BoxFuture<'_, Result<Option<DB::Row>, sqlx::Error>>,

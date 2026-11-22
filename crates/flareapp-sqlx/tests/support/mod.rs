@@ -16,7 +16,8 @@ pub(crate) fn url(name: &str) -> String {
 }
 
 /// Connects with `connect` before the trace starts, then runs `work` with the
-/// wrapped pool inside a `checkout` span. Returns the spans Flare got.
+/// wrapped pool inside a `checkout` span. Returns the spans that the Flare client
+/// sent.
 pub(crate) fn run<DB, C, W, F>(connect: C, work: W) -> Vec<Value>
 where
     DB: TracedDatabase,

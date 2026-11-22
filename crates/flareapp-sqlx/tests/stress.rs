@@ -2,9 +2,10 @@
 //! an app under load.
 //!
 //! sqlx-sqlite gives a copy of the current span to its worker thread with each
-//! command. A span closes when its last copy is dropped. If the worker holds the
-//! last copy of a query span, the span closes late, on the worker thread, and its
-//! duration is too long. Sentry lost such spans: getsentry/sentry-rust#1354.
+//! command. A span closes when its last copy is dropped. If the worker thread
+//! holds the last copy of a query span, the span closes late, on the worker
+//! thread, and its duration is too long. Sentry lost such spans:
+//! getsentry/sentry-rust#1354.
 
 #![cfg(feature = "sqlite")]
 
@@ -30,6 +31,7 @@ const QUERY: &str = "SELECT 1";
 /// thread.
 static CLOSED_ON_WORKER: AtomicUsize = AtomicUsize::new(0);
 
+/// A layer that counts the query spans that close on a sqlx worker thread.
 struct CloseThread;
 
 impl<S> Layer<S> for CloseThread

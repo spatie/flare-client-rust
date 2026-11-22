@@ -11,7 +11,7 @@ use flareapp_core::test_support;
 use super::*;
 
 /// Runs `work` with a pool on a new in-memory SQLite database that has a `users`
-/// table, inside a `checkout` span. Returns the spans Flare got.
+/// table, inside a `checkout` span. Returns the spans that the Flare client sent.
 fn run<F, W>(work: W) -> Vec<Value>
 where
     W: FnOnce(Pool<Sqlite>) -> F,
