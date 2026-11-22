@@ -32,7 +32,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig};
 
-use crate::debug_file::DebugFile;
+use crate::debug_file::DebugObject;
 
 /// The Flare URL that the tool uploads to by default.
 pub(crate) const DEFAULT_ENDPOINT: &str = "https://flareapp.io";
@@ -91,7 +91,7 @@ pub(crate) struct CompressedCopy {
 /// Fails when a file can't be read, a copy can't be written, or a file has more
 /// debug IDs than Flare accepts.
 pub(crate) fn describe(
-    objects: &[DebugFile],
+    objects: &[DebugObject],
     temp_folder: &Path,
 ) -> anyhow::Result<Vec<UploadFile>> {
     let mut grouped: Vec<(PathBuf, Vec<DebugId>)> = Vec::new();

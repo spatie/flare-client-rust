@@ -89,8 +89,8 @@ impl Api for FakeApi {
     }
 }
 
-fn object(path: &str, debug_id: &str) -> DebugFile {
-    DebugFile {
+fn object(path: &str, debug_id: &str) -> DebugObject {
+    DebugObject {
         path: PathBuf::from(path),
         format: FileFormat::MachO,
         kind: ObjectKind::Debug,
@@ -254,7 +254,7 @@ fn groups_the_objects_of_one_file() {
 
 #[test]
 fn refuses_a_file_with_too_many_debug_ids() {
-    let objects: Vec<DebugFile> = (0..=MAX_DEBUG_IDS_PER_FILE)
+    let objects: Vec<DebugObject> = (0..=MAX_DEBUG_IDS_PER_FILE)
         .map(|index| object("app", &format!("1c877035-9424-3a67-aa37-{index:012x}")))
         .collect();
 

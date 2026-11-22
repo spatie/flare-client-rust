@@ -18,18 +18,23 @@ use symbolic_debuginfo::{Archive, FileFormat, ObjectKind, peek};
 /// the header of a universal macOS binary.
 const PEEK_SIZE: u64 = 4096;
 
-/// One object in a file, with the facts that Flare uses to match it to a report.
+/// One object in a debug file, with the facts that Flare uses to match it to a
+/// report.
+///
+/// Most files hold one object. A universal macOS binary holds one object per
+/// architecture, so it gives more than one `DebugObject` with the same `path`.
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each flag is a separate fact about the file, not a mode"
+    reason = "each flag is a separate fact about the object, not a mode"
 )]
-pub(crate) struct DebugFile {
+pub(crate) struct DebugObject {
+    /// The path of the file that holds this object.
     pub(crate) path: PathBuf,
     pub(crate) format: FileFormat,
     pub(crate) kind: ObjectKind,
     pub(crate) arch: &'static str,
-    /// The ID that links a running binary to this file. The SDK sends the
+    /// The ID that links a running binary to this object. The SDK sends the
     /// same ID with each report.
     pub(crate) debug_id: DebugId,
     /// The GNU build ID on Linux, the `LC_UUID` on macOS, or the timestamp and
@@ -41,7 +46,7 @@ pub(crate) struct DebugFile {
     pub(crate) has_sources: bool,
 }
 
-/// What a debug file misses, so Flare cannot use it.
+/// The reason why Flare cannot use a debug object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Missing {
     DebugId,
@@ -62,8 +67,8 @@ impl fmt::Display for Missing {
     }
 }
 
-impl DebugFile {
-    /// Returns why Flare cannot use this file, or `None` when it can.
+impl DebugObject {
+    /// Returns why Flare cannot use this object, or `None` when it can.
     pub(crate) fn missing(&self) -> Option<Missing> {
         if self.debug_id.is_nil() {
             Some(Missing::DebugId)
@@ -89,7 +94,7 @@ impl DebugFile {
 /// be hundreds of MB. The operating system then loads only the parts that the
 /// parser reads. Another program must not change the file during the read,
 /// because a file that becomes shorter can crash the tool.
-pub(crate) fn read(path: &Path) -> anyhow::Result<Vec<DebugFile>> {
+pub(crate) fn read(path: &Path) -> anyhow::Result<Vec<DebugObject>> {
     if !looks_like_an_object(path)? {
         return Ok(Vec::new());
     }
@@ -98,7 +103,7 @@ pub(crate) fn read(path: &Path) -> anyhow::Result<Vec<DebugFile>> {
     let archive =
         Archive::parse(&data).with_context(|| format!("cannot parse {}", path.display()))?;
 
-    let mut files = Vec::new();
+    let mut debug_objects = Vec::new();
     for object in archive.objects() {
         let object = object.with_context(|| format!("cannot parse {}", path.display()))?;
 
@@ -109,7 +114,7 @@ pub(crate) fn read(path: &Path) -> anyhow::Result<Vec<DebugFile>> {
             continue;
         }
 
-        files.push(DebugFile {
+        debug_objects.push(DebugObject {
             path: path.to_owned(),
             format: object.file_format(),
             kind: object.kind(),
@@ -123,7 +128,7 @@ pub(crate) fn read(path: &Path) -> anyhow::Result<Vec<DebugFile>> {
         });
     }
 
-    Ok(files)
+    Ok(debug_objects)
 }
 
 /// Reads the start of the file to check its format, so a walk through a large
@@ -146,13 +151,13 @@ mod tests {
     fn reads_the_debug_file_of_a_build() {
         let build = fixture::build();
 
-        let files = read(&build.debug_file).unwrap();
+        let objects = read(&build.debug_file).unwrap();
 
-        assert_eq!(files.len(), 1);
-        let file = files.first().unwrap();
-        assert!(!file.debug_id.is_nil());
-        assert!(file.has_debug_info);
-        assert_eq!(file.missing(), None);
+        assert_eq!(objects.len(), 1);
+        let object = objects.first().unwrap();
+        assert!(!object.debug_id.is_nil());
+        assert!(object.has_debug_info);
+        assert_eq!(object.missing(), None);
     }
 
     #[test]
@@ -183,18 +188,21 @@ mod tests {
     fn the_sdk_and_this_tool_read_the_same_debug_id() {
         let address = the_sdk_and_this_tool_read_the_same_debug_id as fn() as usize;
 
-        let files = read(&std::env::current_exe().unwrap()).unwrap();
-        let file = files.first().unwrap();
+        let objects = read(&std::env::current_exe().unwrap()).unwrap();
+        let object = objects.first().unwrap();
         let images = flareapp_backtrace::debug_images(&[address]);
 
         // A Linux linker can leave out the build ID. The SDK then skips the binary,
         // and `upload-debug-files` refuses it.
-        if file.code_id.is_none() {
+        if object.code_id.is_none() {
             assert_eq!(images, Vec::new());
             return;
         }
 
-        assert_eq!(images.first().unwrap().debug_id, file.debug_id.to_string());
+        assert_eq!(
+            images.first().unwrap().debug_id,
+            object.debug_id.to_string()
+        );
     }
 
     #[test]
@@ -202,8 +210,8 @@ mod tests {
     fn refuses_elf_files_without_a_build_id() {
         let build = fixture::build_with(&["-C", "link-arg=-Wl,--build-id=none"]);
 
-        let files = read(&build.binary).unwrap();
+        let objects = read(&build.binary).unwrap();
 
-        assert_eq!(files.first().unwrap().missing(), Some(Missing::BuildId));
+        assert_eq!(objects.first().unwrap().missing(), Some(Missing::BuildId));
     }
 }

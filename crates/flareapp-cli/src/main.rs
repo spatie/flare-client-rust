@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 
-use crate::debug_file::DebugFile;
+use crate::debug_file::DebugObject;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -78,39 +78,39 @@ fn main() -> ExitCode {
 }
 
 fn check(path: &Path) -> anyhow::Result<()> {
-    let files = debug_file::read(path)?;
-    if files.is_empty() {
+    let objects = debug_file::read(path)?;
+    if objects.is_empty() {
         bail!(
             "{} is not a binary or debug file that Flare can read",
             path.display()
         );
     }
 
-    for file in files {
-        print_details(&file);
+    for object in objects {
+        print_details(&object);
     }
 
     Ok(())
 }
 
-fn print_details(file: &DebugFile) {
+fn print_details(object: &DebugObject) {
     let yes_no = |value: bool| if value { "yes" } else { "no" };
 
-    println!("{}", file.path.display());
-    println!("  format        {}", file.format);
-    println!("  kind          {}", file.kind.human_name());
-    println!("  architecture  {}", file.arch);
-    println!("  debug ID      {}", file.debug_id);
-    match &file.code_id {
+    println!("{}", object.path.display());
+    println!("  format        {}", object.format);
+    println!("  kind          {}", object.kind.human_name());
+    println!("  architecture  {}", object.arch);
+    println!("  debug ID      {}", object.debug_id);
+    match &object.code_id {
         Some(code_id) => println!("  code ID       {code_id}"),
         None => println!("  code ID       none"),
     }
-    println!("  symbols       {}", yes_no(file.has_symbols));
-    println!("  debug info    {}", yes_no(file.has_debug_info));
-    println!("  unwind info   {}", yes_no(file.has_unwind_info));
-    println!("  sources       {}", yes_no(file.has_sources));
+    println!("  symbols       {}", yes_no(object.has_symbols));
+    println!("  debug info    {}", yes_no(object.has_debug_info));
+    println!("  unwind info   {}", yes_no(object.has_unwind_info));
+    println!("  sources       {}", yes_no(object.has_sources));
 
-    match file.missing() {
+    match object.missing() {
         Some(missing) => println!("  Flare cannot use this file: {missing}."),
         None => println!("  Flare can use this file."),
     }

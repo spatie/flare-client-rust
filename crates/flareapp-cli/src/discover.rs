@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use walkdir::{DirEntry, WalkDir};
 
-use crate::debug_file::{self, DebugFile, Missing};
+use crate::debug_file::{self, DebugObject, Missing};
 
 /// Folders in a Cargo profile folder, like `target/release`, that hold
 /// intermediate files: copies of the binaries, build scripts and tests. Cargo
@@ -18,10 +18,10 @@ const CARGO_INTERMEDIATE_FOLDERS: &[&str] =
 /// The debug files that a search found.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
-    /// The files Flare can use, one per debug ID.
-    pub(crate) usable: Vec<DebugFile>,
-    /// The files Flare cannot use, with the reason.
-    pub(crate) skipped: Vec<(DebugFile, Missing)>,
+    /// The debug objects that Flare can use, one per debug ID.
+    pub(crate) usable: Vec<DebugObject>,
+    /// The debug objects that Flare cannot use, with the reason.
+    pub(crate) skipped: Vec<(DebugObject, Missing)>,
     /// The files that can't be read or parsed, like a broken symlink or a
     /// truncated binary, with the reason.
     pub(crate) unreadable: Vec<(PathBuf, String)>,
@@ -84,7 +84,7 @@ pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
 /// A skipped file with the same debug ID as a usable file is left out. On
 /// macOS, the binary has no debug information, but its `.dSYM` bundle does,
 /// and both have the same debug ID.
-fn sort(files: Vec<DebugFile>) -> Found {
+fn sort(files: Vec<DebugObject>) -> Found {
     let mut found = Found::default();
     let mut seen = HashSet::new();
 
