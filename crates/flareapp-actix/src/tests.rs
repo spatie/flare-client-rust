@@ -143,6 +143,13 @@ fn reports_get_the_request_data() {
 }
 
 #[test]
+fn reports_of_a_url_with_an_empty_query_have_no_query() {
+    let attributes = report_attributes("/users/7?");
+
+    assert_eq!(attributes.get("url.query"), None);
+}
+
+#[test]
 fn the_resource_gets_the_framework() {
     let traces = send(middleware(), "/users/7").bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
@@ -223,6 +230,16 @@ fn signed_url_parameters_are_redacted() {
     assert_eq!(
         attributes["flare.entry_point.value"],
         "http://shop.test/users/7?sig=REDACTED&tab=orders"
+    );
+}
+
+#[test]
+fn request_spans_get_the_redacted_url() {
+    let span = request_span("/users/7?sig=secret&tab=orders");
+
+    assert_eq!(
+        attribute(&span, "url.full"),
+        Some(&text("http://shop.test/users/7?sig=REDACTED&tab=orders"))
     );
 }
 

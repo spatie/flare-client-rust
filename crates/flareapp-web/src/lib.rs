@@ -13,9 +13,10 @@
 //! URLs are redacted as OpenTelemetry asks: the user name and password, and the
 //! values of signed URL parameters, like `X-Amz-Signature`. See [`redact_url`].
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tracing::Span;
 use tracing::field::Empty;
 
@@ -23,8 +24,8 @@ use flareapp_core::{Scope, web_entry_point};
 use flareapp_otlp::{AnyValue, ArrayValue};
 use flareapp_tracing::SpanExt;
 
-/// Headers whose values are replaced with `<CENSORED>`. The same defaults as the
-/// PHP client.
+/// Headers whose values are always redacted. The list has the same defaults as
+/// the PHP client.
 const REDACTED_HEADERS: &[&str] = &[
     "authorization",
     "cookie",
@@ -35,7 +36,8 @@ const REDACTED_HEADERS: &[&str] = &[
 ];
 
 /// Headers that proxies use to pass on the IP address of the client. They are
-/// redacted when client IPs are censored.
+/// redacted when
+/// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on.
 const CLIENT_IP_HEADERS: &[&str] = &[
     "forwarded",
     "x-forwarded-for",
@@ -61,14 +63,42 @@ const REDACTED_QUERY_KEYS: &[&str] = &[
 /// The value that replaces a redacted part of a URL, as OpenTelemetry asks.
 const REDACTED: &str = "REDACTED";
 
+/// The value that replaces a redacted header.
+///
+/// Headers follow the Flare PHP client, which replaces the value of a redacted
+/// header with a placeholder like `<CENSORED:string>`. URLs follow
+/// OpenTelemetry, which asks for [`REDACTED`] in `url.full`.
+const CENSORED: &str = "<CENSORED>";
+
 /// The parts of a request that Flare sends. A web integration reads them from
 /// its framework's request type.
+///
+/// # Examples
+///
+/// ```
+/// use flareapp_web::RequestDetails;
+///
+/// let mut details = RequestDetails {
+///     method: "GET".to_owned(),
+///     url: "https://shop.test/users/7".to_owned(),
+///     path: "/users/7".to_owned(),
+///     scheme: "https".to_owned(),
+///     ..RequestDetails::default()
+/// };
+/// details.read_headers([("user-agent", b"curl/8.0".as_slice())]);
+/// assert_eq!(details.user_agent.as_deref(), Some("curl/8.0"));
+///
+/// let (span, scope) = details.into_span_and_scope();
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct RequestDetails {
     /// The HTTP method, like `GET`.
     pub method: String,
-    /// The whole URL, like `https://shop.test/users/7?tab=orders`. Only the path
-    /// and query when the host is unknown.
+    /// The whole URL, like `https://shop.test/users/7?tab=orders`. When the host
+    /// is unknown, the URL has only the path and the query.
+    ///
+    /// Set the URL as the request has it. [`RequestDetails::into_span_and_scope`]
+    /// redacts it.
     pub url: String,
     /// The path, like `/users/7`.
     pub path: String,
@@ -80,30 +110,131 @@ pub struct RequestDetails {
     pub host: Option<String>,
     /// The route pattern that matched, like `/users/{id}`.
     pub route: Option<String>,
-    /// The `User-Agent` header.
+    /// The `User-Agent` header. [`RequestDetails::read_headers`] sets it.
     pub user_agent: Option<String>,
-    /// The IP address of the client, from [`client_address`]. `None` when it is
-    /// unknown or censored.
-    pub client_address: Option<String>,
+    /// The IP address of the client. `None` when the address is unknown, or when
+    /// the app does not send client IP addresses.
+    pub client_address: Option<ClientAddress>,
     /// The `traceparent` header of a caller that continues its trace.
+    /// [`RequestDetails::read_headers`] sets it.
     pub traceparent: Option<String>,
-    /// All headers, from [`redact_headers`].
-    pub headers: Map<String, Value>,
+    /// All headers, with the sensitive values redacted.
+    /// [`RequestDetails::read_headers`] sets them.
+    pub headers: RedactedHeaders,
     /// The framework that handles the request, like `axum` or `actix`.
     pub framework: Option<&'static str>,
 }
 
+/// The headers of a request, with the sensitive values redacted.
+///
+/// Only [`redact_headers`] can put headers in this type. So the headers of a
+/// [`RequestDetails`] are always redacted, and a web integration cannot send the
+/// raw headers by mistake. A raw header map does not compile:
+///
+/// ```compile_fail
+/// let details = flareapp_web::RequestDetails {
+///     headers: serde_json::Map::new(),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct RedactedHeaders(BTreeMap<String, String>);
+
+impl RedactedHeaders {
+    /// Returns the headers as one JSON object, for `http.request.headers`.
+    fn into_json(self) -> Value {
+        let headers = self
+            .0
+            .into_iter()
+            .map(|(name, value)| (name, Value::String(value)))
+            .collect();
+
+        Value::Object(headers)
+    }
+}
+
+/// The IP address of a client, as Flare sends it in `client.address`.
+///
+/// Only [`client_address`] creates this type. That function returns `None` when
+/// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on,
+/// so a web integration cannot send the IP address of a client when the app
+/// turned that setting on. A plain string does not compile:
+///
+/// ```compile_fail
+/// let details = flareapp_web::RequestDetails {
+///     client_address: Some("192.0.2.1".to_owned()),
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Debug, Clone)]
+pub struct ClientAddress(String);
+
 impl RequestDetails {
-    /// Returns the scope of the request: the request data as attributes, and a
-    /// `web` entry point with the URL.
+    /// Sets `user_agent`, `traceparent` and `headers` from all headers of the
+    /// request, in one pass over the headers. The headers get their sensitive
+    /// values redacted, as [`redact_headers`] describes.
     ///
-    /// When both the route and the framework are known, the entry point gets the
-    /// route as its handler, like `GET /users/{id}`, with the handler type
+    /// The names must be lowercase, which is how the `http` crate stores them.
+    /// When a header appears more than once, `user_agent` and `traceparent` get
+    /// the first value. They stay `None` when that value has bytes that are not
+    /// visible ASCII, the same rule as `HeaderValue::to_str` of the `http` crate.
+    pub fn read_headers<'a, I>(&mut self, headers: I)
+    where
+        I: IntoIterator<Item = (&'a str, &'a [u8])>,
+    {
+        let mut user_agent = None;
+        let mut traceparent = None;
+        let headers = headers.into_iter().inspect(|&(name, value)| match name {
+            "user-agent" if user_agent.is_none() => user_agent = Some(value),
+            "traceparent" if traceparent.is_none() => traceparent = Some(value),
+            _ => {}
+        });
+
+        self.headers = redact_headers(headers);
+        self.user_agent = user_agent.and_then(header_text);
+        self.traceparent = traceparent.and_then(header_text);
+    }
+
+    /// Returns the root span and the scope of the request. Both get the URL that
+    /// [`redact_url`] returns, so neither has the user name, the password or the
+    /// signature of the URL.
+    ///
+    /// Call the handler inside the span, and run the future of the request with
+    /// the scope, through
+    /// [`with_flare_scope`](flareapp_core::ScopeFutureExt::with_flare_scope).
+    /// Record the response on the span with [`record_status`].
+    ///
+    /// The span is a `request` span of kind `server`. It is always a root
+    /// (`parent: None`), so a span around the whole server does not become the
+    /// parent of every request. It continues the trace of the `traceparent`
+    /// header.
+    ///
+    /// The name of the span is the method and the route, like `GET /users/{id}`.
+    /// Without a route, the name is only the method. A name with the path, like
+    /// `GET /users/7`, would give each user a separate span name. An unknown
+    /// method, like `PURGE`, becomes `HTTP` in the name and `_OTHER` in
+    /// `http.request.method`, as OpenTelemetry asks. `http.request.method_original`
+    /// then has the real method. See [`known_method`].
+    ///
+    /// Each header becomes an `http.request.header.<name>` attribute on the span,
+    /// the OpenTelemetry name, with sensitive values redacted.
+    ///
+    /// The scope has the request data as attributes, and a `web` entry point with
+    /// the URL. When both the route and the framework are known, the entry point
+    /// gets the route as its handler, like `GET /users/{id}`, with the handler type
     /// `<framework>_route`, like `axum_route`. Otherwise Flare lists the request
     /// under its method and path, like `GET /users/7`, as Flare's protocol does for
     /// apps without a router.
-    pub fn into_scope(self) -> Scope {
+    pub fn into_span_and_scope(self) -> (Span, Scope) {
         let url = redact_url(&self.url);
+        let span = self.span(&url);
+        let scope = self.into_scope(url);
+
+        (span, scope)
+    }
+
+    /// Returns the scope of the request. `url` is the redacted URL.
+    fn into_scope(self, url: String) -> Scope {
         let entry_point = web_entry_point(
             &url,
             Some(&self.method),
@@ -118,7 +249,7 @@ impl RequestDetails {
         scope.set_attribute("url.full", url);
         scope.set_attribute("url.path", self.path);
         scope.set_attribute("url.scheme", self.scheme);
-        scope.set_attribute("http.request.headers", Value::Object(self.headers));
+        scope.set_attribute("http.request.headers", self.headers.into_json());
         if let Some(query) = self.query {
             scope.set_attribute("url.query", redact_query(&query));
         }
@@ -128,7 +259,7 @@ impl RequestDetails {
         if let Some(user_agent) = self.user_agent {
             scope.set_attribute("user_agent.original", user_agent);
         }
-        if let Some(client_address) = self.client_address {
+        if let Some(ClientAddress(client_address)) = self.client_address {
             scope.set_attribute("client.address", client_address);
         }
         if let Some(route) = self.route {
@@ -141,23 +272,8 @@ impl RequestDetails {
         scope
     }
 
-    /// Returns the root span of the request, a `request` span of kind `server`.
-    ///
-    /// The span is always a root (`parent: None`), so a span around the whole
-    /// server doesn't swallow every request. It continues the trace of the
-    /// `traceparent` header. Record the response with [`record_status`].
-    ///
-    /// The name is the method and the route, like `GET /users/{id}`. Without a
-    /// route it is only the method: a path like `/users/7` would give every user
-    /// a name of its own.
-    ///
-    /// An unknown method, like `PURGE`, becomes `HTTP` in the name and `_OTHER` in
-    /// `http.request.method`, as OpenTelemetry asks. `http.request.method_original`
-    /// then has the real method. See [`known_method`].
-    ///
-    /// Each header becomes an `http.request.header.<name>` attribute, the
-    /// OpenTelemetry name, with sensitive values redacted.
-    pub fn span(&self) -> Span {
+    /// Returns the root span of the request. `url` is the redacted URL.
+    fn span(&self, url: &str) -> Span {
         let method = known_method(&self.method);
         let name_method = if method == OTHER { "HTTP" } else { method };
         let span = tracing::info_span!(
@@ -174,22 +290,23 @@ impl RequestDetails {
             http.route = self.route.as_deref(),
             http.response.status_code = Empty,
             flare.framework.name = self.framework,
-            url.full = %redact_url(&self.url),
+            url.full = url,
             url.path = %self.path,
             user_agent.original = self.user_agent.as_deref(),
-            client.address = self.client_address.as_deref(),
+            client.address = self.client_address.as_ref().map(|address| address.0.as_str()),
         );
 
         if let Some(traceparent) = &self.traceparent {
             span.set_parent_from_traceparent(traceparent);
         }
 
-        for (name, value) in &self.headers {
-            if let Some(value) = value.as_str() {
-                // OpenTelemetry sends a list of values. Repeated headers are
-                // already joined into one value.
+        if span.is_recorded() {
+            for (name, value) in &self.headers.0 {
+                // OpenTelemetry stores each header as a list of values.
+                // `redact_headers` already joined repeated headers, so the list
+                // has one value.
                 let values = AnyValue::Array(ArrayValue {
-                    values: vec![AnyValue::from(value)],
+                    values: vec![AnyValue::from(value.as_str())],
                 });
                 span.set_attribute(format!("http.request.header.{name}"), values);
             }
@@ -220,10 +337,13 @@ pub fn known_method(method: &str) -> &str {
 /// [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on.
 /// An IPv4 address that the server got as an IPv6 address, like
 /// `::ffff:192.0.2.1`, is sent as IPv4.
-pub fn client_address(ip: IpAddr) -> Option<String> {
+pub fn client_address(ip: IpAddr) -> Option<ClientAddress> {
     let client = flareapp_core::current()?;
+    if client.censors_client_ips() {
+        return None;
+    }
 
-    (!client.censors_client_ips()).then(|| ip.to_canonical().to_string())
+    Some(ClientAddress(ip.to_canonical().to_string()))
 }
 
 /// Records the response status on a request span. A 5xx status marks the span as
@@ -240,39 +360,51 @@ pub fn record_failure(span: &Span) {
     span.record("otel.status_code", "error");
 }
 
-/// Returns all headers as an object, with sensitive values replaced. A header that
-/// appears more than once is joined with `, `.
+/// Returns all headers, with sensitive values redacted. The value of a sensitive
+/// header becomes `<CENSORED>`. A header that appears more than once is joined
+/// with `, `.
 ///
 /// The names must be lowercase, which is how the `http` crate stores them.
-pub fn redact_headers<'a, I>(headers: I) -> Map<String, Value>
+pub fn redact_headers<'a, I>(headers: I) -> RedactedHeaders
 where
     I: IntoIterator<Item = (&'a str, &'a [u8])>,
 {
     let censors_client_ips =
         flareapp_core::current().is_some_and(|client| client.censors_client_ips());
-    let mut redacted = Map::new();
+    let mut redacted = BTreeMap::new();
 
     for (name, value) in headers {
         if REDACTED_HEADERS.contains(&name)
             || (censors_client_ips && CLIENT_IP_HEADERS.contains(&name))
         {
-            redacted.insert(name.to_owned(), Value::from("<CENSORED>"));
+            redacted.insert(name.to_owned(), CENSORED.to_owned());
             continue;
         }
 
         let value = String::from_utf8_lossy(value);
         match redacted.get_mut(name) {
-            Some(Value::String(joined)) => {
+            Some(joined) => {
                 joined.push_str(", ");
                 joined.push_str(&value);
             }
-            _ => {
-                redacted.insert(name.to_owned(), Value::from(value.into_owned()));
+            None => {
+                redacted.insert(name.to_owned(), value.into_owned());
             }
         }
     }
 
-    redacted
+    RedactedHeaders(redacted)
+}
+
+/// Returns a header value as text when every byte is visible ASCII or a tab, the
+/// same rule as `HeaderValue::to_str` of the `http` crate.
+fn header_text(value: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(value).ok()?;
+    let is_visible = text
+        .chars()
+        .all(|character| character == '\t' || (' '..='~').contains(&character));
+
+    is_visible.then(|| text.to_owned())
 }
 
 /// Returns `url` without its user name and password, and with the values of
@@ -304,40 +436,54 @@ pub fn redact_url(url: &str) -> String {
     redacted
 }
 
-/// Replaces the user name and password in the start of a URL, the part before
-/// the query.
+/// Redacts the user name and password in `start`, the part of a URL before the
+/// `?`.
 fn redact_user_info(start: &str) -> String {
     let Some((scheme, rest)) = start.split_once("://") else {
         return start.to_owned();
     };
     let authority_end = rest.find('/').unwrap_or(rest.len());
     let (authority, path) = rest.split_at(authority_end);
+    let Some((user_info, host)) = authority.rsplit_once('@') else {
+        return start.to_owned();
+    };
 
-    match authority.rsplit_once('@') {
-        Some((user_info, host)) => {
-            let user_info = if user_info.contains(':') {
-                "REDACTED:REDACTED"
-            } else {
-                REDACTED
-            };
-            format!("{scheme}://{user_info}@{host}{path}")
-        }
-        None => start.to_owned(),
-    }
+    let user_info = if user_info.contains(':') {
+        "REDACTED:REDACTED"
+    } else {
+        REDACTED
+    };
+
+    format!("{scheme}://{user_info}@{host}{path}")
 }
 
 /// Returns a query string, without the `?`, with the values of signed URL
 /// parameters replaced by `REDACTED`. The names match exactly, as OpenTelemetry
 /// asks.
 pub fn redact_query(query: &str) -> String {
+    let has_signed_parameter = query
+        .split('&')
+        .any(|parameter| signed_key(parameter).is_some());
+    if !has_signed_parameter {
+        return query.to_owned();
+    }
+
     query
         .split('&')
-        .map(|parameter| match parameter.split_once('=') {
-            Some((key, _)) if REDACTED_QUERY_KEYS.contains(&key) => format!("{key}={REDACTED}"),
-            _ => parameter.to_owned(),
+        .map(|parameter| match signed_key(parameter) {
+            Some(key) => format!("{key}={REDACTED}"),
+            None => parameter.to_owned(),
         })
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// Returns the name of a URL parameter, like `sig` in `sig=abc`, when the value
+/// of the parameter must be redacted.
+fn signed_key(parameter: &str) -> Option<&str> {
+    let (key, _) = parameter.split_once('=')?;
+
+    REDACTED_QUERY_KEYS.contains(&key).then_some(key)
 }
 
 #[cfg(test)]
@@ -363,7 +509,7 @@ mod tests {
     fn sensitive_headers_are_redacted() {
         let headers = redact_headers([("authorization", b"Bearer secret".as_slice())]);
 
-        assert_eq!(headers["authorization"], "<CENSORED>");
+        assert_eq!(headers.0["authorization"], "<CENSORED>");
     }
 
     #[test]
@@ -373,14 +519,53 @@ mod tests {
             ("accept", b"application/json".as_slice()),
         ]);
 
-        assert_eq!(headers["accept"], "text/html, application/json");
+        assert_eq!(headers.0["accept"], "text/html, application/json");
+    }
+
+    #[test]
+    fn read_headers_sets_the_user_agent() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([("user-agent", b"curl/8.0".as_slice())]);
+
+        assert_eq!(details.user_agent.as_deref(), Some("curl/8.0"));
+    }
+
+    #[test]
+    fn read_headers_sets_the_first_traceparent() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([
+            ("traceparent", b"first".as_slice()),
+            ("traceparent", b"second".as_slice()),
+        ]);
+
+        assert_eq!(details.traceparent.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn read_headers_skips_a_user_agent_that_is_not_visible_ascii() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([("user-agent", "café/1.0".as_bytes())]);
+
+        assert_eq!(details.user_agent, None);
+    }
+
+    #[test]
+    fn read_headers_redacts_the_headers() {
+        let mut details = RequestDetails::default();
+
+        details.read_headers([("authorization", b"Bearer secret".as_slice())]);
+
+        assert_eq!(details.headers.0["authorization"], "<CENSORED>");
     }
 
     #[test]
     fn client_ip_headers_are_kept_without_censoring() {
         let headers = redact_headers([("x-forwarded-for", b"203.0.113.7".as_slice())]);
 
-        assert_eq!(headers["x-forwarded-for"], "203.0.113.7");
+        assert_eq!(headers.0["x-forwarded-for"], "203.0.113.7");
     }
 
     #[test]

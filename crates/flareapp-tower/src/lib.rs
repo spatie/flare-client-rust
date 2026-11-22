@@ -46,7 +46,7 @@ use tracing::instrument::Instrumented;
 use tracing::{Instrument, Span};
 
 use flareapp_core::{ScopeFutureExt, WithScope};
-use flareapp_web::RequestDetails;
+use flareapp_web::{ClientAddress, RequestDetails};
 
 /// Creates the Flare middleware.
 pub fn layer() -> RequestLayer {
@@ -99,14 +99,11 @@ where
     }
 
     fn call(&mut self, request: Request<B>) -> Self::Future {
-        let details = request_details(&request, self.framework);
-        let span = details.span();
+        let (span, scope) = request_details(&request, self.framework).into_span_and_scope();
         let future = span.in_scope(|| self.inner.call(request));
 
         ResponseFuture {
-            future: future
-                .instrument(span.clone())
-                .with_flare_scope(details.into_scope()),
+            future: future.instrument(span.clone()).with_flare_scope(scope),
             span,
         }
     }
@@ -161,15 +158,16 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         .or_else(|| first_value(headers, "x-forwarded-proto"))
         .or_else(|| uri.scheme_str().map(str::to_owned))
         .unwrap_or_else(|| "http".to_owned());
-    let path_and_query = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), ToString::to_string);
-    let url = match &host {
-        Some(host) => format!("{scheme}://{host}{path_and_query}"),
-        None => path_and_query,
+    // `PathAndQuery` prints an empty path as `/`, like `http://shop.test/?tab=1`.
+    // Its `as_str` does not.
+    let url = match (&host, uri.path_and_query()) {
+        (Some(host), Some(path_and_query)) => format!("{scheme}://{host}{path_and_query}"),
+        (Some(host), None) => format!("{scheme}://{host}{}", uri.path()),
+        (None, Some(path_and_query)) => path_and_query.to_string(),
+        (None, None) => uri.path().to_owned(),
     };
 
-    RequestDetails {
+    let mut details = RequestDetails {
         method: request.method().as_str().to_owned(),
         url,
         path: uri.path().to_owned(),
@@ -177,16 +175,17 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         scheme,
         host,
         route: route(request),
-        user_agent: header(headers, "user-agent"),
         client_address: client_address(request),
-        traceparent: header(headers, "traceparent"),
-        headers: flareapp_web::redact_headers(
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_bytes())),
-        ),
         framework,
-    }
+        ..RequestDetails::default()
+    };
+    details.read_headers(
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+    );
+
+    details
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -245,7 +244,7 @@ fn route<B>(_request: &Request<B>) -> Option<String> {
 /// The IP address of the client, when the app serves with
 /// `into_make_service_with_connect_info::<SocketAddr>()`.
 #[cfg(feature = "axum")]
-fn client_address<B>(request: &Request<B>) -> Option<String> {
+fn client_address<B>(request: &Request<B>) -> Option<ClientAddress> {
     let axum::extract::ConnectInfo(address) = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()?;
@@ -254,7 +253,7 @@ fn client_address<B>(request: &Request<B>) -> Option<String> {
 }
 
 #[cfg(not(feature = "axum"))]
-fn client_address<B>(_request: &Request<B>) -> Option<String> {
+fn client_address<B>(_request: &Request<B>) -> Option<ClientAddress> {
     None
 }
 
