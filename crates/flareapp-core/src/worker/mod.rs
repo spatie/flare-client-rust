@@ -86,7 +86,7 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: &str) -> Self {
+    pub(crate) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: String) -> Self {
         Self {
             exporter: Exporter::new(config, transport, api_key),
             logs: Batcher::new(config),

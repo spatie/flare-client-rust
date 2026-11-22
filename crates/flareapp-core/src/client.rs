@@ -118,13 +118,10 @@ impl Client {
     /// no API key is set, when no transport is set, or when the operating system
     /// does not start the worker thread.
     pub fn start(mut config: Config) -> Result<Self, StartError> {
-        let api_key = config
-            .api_key_if_set()
-            .map(str::to_owned)
-            .ok_or(StartError::NoApiKey)?;
+        let api_key = config.api_key.take().ok_or(StartError::NoApiKey)?;
         let transport = config.transport.take().ok_or(StartError::NoTransport)?;
 
-        let worker = Worker::new(&config, transport, &api_key);
+        let worker = Worker::new(&config, transport, api_key);
         let (sender, messages) = mpsc::sync_channel(config.queue_capacity);
         let (stop_signal, stopped) = mpsc::sync_channel(1);
 

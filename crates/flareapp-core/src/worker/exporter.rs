@@ -41,9 +41,9 @@ pub(super) struct Exporter {
 impl Exporter {
     /// Collects the resource attributes and builds the request headers, so that
     /// work happens only once.
-    pub(super) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: &str) -> Self {
+    pub(super) fn new(config: &Config, transport: Arc<dyn Transport>, api_key: String) -> Self {
         let headers = vec![
-            ("x-api-token", api_key.to_owned()),
+            ("x-api-token", api_key),
             ("user-agent", format!("{SDK_NAME}-rust/{SDK_VERSION}")),
         ];
 
@@ -245,14 +245,22 @@ mod tests {
     }
 
     fn exporter() -> Exporter {
-        Exporter::new(&Config::new(), Arc::new(FakeTransport::default()), "key")
+        Exporter::new(
+            &Config::new(),
+            Arc::new(FakeTransport::default()),
+            "key".to_owned(),
+        )
     }
 
     /// An exporter that sends JSON, so tests can read the body.
     fn json_exporter() -> Exporter {
         let config = Config::new().otlp_protocol(OtlpProtocol::HttpJson);
 
-        Exporter::new(&config, Arc::new(FakeTransport::default()), "key")
+        Exporter::new(
+            &config,
+            Arc::new(FakeTransport::default()),
+            "key".to_owned(),
+        )
     }
 
     #[test]
