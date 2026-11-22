@@ -66,10 +66,10 @@ const REDACTED: &str = "REDACTED";
 
 /// The value that replaces a redacted header.
 ///
-/// Headers follow the Flare PHP client, which replaces the value of a redacted
-/// header with a placeholder like `<CENSORED:string>`. URLs follow
+/// Headers follow the Flare PHP client. Its placeholder names the type of the
+/// value that it replaces, and a header value is always a string. URLs follow
 /// OpenTelemetry, which asks for [`REDACTED`] in `url.full`.
-const CENSORED: &str = "<CENSORED>";
+const CENSORED: &str = "<CENSORED:string>";
 
 /// The parts of a request that the Flare client sends to Flare. A web integration
 /// reads these parts from the request type of its framework.
@@ -362,7 +362,7 @@ pub fn record_failure(span: &Span) {
 }
 
 /// Returns all headers, with the sensitive values redacted. The value of a
-/// sensitive header becomes `<CENSORED>`. The crate docs list the sensitive
+/// sensitive header becomes `<CENSORED:string>`. The crate docs list the sensitive
 /// headers. A header that appears more than once is joined with `, `.
 ///
 /// The names must be lowercase, which is how the `http` crate stores them.
@@ -377,7 +377,7 @@ pub fn record_failure(span: &Span) {
 /// ]);
 ///
 /// let headers = format!("{headers:?}");
-/// assert!(headers.contains(r#""authorization": "<CENSORED>""#));
+/// assert!(headers.contains(r#""authorization": "<CENSORED:string>""#));
 /// assert!(headers.contains(r#""accept": "text/html, application/json""#));
 /// ```
 pub fn redact_headers<'a, I>(headers: I) -> RedactedHeaders
@@ -535,7 +535,7 @@ mod tests {
     fn sensitive_headers_are_redacted() {
         let headers = redact_headers([("authorization", b"Bearer secret".as_slice())]);
 
-        assert_eq!(headers.0["authorization"], "<CENSORED>");
+        assert_eq!(headers.0["authorization"], "<CENSORED:string>");
     }
 
     #[test]
@@ -584,7 +584,7 @@ mod tests {
 
         details.read_headers([("authorization", b"Bearer secret".as_slice())]);
 
-        assert_eq!(details.headers.0["authorization"], "<CENSORED>");
+        assert_eq!(details.headers.0["authorization"], "<CENSORED:string>");
     }
 
     #[test]
@@ -823,7 +823,7 @@ mod tests {
 
             assert_eq!(
                 json_attribute(&span, "http.request.header.authorization"),
-                Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED>")] } }))
+                Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED:string>")] } }))
             );
         }
 
@@ -936,7 +936,7 @@ mod tests {
 
             assert_eq!(
                 attributes["http.request.headers"]["authorization"],
-                "<CENSORED>"
+                "<CENSORED:string>"
             );
         }
 
@@ -1010,7 +1010,7 @@ mod tests {
 
             assert_eq!(
                 attributes["http.request.headers"]["x-forwarded-for"],
-                "<CENSORED>"
+                "<CENSORED:string>"
             );
         }
 
@@ -1020,7 +1020,7 @@ mod tests {
 
             assert_eq!(
                 json_attribute(&span, "http.request.header.x-forwarded-for"),
-                Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED>")] } }))
+                Some(&json!({ "arrayValue": { "values": [string_value("<CENSORED:string>")] } }))
             );
         }
     }

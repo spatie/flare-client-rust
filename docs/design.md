@@ -364,7 +364,7 @@ The resource is detected once at `init`.
 - headers: `Authorization`, `Cookie`, `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN`, `X-XSRF-TOKEN`
 - body fields: `password`, `password_confirmation`
 
-A redacted header gets the value `<CENSORED>`, like the placeholder of the PHP client.
+A redacted header gets the value `<CENSORED:string>`, like the placeholder of the PHP client. The part after the colon is the type of the value that the placeholder replaces.
 
 URLs follow OpenTelemetry: the user name and password become `REDACTED`, and so do the values of the URL parameters `X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `AWSAccessKeyId`, `Signature`, `sig` and `X-Goog-Signature`. This applies to incoming requests and to reqwest calls. A query without a signed parameter stays as it is.
 
