@@ -104,8 +104,22 @@ pub(crate) struct Prepared {
 /// copy cannot be written, or a file has more debug IDs than Flare accepts.
 pub(crate) fn prepare(objects: &[DebugObject]) -> anyhow::Result<Prepared> {
     let copies = tempfile::tempdir().context("cannot create a temporary folder")?;
-    let temp_folder = copies.path();
 
+    let files = group_by_file(objects)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (path, debug_ids))| prepare_file(index, path, debug_ids, copies.path()))
+        .collect::<anyhow::Result<_>>()?;
+
+    Ok(Prepared {
+        files,
+        _copies: copies,
+    })
+}
+
+/// Groups `objects` by the file that holds them, in the order that discovery
+/// found them. Returns the path of each file with the debug IDs of its objects.
+fn group_by_file(objects: &[DebugObject]) -> Vec<(PathBuf, Vec<DebugId>)> {
     let mut grouped: Vec<(PathBuf, Vec<DebugId>)> = Vec::new();
     for object in objects {
         match grouped.iter_mut().find(|(path, _)| *path == object.path) {
@@ -114,39 +128,39 @@ pub(crate) fn prepare(objects: &[DebugObject]) -> anyhow::Result<Prepared> {
         }
     }
 
-    let files = grouped
-        .into_iter()
-        .enumerate()
-        .map(|(index, (path, debug_ids))| {
-            if debug_ids.len() > MAX_DEBUG_IDS_PER_FILE {
-                bail!(
-                    "{} has {} debug IDs, but Flare accepts at most {MAX_DEBUG_IDS_PER_FILE}",
-                    path.display(),
-                    debug_ids.len()
-                );
-            }
+    grouped
+}
 
-            // Numbered, because two debug files can have the same name.
-            let zstd_path = temp_folder.join(format!("{index}.zst"));
-            let summary = read_file(&path, &zstd_path)
-                .with_context(|| format!("cannot read {}", path.display()))?;
+/// Reads the file at `path` and writes its compressed copy to `temp_folder`.
+/// `index` is the number of the file in the upload, and it names the copy.
+fn prepare_file(
+    index: usize,
+    path: PathBuf,
+    debug_ids: Vec<DebugId>,
+    temp_folder: &Path,
+) -> anyhow::Result<UploadFile> {
+    if debug_ids.len() > MAX_DEBUG_IDS_PER_FILE {
+        bail!(
+            "{} has {} debug IDs, but Flare accepts at most {MAX_DEBUG_IDS_PER_FILE}",
+            path.display(),
+            debug_ids.len()
+        );
+    }
 
-            Ok(UploadFile {
-                path,
-                debug_ids,
-                size: summary.size,
-                sha256: summary.sha256,
-                zstd: (summary.compressed_size < summary.size).then_some(CompressedCopy {
-                    path: zstd_path,
-                    size: summary.compressed_size,
-                }),
-            })
-        })
-        .collect::<anyhow::Result<_>>()?;
+    // Numbered, because two debug files can have the same name.
+    let zstd_path = temp_folder.join(format!("{index}.zst"));
+    let summary =
+        read_file(&path, &zstd_path).with_context(|| format!("cannot read {}", path.display()))?;
 
-    Ok(Prepared {
-        files,
-        _copies: copies,
+    Ok(UploadFile {
+        path,
+        debug_ids,
+        size: summary.size,
+        sha256: summary.sha256,
+        zstd: (summary.compressed_size < summary.size).then_some(CompressedCopy {
+            path: zstd_path,
+            size: summary.compressed_size,
+        }),
     })
 }
 
