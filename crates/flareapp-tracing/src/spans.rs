@@ -31,8 +31,9 @@ const MAX_EVENTS: usize = 128;
 /// [`SpanData::expect_query`].
 const MAX_EXPECTED_QUERIES: usize = 32;
 
-/// Bit 0 of the OTLP span `flags`: the W3C flag that says the trace is sampled.
-const FLAG_SAMPLED: u32 = 0x01;
+/// The W3C flag that says the trace is sampled. It is bit 0 of the flags in a
+/// `traceparent` header, and of the OTLP span `flags`.
+pub(crate) const FLAG_SAMPLED: u32 = 0x01;
 
 /// Bit 8 of the OTLP span `flags`. It says that bit 9 is filled in.
 const FLAG_HAS_IS_REMOTE: u32 = 0x100;

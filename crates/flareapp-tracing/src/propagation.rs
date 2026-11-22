@@ -14,7 +14,7 @@ use tracing_subscriber::registry::{LookupSpan, SpanRef};
 use flareapp_core::Report;
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
-use crate::spans::SpanData;
+use crate::spans::{FLAG_SAMPLED, SpanData};
 
 /// The parent span of an incoming request, read from its `traceparent` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub(crate) fn parse_traceparent(value: &str) -> Option<RemoteParent> {
     Some(RemoteParent {
         trace_id,
         span_id,
-        sampled: flags & 0x01 == 0x01,
+        sampled: u32::from(flags) & FLAG_SAMPLED == FLAG_SAMPLED,
     })
 }
 
