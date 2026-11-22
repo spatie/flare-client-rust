@@ -5,10 +5,9 @@ use std::net::TcpListener;
 use std::str::FromStr;
 use std::thread;
 
-use serde_json::json;
-use symbolic_debuginfo::{FileFormat, ObjectKind};
-
 use super::*;
+use crate::fixture::object;
+use serde_json::json;
 
 const DEBUG_ID: &str = "1c877035-9424-3a67-aa37-a2c7360781ed";
 const OTHER_DEBUG_ID: &str = "8d6a8e1d-6b1c-3f4b-9a51-2f0c1b0e7c44";
@@ -16,15 +15,16 @@ const OTHER_DEBUG_ID: &str = "8d6a8e1d-6b1c-3f4b-9a51-2f0c1b0e7c44";
 /// Answers requests from lists of prepared answers, and remembers the requests.
 #[derive(Default)]
 struct FakeApi {
-    answers: RefCell<VecDeque<anyhow::Result<HttpResponse>>>,
+    post_answers: RefCell<VecDeque<anyhow::Result<HttpResponse>>>,
     put_answers: RefCell<VecDeque<anyhow::Result<u16>>>,
     posts: RefCell<Vec<(String, Value)>>,
     puts: RefCell<Vec<(String, PathBuf, u64)>>,
+    waits: RefCell<Vec<Duration>>,
 }
 
 impl FakeApi {
     fn answer(self, status: u16, body: &Value) -> Self {
-        self.answers.borrow_mut().push_back(Ok(HttpResponse {
+        self.post_answers.borrow_mut().push_back(Ok(HttpResponse {
             status,
             body: body.to_string(),
         }));
@@ -35,14 +35,14 @@ impl FakeApi {
     /// Fails the next request, as if the network broke.
     fn fail(self, error: &str) -> Self {
         let error = ureq::Error::Io(io::Error::other(error.to_owned()));
-        self.answers.borrow_mut().push_back(Err(error.into()));
+        self.post_answers.borrow_mut().push_back(Err(error.into()));
 
         self
     }
 
-    /// Fails the next request with an error that a retry doesn't fix.
+    /// Fails the next request with an error that a retry does not fix.
     fn fail_for_good(self, error: ureq::Error) -> Self {
-        self.answers.borrow_mut().push_back(Err(error.into()));
+        self.post_answers.borrow_mut().push_back(Err(error.into()));
 
         self
     }
@@ -67,7 +67,7 @@ impl Api for FakeApi {
         let body = serde_json::from_slice(body).unwrap();
         self.posts.borrow_mut().push((path.to_owned(), body));
 
-        self.answers
+        self.post_answers
             .borrow_mut()
             .pop_front()
             .expect("an answer for each request")
@@ -84,23 +84,10 @@ impl Api for FakeApi {
             .expect("an answer for each upload")
     }
 
-    fn scale(&self, _delay: Duration) -> Duration {
-        Duration::ZERO
-    }
-}
+    fn retry_delay(&self, delay: Duration) -> Duration {
+        self.waits.borrow_mut().push(delay);
 
-fn object(path: &str, debug_id: &str) -> DebugFile {
-    DebugFile {
-        path: PathBuf::from(path),
-        format: FileFormat::MachO,
-        kind: ObjectKind::Debug,
-        arch: "arm64",
-        debug_id: DebugId::from_str(debug_id).unwrap(),
-        code_id: None,
-        has_symbols: true,
-        has_debug_info: true,
-        has_unwind_info: true,
-        has_sources: false,
+        Duration::ZERO
     }
 }
 
@@ -203,22 +190,48 @@ fn offers_the_compressed_copy_only_when_it_is_smaller() {
     let tiny = folder.path().join("tiny.debug");
     std::fs::write(&large, "debug info ".repeat(10_000)).unwrap();
     std::fs::write(&tiny, "abc").unwrap();
-    let temp_folder = folder.path().join("upload");
-    std::fs::create_dir(&temp_folder).unwrap();
 
-    let files = describe(
-        &[
-            object(large.to_str().unwrap(), DEBUG_ID),
-            object(tiny.to_str().unwrap(), OTHER_DEBUG_ID),
-        ],
-        &temp_folder,
-    )
+    let prepared = prepare(&[
+        object(large.to_str().unwrap(), DEBUG_ID),
+        object(tiny.to_str().unwrap(), OTHER_DEBUG_ID),
+    ])
     .unwrap();
 
+    let files = &prepared.files;
     let copy = files[0].zstd.as_ref().unwrap();
-    assert_eq!(copy.path, temp_folder.join("0.zst"));
-    assert!(copy.size < files[0].size);
+    assert!(copy.path.ends_with("0.zst"), "{}", copy.path.display());
+    assert!(
+        copy.size < files[0].size,
+        "the copy has {} bytes and the file {}",
+        copy.size,
+        files[0].size
+    );
     assert_eq!(files[1].zstd, None);
+}
+
+#[test]
+fn keeps_the_compressed_copies_while_the_prepared_files_exist() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.debug");
+    std::fs::write(&path, "debug info ".repeat(10_000)).unwrap();
+
+    let prepared = prepare(&[object(path.to_str().unwrap(), DEBUG_ID)]).unwrap();
+
+    let copy = prepared.files[0].zstd.as_ref().unwrap();
+    assert!(copy.path.is_file(), "{}", copy.path.display());
+}
+
+#[test]
+fn removes_the_compressed_copies_when_the_prepared_files_are_dropped() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("app.debug");
+    std::fs::write(&path, "debug info ".repeat(10_000)).unwrap();
+    let prepared = prepare(&[object(path.to_str().unwrap(), DEBUG_ID)]).unwrap();
+    let copy = prepared.files[0].zstd.clone().unwrap();
+
+    drop(prepared);
+
+    assert!(!copy.path.exists(), "{}", copy.path.display());
 }
 
 #[test]
@@ -231,16 +244,14 @@ fn groups_the_objects_of_one_file() {
     let universal = universal.to_str().unwrap();
     let other = other.to_str().unwrap();
 
-    let files = describe(
-        &[
-            object(universal, DEBUG_ID),
-            object(other, OTHER_DEBUG_ID),
-            object(universal, OTHER_DEBUG_ID),
-        ],
-        folder.path(),
-    )
+    let prepared = prepare(&[
+        object(universal, DEBUG_ID),
+        object(other, OTHER_DEBUG_ID),
+        object(universal, OTHER_DEBUG_ID),
+    ])
     .unwrap();
 
+    let files = &prepared.files;
     let debug_ids: Vec<Vec<String>> = files
         .iter()
         .map(|file| file.debug_ids.iter().map(ToString::to_string).collect())
@@ -254,11 +265,11 @@ fn groups_the_objects_of_one_file() {
 
 #[test]
 fn refuses_a_file_with_too_many_debug_ids() {
-    let objects: Vec<DebugFile> = (0..=MAX_DEBUG_IDS_PER_FILE)
+    let objects: Vec<DebugObject> = (0..=MAX_DEBUG_IDS_PER_FILE)
         .map(|index| object("app", &format!("1c877035-9424-3a67-aa37-{index:012x}")))
         .collect();
 
-    let error = describe(&objects, Path::new("unused")).unwrap_err();
+    let error = prepare(&objects).unwrap_err();
 
     assert!(error.to_string().contains("33 debug IDs"), "{error}");
 }
@@ -339,14 +350,15 @@ fn uploads_the_file_itself_when_flare_does_not_ask_for_the_compressed_copy() {
 
         let (result, _) = run(&api, &[compressed_file("target/release/app")]);
 
-        assert_eq!(result.unwrap(), Outcome::Done);
+        assert!(matches!(result, Ok(Outcome::Done)), "{answer}: {result:?}");
         assert_eq!(
             *api.puts.borrow(),
             [(
                 "https://storage.test/1".to_owned(),
                 PathBuf::from("target/release/app"),
                 363
-            )]
+            )],
+            "{answer}"
         );
     }
 }
@@ -373,9 +385,9 @@ fn a_request_for_a_compressed_copy_that_was_not_offered_fails() {
 
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Flare asked for a copy of app compressed with zstd, but the tool didn't offer one"
+        "Flare asked for a copy of app compressed with zstd, but the tool did not offer one"
     );
-    assert!(api.puts.borrow().is_empty());
+    assert!(api.puts.borrow().is_empty(), "{:?}", api.puts.borrow());
 }
 
 #[test]
@@ -386,9 +398,9 @@ fn a_request_for_an_unknown_algorithm_fails() {
 
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Flare asked for a copy of app compressed with brotli, but the tool didn't offer one"
+        "Flare asked for a copy of app compressed with brotli, but the tool did not offer one"
     );
-    assert!(api.puts.borrow().is_empty());
+    assert!(api.puts.borrow().is_empty(), "{:?}", api.puts.borrow());
 }
 
 #[test]
@@ -401,7 +413,7 @@ fn skips_files_that_flare_has() {
     let (result, output) = run(&api, &[file("target/release/app")]);
 
     assert_eq!(result.unwrap(), Outcome::Done);
-    assert!(api.puts.borrow().is_empty());
+    assert!(api.puts.borrow().is_empty(), "{:?}", api.puts.borrow());
     assert_eq!(output, "already on Flare  target/release/app\n");
 }
 
@@ -503,8 +515,20 @@ fn an_unreachable_flare_does_not_fail() {
     assert_eq!(api.posted_paths().len(), 4);
     assert_eq!(
         output,
-        "warning: Flare can't be reached (status 503). The debug files were not uploaded.\n"
+        "warning: Flare cannot be reached (status 503). The debug files were not uploaded.\n"
     );
+}
+
+#[test]
+fn waits_before_each_retry_and_not_after_the_last_try() {
+    let api = FakeApi::default();
+
+    retry(&api, || {
+        Ok(Attempt::<()>::Temporary("status 503".to_owned()))
+    })
+    .unwrap();
+
+    assert_eq!(*api.waits.borrow(), RETRY_DELAYS);
 }
 
 #[test]
@@ -513,7 +537,8 @@ fn a_request_that_can_never_work_fails_without_retries() {
 
     let (result, _) = run(&api, &[file("app")]);
 
-    assert!(result.is_err());
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "cannot send the request to Flare");
     assert_eq!(api.posted_paths().len(), 1);
 }
 
@@ -531,7 +556,7 @@ fn an_unreachable_complete_does_not_fail() {
 
     assert_eq!(result.unwrap(), Outcome::Unavailable);
     assert!(
-        output.contains("app was uploaded, but Flare didn't register it"),
+        output.contains("app was uploaded, but Flare did not register it"),
         "{output}"
     );
 }

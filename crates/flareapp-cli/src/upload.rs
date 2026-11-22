@@ -14,33 +14,34 @@
 //!    with warnings to show.
 //!
 //! A request that Flare refuses, like one with a wrong API key, fails the command.
-//! When Flare or the storage can't be reached, even after retries, the command
-//! prints a warning and succeeds, so an outage of Flare doesn't stop a deploy.
+//! When Flare or the storage cannot be reached, also after retries, the command
+//! prints a warning and succeeds, so an outage of Flare does not stop a deploy.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use debugid::DebugId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tempfile::TempDir;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use crate::debug_file::DebugFile;
+use crate::debug_file::DebugObject;
 
 /// The Flare URL that the tool uploads to by default.
 pub(crate) const DEFAULT_ENDPOINT: &str = "https://flareapp.io";
 
-/// The most files that one describe request may hold. A limit of Flare.
+/// The most files that one describe request can hold. A limit of Flare.
 const MAX_FILES_PER_REQUEST: usize = 100;
 
-/// The most debug IDs that one file may have. A limit of Flare.
+/// The most debug IDs that one file can have. A limit of Flare.
 const MAX_DEBUG_IDS_PER_FILE: usize = 32;
 
 /// How long to wait before each new try of a request that failed for a temporary
@@ -74,26 +75,51 @@ pub(crate) struct UploadFile {
     pub(crate) zstd: Option<CompressedCopy>,
 }
 
-/// A copy of a debug file, compressed with zstd, in the temporary folder of the
-/// upload.
+/// A copy of a debug file, compressed with zstd, in the temporary folder of
+/// [`Prepared`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompressedCopy {
     pub(crate) path: PathBuf,
     pub(crate) size: u64,
 }
 
-/// Groups the objects that discovery found by their file. Reads the size and
-/// SHA-256 of each file, and writes a copy compressed with zstd to `temp_folder`.
-/// The copies must stay there until the upload is done.
+/// The files to upload, with the temporary folder that holds their compressed
+/// copies.
+///
+/// The copies exist as long as this value exists. Dropping it removes the folder,
+/// so the files cannot outlive their copies.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    pub(crate) files: Vec<UploadFile>,
+    _copies: TempDir,
+}
+
+/// Prepares the objects that discovery found for the upload. Groups the objects
+/// by their file, reads the size and SHA-256 of each file, and writes a copy
+/// compressed with zstd to a new temporary folder.
 ///
 /// # Errors
 ///
-/// Fails when a file can't be read, a copy can't be written, or a file has more
-/// debug IDs than Flare accepts.
-pub(crate) fn describe(
-    objects: &[DebugFile],
-    temp_folder: &Path,
-) -> anyhow::Result<Vec<UploadFile>> {
+/// Fails when the temporary folder cannot be created, a file cannot be read, a
+/// copy cannot be written, or a file has more debug IDs than Flare accepts.
+pub(crate) fn prepare(objects: &[DebugObject]) -> anyhow::Result<Prepared> {
+    let copies = tempfile::tempdir().context("cannot create a temporary folder")?;
+
+    let files = group_by_file(objects)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (path, debug_ids))| prepare_file(index, path, debug_ids, copies.path()))
+        .collect::<anyhow::Result<_>>()?;
+
+    Ok(Prepared {
+        files,
+        _copies: copies,
+    })
+}
+
+/// Groups `objects` by the file that holds them, in the order that discovery
+/// found them. Returns the path of each file with the debug IDs of its objects.
+fn group_by_file(objects: &[DebugObject]) -> Vec<(PathBuf, Vec<DebugId>)> {
     let mut grouped: Vec<(PathBuf, Vec<DebugId>)> = Vec::new();
     for object in objects {
         match grouped.iter_mut().find(|(path, _)| *path == object.path) {
@@ -103,34 +129,40 @@ pub(crate) fn describe(
     }
 
     grouped
-        .into_iter()
-        .enumerate()
-        .map(|(index, (path, debug_ids))| {
-            if debug_ids.len() > MAX_DEBUG_IDS_PER_FILE {
-                bail!(
-                    "{} has {} debug IDs, but Flare accepts at most {MAX_DEBUG_IDS_PER_FILE}",
-                    path.display(),
-                    debug_ids.len()
-                );
-            }
+}
 
-            // Numbered, because two debug files can have the same name.
-            let zstd_path = temp_folder.join(format!("{index}.zst"));
-            let summary = read_file(&path, &zstd_path)
-                .with_context(|| format!("cannot read {}", path.display()))?;
+/// Reads the file at `path` and writes its compressed copy to `temp_folder`.
+/// `index` is the number of the file in the upload, and it names the copy.
+fn prepare_file(
+    index: usize,
+    path: PathBuf,
+    debug_ids: Vec<DebugId>,
+    temp_folder: &Path,
+) -> anyhow::Result<UploadFile> {
+    if debug_ids.len() > MAX_DEBUG_IDS_PER_FILE {
+        bail!(
+            "{} has {} debug IDs, but Flare accepts at most {MAX_DEBUG_IDS_PER_FILE}",
+            path.display(),
+            debug_ids.len()
+        );
+    }
 
-            Ok(UploadFile {
-                path,
-                debug_ids,
-                size: summary.size,
-                sha256: summary.sha256,
-                zstd: (summary.compressed_size < summary.size).then_some(CompressedCopy {
-                    path: zstd_path,
-                    size: summary.compressed_size,
-                }),
-            })
-        })
-        .collect()
+    // Name each copy by its number, because debug files in different folders can
+    // have the same name.
+    let zstd_path = temp_folder.join(format!("{index}.zst"));
+    let summary =
+        read_file(&path, &zstd_path).with_context(|| format!("cannot read {}", path.display()))?;
+
+    Ok(UploadFile {
+        path,
+        debug_ids,
+        size: summary.size,
+        sha256: summary.sha256,
+        zstd: (summary.compressed_size < summary.size).then_some(CompressedCopy {
+            path: zstd_path,
+            size: summary.compressed_size,
+        }),
+    })
 }
 
 /// What [`read_file`] learns about a file.
@@ -171,8 +203,9 @@ fn read_file(path: &Path, zstd_path: &Path) -> io::Result<FileSummary> {
         size += read as u64;
     }
 
-    // The copy holds the size from before the read, so zstd would also fail, with
-    // a less clear message.
+    // The zstd frame already holds `expected_size`, from `set_pledged_src_size`.
+    // If the file changed during the read, `encoder.finish()` also fails, but
+    // with a less clear message.
     if size != expected_size {
         return Err(io::Error::other("the file changed while it was read"));
     }
@@ -190,12 +223,19 @@ fn read_file(path: &Path, zstd_path: &Path) -> io::Result<FileSummary> {
     })
 }
 
-/// How the upload ended, when Flare didn't refuse it.
-#[derive(Debug, PartialEq, Eq)]
+/// Formats one line of the upload output: `label` in a column of 18 characters,
+/// then `text`. The column puts the paths of all lines under each other.
+pub(crate) fn output_line(label: &str, text: impl fmt::Display) -> String {
+    format!("{label:<18}{text}")
+}
+
+/// How the upload ended, when Flare did not refuse it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// Every file is on Flare now.
     Done,
-    /// Flare or the storage can't be reached. Some files may not be uploaded.
+    /// Flare or the storage cannot be reached. The tool stopped, so the remaining
+    /// files are not uploaded.
     Unavailable,
 }
 
@@ -204,7 +244,7 @@ pub(crate) enum Outcome {
 /// # Errors
 ///
 /// Fails when Flare refuses a request, for example for a wrong API key, an expired
-/// upload or a file that doesn't match its description.
+/// upload or a file that does not match its description.
 pub(crate) fn upload<A: Api, W: Write>(
     api: &A,
     files: &[UploadFile],
@@ -217,7 +257,11 @@ pub(crate) fn upload<A: Api, W: Write>(
 
         for (file, answer) in batch.iter().zip(answers) {
             let Some(target) = answer.debug_file else {
-                writeln!(out, "already on Flare  {}", file.path.display())?;
+                writeln!(
+                    out,
+                    "{}",
+                    output_line("already on Flare", file.path.display())
+                )?;
                 continue;
             };
 
@@ -243,7 +287,7 @@ struct FileDescription<'a> {
     size: u64,
     /// Offers the compressed copies: the size of each copy, by the name of its
     /// algorithm, like `{"zstd": 143201554}`. Flare ignores an algorithm that it
-    /// doesn't accept, and an older Flare ignores the whole field.
+    /// does not accept, and an older Flare ignores the whole field.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     compressed_sizes: BTreeMap<&'static str, u64>,
 }
@@ -266,10 +310,10 @@ struct UploadTarget {
     upload_token: String,
     upload_url: String,
     /// The algorithm of the compressed copy that Flare wants, like `zstd`. `None`
-    /// means the file itself. An older Flare doesn't send this field.
+    /// means the file itself. An older Flare does not send this field.
     ///
     /// A string and not an enum, so an algorithm that this version of the tool
-    /// doesn't know gives a clear error for its file.
+    /// does not know gives a clear error for its file.
     #[serde(default)]
     compression: Option<String>,
 }
@@ -281,8 +325,8 @@ struct CompleteResponse {
     warnings: Vec<String>,
 }
 
-/// Asks Flare which files of `batch` it doesn't have. Returns `None` when Flare
-/// can't be reached.
+/// Asks Flare which files of `batch` it does not have. Returns `None` when Flare
+/// cannot be reached.
 fn describe_batch<A: Api, W: Write>(
     api: &A,
     batch: &[UploadFile],
@@ -301,11 +345,11 @@ fn describe_batch<A: Api, W: Write>(
     };
 
     let response = match post(api, "/api/debug-files/uploads", &request)? {
-        Ok(response) => response,
-        Err(failure) => {
+        Reply::Done(response) => response,
+        Reply::Unreachable(failure) => {
             writeln!(
                 out,
-                "warning: Flare can't be reached ({failure}). The debug files were not uploaded."
+                "warning: Flare cannot be reached ({failure}). The debug files were not uploaded."
             )?;
             return Ok(None);
         }
@@ -333,119 +377,222 @@ fn upload_file<A: Api, W: Write>(
 ) -> anyhow::Result<Outcome> {
     let path = file.path.display();
 
-    let (upload_path, upload_size) = match (target.compression.as_deref(), &file.zstd) {
-        (None, _) => (&file.path, file.size),
-        (Some(ZSTD), Some(copy)) => (&copy.path, copy.size),
-        (Some(algorithm), _) => bail!(
-            "Flare asked for a copy of {path} compressed with {algorithm}, but the tool didn't offer one"
-        ),
-    };
-
-    let uploaded = retry(api, || {
-        match api.put_file(&target.upload_url, upload_path, upload_size) {
-            Ok(status) if is_success(status) => Ok(Attempt::Done(())),
-            Ok(status) if is_temporary(status) => {
-                Ok(Attempt::Temporary(format!("status {status}")))
-            }
-            Ok(status) => bail!(
-                "the storage refused the upload of {path} with status {status}. Run the upload again"
-            ),
-            Err(error) if is_temporary_error(&error) => {
-                Ok(Attempt::Temporary(format!("{error:#}")))
-            }
-            Err(error) => Err(error.context(format!("cannot upload {path}"))),
-        }
-    })?;
-    if let Err(failure) = uploaded {
+    if let Reply::Unreachable(failure) = put_with_retries(api, file, target)? {
         writeln!(
             out,
-            "warning: the storage can't be reached ({failure}). {path} was not uploaded."
+            "warning: the storage cannot be reached ({failure}). {path} was not uploaded."
         )?;
         return Ok(Outcome::Unavailable);
     }
 
-    let request = serde_json::json!({ "debug_file_token": target.upload_token });
-    let response = match post(api, "/api/debug-files/uploads/complete", &request)? {
-        Ok(response) => response,
-        Err(failure) => {
+    let warnings = match complete(api, target)? {
+        Reply::Done(warnings) => warnings,
+        Reply::Unreachable(failure) => {
             writeln!(
                 out,
-                "warning: Flare can't be reached ({failure}). {path} was uploaded, but Flare \
-                 didn't register it. Run the upload again."
+                "warning: Flare cannot be reached ({failure}). {path} was uploaded, but Flare \
+                 did not register it. Run the upload again."
             )?;
             return Ok(Outcome::Unavailable);
         }
     };
-    let response: CompleteResponse = serde_json::from_str(&response).unwrap_or_default();
 
     let debug_ids: Vec<String> = file.debug_ids.iter().map(ToString::to_string).collect();
-    writeln!(out, "uploaded          {path}  ({})", debug_ids.join(", "))?;
-    for warning in response.warnings {
+    let text = format!("{path}  ({})", debug_ids.join(", "));
+    writeln!(out, "{}", output_line("uploaded", text))?;
+    for warning in warnings {
         writeln!(out, "warning: {warning}")?;
     }
 
     Ok(Outcome::Done)
 }
 
+/// Returns the path and the size of the version of `file` that Flare asked for
+/// in `target`: the file itself, or its compressed copy.
+///
+/// # Errors
+///
+/// Fails when Flare asks for a compressed copy that the tool did not offer.
+fn upload_source<'a>(
+    file: &'a UploadFile,
+    target: &UploadTarget,
+) -> anyhow::Result<(&'a Path, u64)> {
+    match (target.compression.as_deref(), &file.zstd) {
+        (None, _) => Ok((&file.path, file.size)),
+        (Some(ZSTD), Some(copy)) => Ok((&copy.path, copy.size)),
+        (Some(algorithm), _) => bail!(
+            "Flare asked for a copy of {} compressed with {algorithm}, but the tool did not offer one",
+            file.path.display()
+        ),
+    }
+}
+
+/// Sends `file` to the signed URL of `target`, and tries again after a temporary
+/// failure. Sends the version that Flare asked for, see [`upload_source`].
+///
+/// # Errors
+///
+/// Fails when Flare asks for a copy that the tool did not offer, or when the
+/// storage refuses the file.
+fn put_with_retries<A: Api>(
+    api: &A,
+    file: &UploadFile,
+    target: &UploadTarget,
+) -> anyhow::Result<Reply<()>> {
+    let path = file.path.display();
+    let (source, size) = upload_source(file, target)?;
+
+    retry(api, || {
+        match api.put_file(&target.upload_url, source, size) {
+            Ok(status) => attempt_from_status(status, (), |()| {
+                anyhow!(
+                    "the storage refused the upload of {path} with status {status}. Run the upload again"
+                )
+            }),
+            Err(error) => attempt_from_error(error, format!("cannot upload {path}")),
+        }
+    })
+}
+
+/// Tells Flare that the file of `target` is uploaded, and tries again after a
+/// temporary failure. Returns the warnings that Flare found in the file.
+///
+/// # Errors
+///
+/// Fails when Flare refuses the request, for example when the file does not
+/// match its description.
+fn complete<A: Api>(api: &A, target: &UploadTarget) -> anyhow::Result<Reply<Vec<String>>> {
+    let request = serde_json::json!({ "debug_file_token": target.upload_token });
+    let reply = post(api, "/api/debug-files/uploads/complete", &request)?;
+
+    Ok(reply.map(|body| {
+        let response: CompleteResponse = serde_json::from_str(&body).unwrap_or_default();
+
+        response.warnings
+    }))
+}
+
 /// One try of a request.
 enum Attempt<T> {
     /// The request worked.
     Done(T),
-    /// The request failed for a reason that may go away, like a server error.
+    /// The request failed for a reason that a later try can fix, like a server
+    /// error.
     Temporary(String),
 }
 
+/// How a request ended after all its tries.
+///
+/// A refusal of Flare or the storage is not a `Reply`. The functions that return
+/// a `Reply` return an `Err` for a refusal, because a refusal fails the command.
+enum Reply<T> {
+    /// The request worked.
+    Done(T),
+    /// Flare or the storage cannot be reached, also after all retries. Holds the
+    /// reason of the last failure.
+    Unreachable(String),
+}
+
+impl<T> Reply<T> {
+    /// Changes the value of a request that worked with `change`.
+    fn map<U>(self, change: impl FnOnce(T) -> U) -> Reply<U> {
+        match self {
+            Self::Done(value) => Reply::Done(change(value)),
+            Self::Unreachable(reason) => Reply::Unreachable(reason),
+        }
+    }
+}
+
 /// Runs `request` until it is done or fails for good, and tries again after a
-/// temporary failure. Returns `Err` with the last failure when all tries failed.
-fn retry<A, T, F>(api: &A, mut request: F) -> anyhow::Result<Result<T, String>>
+/// temporary failure.
+///
+/// The first try runs at once. Each retry first waits for its delay from
+/// [`RETRY_DELAYS`], so the last try does not wait after it fails.
+///
+/// # Errors
+///
+/// Fails when `request` fails for good, for example when Flare refuses it.
+fn retry<A, T, F>(api: &A, mut request: F) -> anyhow::Result<Reply<T>>
 where
     A: Api,
     F: FnMut() -> anyhow::Result<Attempt<T>>,
 {
-    let mut failure = String::new();
-    let waits = RETRY_DELAYS.iter().map(|delay| Some(api.scale(*delay)));
-
-    for wait in waits.chain([None]) {
-        match request()? {
-            Attempt::Done(value) => return Ok(Ok(value)),
-            Attempt::Temporary(reason) => failure = reason,
+    let mut attempt = request()?;
+    for delay in RETRY_DELAYS {
+        if let Attempt::Done(_) = attempt {
+            break;
         }
-        if let Some(wait) = wait {
-            thread::sleep(wait);
-        }
+        thread::sleep(api.retry_delay(delay));
+        attempt = request()?;
     }
 
-    Ok(Err(failure))
+    Ok(match attempt {
+        Attempt::Done(value) => Reply::Done(value),
+        Attempt::Temporary(reason) => Reply::Unreachable(reason),
+    })
 }
 
 /// Sends `body` to `path` of the Flare API, and tries again after a temporary
-/// failure. Returns the body of the answer, or `Err` with the last failure when
-/// Flare can't be reached.
+/// failure. Returns the body of the answer, or [`Reply::Unreachable`] when Flare
+/// cannot be reached.
 ///
 /// # Errors
 ///
 /// Fails when Flare refuses the request.
-fn post<A: Api, B: Serialize>(
-    api: &A,
-    path: &str,
-    body: &B,
-) -> anyhow::Result<Result<String, String>> {
+fn post<A: Api, B: Serialize>(api: &A, path: &str, body: &B) -> anyhow::Result<Reply<String>> {
     let body = serde_json::to_vec(body)?;
 
-    retry(api, || match api.post(path, &body) {
-        Ok(response) if is_success(response.status) => Ok(Attempt::Done(response.body)),
-        Ok(response) if is_temporary(response.status) => {
-            Ok(Attempt::Temporary(format!("status {}", response.status)))
-        }
-        Ok(response) => bail!("Flare refused the request: {}", refusal(&response)),
-        Err(error) if is_temporary_error(&error) => Ok(Attempt::Temporary(format!("{error:#}"))),
-        Err(error) => Err(error.context("cannot send the request to Flare")),
-    })
+    let reply = retry(api, || match api.post(path, &body) {
+        Ok(response) => attempt_from_status(response.status, response, |response| {
+            anyhow!("Flare refused the request: {}", refusal(&response))
+        }),
+        Err(error) => attempt_from_error(error, "cannot send the request to Flare"),
+    })?;
+
+    Ok(reply.map(|response| response.body))
 }
 
-/// Network failures may work on a later try. Other errors fail every time, like
-/// a URL without a scheme, an API key that is not a valid header, or a file that
-/// can't be read.
+/// Turns the status of an answer into one try. A 2xx status gives `value`, and a
+/// status that a later try can fix is temporary.
+///
+/// # Errors
+///
+/// Fails with the error that `refused` makes from `value` for every other
+/// status, because a retry does not change the answer.
+fn attempt_from_status<T>(
+    status: u16,
+    value: T,
+    refused: impl FnOnce(T) -> anyhow::Error,
+) -> anyhow::Result<Attempt<T>> {
+    if is_success(status) {
+        Ok(Attempt::Done(value))
+    } else if is_temporary(status) {
+        Ok(Attempt::Temporary(format!("status {status}")))
+    } else {
+        Err(refused(value))
+    }
+}
+
+/// Turns a request that failed without an answer into one try. A network
+/// failure is temporary.
+///
+/// # Errors
+///
+/// Returns every other error with `context`, because it fails on every try.
+fn attempt_from_error<T, C>(error: anyhow::Error, context: C) -> anyhow::Result<Attempt<T>>
+where
+    C: fmt::Display + Send + Sync + 'static,
+{
+    if is_temporary_error(&error) {
+        Ok(Attempt::Temporary(format!("{error:#}")))
+    } else {
+        Err(error.context(context))
+    }
+}
+
+/// Returns whether a later try can fix `error`, like a network failure. Other
+/// errors fail every time, like a URL without a scheme, an API key that is not a
+/// valid header, or a file that cannot be read.
 fn is_temporary_error(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<ureq::Error>(),
@@ -463,7 +610,8 @@ fn is_success(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
-/// Server errors, rate limits and timeouts may work on a later try.
+/// Returns whether a later try can fix an answer with `status`: a server error,
+/// a rate limit or a timeout.
 fn is_temporary(status: u16) -> bool {
     status >= 500 || status == 408 || status == 429
 }
@@ -501,9 +649,9 @@ pub(crate) trait Api {
     /// the status.
     fn put_file(&self, url: &str, path: &Path, size: u64) -> anyhow::Result<u16>;
 
-    /// Returns how long to wait instead of `delay` before a retry. Tests return
-    /// zero.
-    fn scale(&self, delay: Duration) -> Duration {
+    /// Returns the wait before a retry. `delay` is the wait from
+    /// [`RETRY_DELAYS`]. Tests return zero, so they do not wait.
+    fn retry_delay(&self, delay: Duration) -> Duration {
         delay
     }
 }
@@ -565,8 +713,8 @@ impl Api for UreqApi {
     fn put_file(&self, url: &str, path: &Path, size: u64) -> anyhow::Result<u16> {
         let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
 
-        // Object storage needs the length up front; it doesn't accept a chunked
-        // body. The URL only signs the host, so no other headers are needed.
+        // Object storage needs the length up front and refuses a chunked body.
+        // The URL only signs the host, so no other headers are needed.
         let response = self
             .agent
             .put(url)

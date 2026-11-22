@@ -1074,6 +1074,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "symbolic-common",
  "symbolic-debuginfo",
  "tempfile",
  "ureq",

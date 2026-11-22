@@ -15,14 +15,15 @@ mod discover;
 mod fixture;
 mod upload;
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 
-use crate::debug_file::DebugFile;
+use crate::debug_file::DebugObject;
+use crate::discover::Found;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -42,7 +43,7 @@ enum Command {
         /// The binary or debug file to check.
         file: PathBuf,
     },
-    /// Finds the debug files of a build and uploads the ones Flare doesn't have.
+    /// Finds the debug files of a build and uploads the ones that Flare does not have.
     ///
     /// Needs the private API key of your Flare project in `FLARE_KEY`.
     UploadDebugFiles {
@@ -78,84 +79,175 @@ fn main() -> ExitCode {
 }
 
 fn check(path: &Path) -> anyhow::Result<()> {
-    let files = debug_file::read(path)?;
-    if files.is_empty() {
+    let objects = debug_file::read(path)?;
+    if objects.is_empty() {
         bail!(
             "{} is not a binary or debug file that Flare can read",
             path.display()
         );
     }
 
-    for file in files {
-        print_details(&file);
+    let mut out = io::stdout().lock();
+    for object in objects {
+        print_details(&object, &mut out)?;
     }
 
     Ok(())
 }
 
-fn print_details(file: &DebugFile) {
+/// Writes what Flare reads from `object` to `out`, one fact per line, and says
+/// whether Flare can use it.
+fn print_details<W: Write>(object: &DebugObject, out: &mut W) -> io::Result<()> {
     let yes_no = |value: bool| if value { "yes" } else { "no" };
 
-    println!("{}", file.path.display());
-    println!("  format        {}", file.format);
-    println!("  kind          {}", file.kind.human_name());
-    println!("  architecture  {}", file.arch);
-    println!("  debug ID      {}", file.debug_id);
-    match &file.code_id {
-        Some(code_id) => println!("  code ID       {code_id}"),
-        None => println!("  code ID       none"),
+    writeln!(out, "{}", object.path.display())?;
+    writeln!(out, "  format        {}", object.format)?;
+    writeln!(out, "  kind          {}", object.kind.human_name())?;
+    writeln!(out, "  architecture  {}", object.arch)?;
+    writeln!(out, "  debug ID      {}", object.debug_id)?;
+    match &object.code_id {
+        Some(code_id) => writeln!(out, "  code ID       {code_id}")?,
+        None => writeln!(out, "  code ID       none")?,
     }
-    println!("  symbols       {}", yes_no(file.has_symbols));
-    println!("  debug info    {}", yes_no(file.has_debug_info));
-    println!("  unwind info   {}", yes_no(file.has_unwind_info));
-    println!("  sources       {}", yes_no(file.has_sources));
+    writeln!(out, "  symbols       {}", yes_no(object.has_symbols))?;
+    writeln!(out, "  debug info    {}", yes_no(object.has_debug_info))?;
+    writeln!(out, "  unwind info   {}", yes_no(object.has_unwind_info))?;
+    writeln!(out, "  sources       {}", yes_no(object.has_sources))?;
 
-    match file.missing() {
-        Some(missing) => println!("  Flare cannot use this file: {missing}."),
-        None => println!("  Flare can use this file."),
+    match object.missing() {
+        Some(missing) => writeln!(out, "  Flare cannot use this file: {missing}."),
+        None => writeln!(out, "  Flare can use this file."),
     }
 }
 
 fn upload_debug_files(paths: &[PathBuf], dry_run: bool, endpoint: &str) -> anyhow::Result<()> {
     let found = discover::find(paths)?;
-
-    for (file, missing) in &found.skipped {
-        println!("skipped           {}: {missing}", file.path.display());
-    }
-    for (path, reason) in &found.unreadable {
-        println!(
-            "skipped           {}: cannot read it ({reason})",
-            path.display()
-        );
-    }
-
+    print_skipped(&found);
     if found.usable.is_empty() {
         bail!("found no debug files that Flare can use");
     }
 
     if dry_run {
-        for file in &found.usable {
-            println!(
-                "would upload      {}  ({}, {})",
-                file.path.display(),
-                file.debug_id,
-                file.arch
-            );
-        }
+        print_planned(&found.usable);
         return Ok(());
     }
 
-    let key = std::env::var("FLARE_KEY")
+    let key = api_key()?;
+    let prepared = upload::prepare(&found.usable)?;
+    let api = upload::UreqApi::new(endpoint, key);
+    // An outage of Flare only prints a warning, so the command succeeds with
+    // either outcome.
+    upload::upload(&api, &prepared.files, &mut io::stdout().lock())?;
+
+    Ok(())
+}
+
+/// Prints one line for each file that the upload leaves out, with the reason.
+fn print_skipped(found: &Found) {
+    for (object, missing) in &found.skipped {
+        let text = format!("{}: {missing}", object.path.display());
+        println!("{}", upload::output_line("skipped", text));
+    }
+    for (path, reason) in &found.unreadable {
+        let text = format!("{}: cannot read it ({reason})", path.display());
+        println!("{}", upload::output_line("skipped", text));
+    }
+}
+
+/// Prints one line for each debug object that a real upload sends, for a dry
+/// run.
+fn print_planned(objects: &[DebugObject]) {
+    for object in objects {
+        let text = format!(
+            "{}  ({}, {})",
+            object.path.display(),
+            object.debug_id,
+            object.arch
+        );
+        println!("{}", upload::output_line("would upload", text));
+    }
+}
+
+/// Returns the private API key of the Flare project, from `FLARE_KEY`.
+///
+/// # Errors
+///
+/// Fails when `FLARE_KEY` is not set, or holds only spaces.
+fn api_key() -> anyhow::Result<String> {
+    std::env::var("FLARE_KEY")
         .ok()
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty())
-        .context("set FLARE_KEY to the private API key of your Flare project")?;
+        .context("set FLARE_KEY to the private API key of your Flare project")
+}
 
-    // Holds the compressed copies until the upload is done, and removes them after.
-    let temp_folder = tempfile::tempdir().context("cannot create a temporary folder")?;
-    let files = upload::describe(&found.usable, temp_folder.path())?;
-    let api = upload::UreqApi::new(endpoint, key);
-    upload::upload(&api, &files, &mut io::stdout().lock())?;
+#[cfg(test)]
+mod tests {
+    use debugid::CodeId;
 
-    Ok(())
+    use super::*;
+    use crate::fixture;
+
+    const DEBUG_ID: &str = "1c877035-9424-3a67-aa37-a2c7360781ed";
+
+    /// Runs [`print_details`] for `object` and returns what it wrote.
+    fn details(object: &DebugObject) -> String {
+        let mut out = Vec::new();
+        print_details(object, &mut out).unwrap();
+
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn check_prints_what_flare_reads_from_an_object() {
+        let object = DebugObject {
+            code_id: Some(CodeId::new("1c87703594243a67aa37a2c7360781ed".to_owned())),
+            ..fixture::object("app.dSYM/Contents/Resources/DWARF/app", DEBUG_ID)
+        };
+
+        let output = details(&object);
+
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "app.dSYM/Contents/Resources/DWARF/app",
+                "  format        macho",
+                "  kind          debug companion",
+                "  architecture  arm64",
+                "  debug ID      1c877035-9424-3a67-aa37-a2c7360781ed",
+                "  code ID       1c87703594243a67aa37a2c7360781ed",
+                "  symbols       yes",
+                "  debug info    yes",
+                "  unwind info   yes",
+                "  sources       no",
+                "  Flare can use this file.",
+            ]
+        );
+    }
+
+    #[test]
+    fn check_prints_none_for_an_object_without_a_code_id() {
+        let object = fixture::object("app", DEBUG_ID);
+
+        let output = details(&object);
+
+        assert!(output.contains("\n  code ID       none\n"), "{output}");
+    }
+
+    #[test]
+    fn check_explains_why_flare_cannot_use_an_object() {
+        let object = DebugObject {
+            has_debug_info: false,
+            ..fixture::object("app", DEBUG_ID)
+        };
+
+        let output = details(&object);
+
+        assert!(
+            output
+                .ends_with("\n  Flare cannot use this file: the file has no debug information.\n"),
+            "{output}"
+        );
+    }
 }
