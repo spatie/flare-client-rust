@@ -90,14 +90,30 @@ mod tests {
         DotenvFile::read(dotenvy::Iter::new(Cursor::new(contents)))
     }
 
-    #[test]
-    fn reads_variables() {
-        let file = parse("# Flare\nFLARE_KEY=secret\nexport FLARE_ENVIRONMENT=\"staging\"\n");
+    /// A file with a comment, a plain value and an exported value in quotes.
+    const FILE: &str = "# Flare\nFLARE_KEY=secret\nexport FLARE_ENVIRONMENT=\"staging\"\n";
 
-        assert_eq!(file.get("FLARE_KEY").as_deref(), Some("secret"));
-        assert_eq!(file.get("FLARE_ENVIRONMENT").as_deref(), Some("staging"));
-        assert_eq!(file.get("FLARE_ENDPOINT"), None);
-        assert_eq!(file.error(), None);
+    #[test]
+    fn reads_plain_values() {
+        assert_eq!(parse(FILE).get("FLARE_KEY").as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn reads_exported_values_without_their_quotes() {
+        assert_eq!(
+            parse(FILE).get("FLARE_ENVIRONMENT").as_deref(),
+            Some("staging")
+        );
+    }
+
+    #[test]
+    fn has_no_value_for_a_missing_name() {
+        assert_eq!(parse(FILE).get("FLARE_ENDPOINT"), None);
+    }
+
+    #[test]
+    fn has_no_error_for_a_valid_file() {
+        assert_eq!(parse(FILE).error(), None);
     }
 
     #[test]

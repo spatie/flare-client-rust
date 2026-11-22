@@ -434,21 +434,49 @@ mod tests {
         assert_eq!(batcher.next_send_at(), Some(now + Trace::MIN_INTERVAL));
     }
 
+    /// Returns a batcher that holds as many records as it can: `0` to `4`.
+    fn full_batcher(now: Instant) -> Batcher<Log> {
+        let mut batcher = Batcher::new(&config());
+        for index in 0..5 {
+            batcher.push(log(&index.to_string()), now);
+        }
+
+        batcher
+    }
+
     #[test]
-    fn drops_the_oldest_record_when_full() {
+    fn push_returns_true_while_there_is_room() {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
 
-        for index in 0..5 {
-            assert!(batcher.push(log(&index.to_string()), now));
-        }
+        let pushed: Vec<bool> = (0..5)
+            .map(|index| batcher.push(log(&index.to_string()), now))
+            .collect();
+
+        assert_eq!(pushed, [true; 5]);
+    }
+
+    #[test]
+    fn push_returns_false_when_full() {
+        let now = Instant::now();
+        let mut batcher = full_batcher(now);
 
         assert!(!batcher.push(log("5"), now));
-        assert_eq!(batcher.records.len(), 5);
-        assert_eq!(
-            batcher.records.front().map(|log| &log.record.body),
-            Some(&"1".into())
-        );
+    }
+
+    #[test]
+    fn drops_the_oldest_record_when_full() {
+        let now = Instant::now();
+        let mut batcher = full_batcher(now);
+
+        batcher.push(log("5"), now);
+
+        let bodies: Vec<&str> = batcher
+            .batch()
+            .iter()
+            .map(|log| log.record.body.as_str())
+            .collect();
+        assert_eq!(bodies, ["1", "2", "3"]);
     }
 
     #[test]
@@ -489,17 +517,42 @@ mod tests {
     }
 
     #[test]
-    fn a_flush_is_done_before_a_later_retry() {
+    fn a_flush_is_not_done_while_its_records_wait() {
         let now = Instant::now();
         let mut batcher = Batcher::new(&config());
         batcher.push(log("one"), now);
+
         let mark = batcher.flush();
 
         assert!(!batcher.is_flush_done_by(mark, now + secs(2)));
+    }
 
+    /// Returns a batcher whose flush of one record waits for a retry in 60
+    /// seconds, and the mark of that flush.
+    fn flush_with_a_retry(now: Instant) -> (Batcher<Log>, u64) {
+        let mut batcher = Batcher::new(&config());
+        batcher.push(log("one"), now);
+        let mark = batcher.flush();
         batcher.schedule_retry(now, Some(secs(60)));
 
+        (batcher, mark)
+    }
+
+    #[test]
+    fn a_flush_is_done_by_a_deadline_before_its_retry() {
+        let now = Instant::now();
+
+        let (batcher, mark) = flush_with_a_retry(now);
+
         assert!(batcher.is_flush_done_by(mark, now + secs(2)));
+    }
+
+    #[test]
+    fn a_flush_is_not_done_by_a_deadline_after_its_retry() {
+        let now = Instant::now();
+
+        let (batcher, mark) = flush_with_a_retry(now);
+
         assert!(!batcher.is_flush_done_by(mark, now + secs(61)));
     }
 

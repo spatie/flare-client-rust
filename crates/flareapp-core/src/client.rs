@@ -686,17 +686,35 @@ mod tests {
         assert_eq!(requests[0].url, "https://ingress.test/v1/logs");
     }
 
-    #[test]
-    fn requests_carry_the_api_key_and_content_type() {
+    /// Sends one log, and returns the headers of the request.
+    fn log_request_headers() -> Vec<(&'static str, String)> {
         let transport = FakeTransport::default();
         let client = Client::start(config(&transport)).unwrap();
 
         client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
-        let headers = &transport.requests()[0].headers;
-        assert!(headers.contains(&("x-api-token", "secret".to_owned())));
-        assert!(headers.contains(&("content-type", "application/json".to_owned())));
+        transport.requests().remove(0).headers
+    }
+
+    #[test]
+    fn requests_carry_the_api_key() {
+        let headers = log_request_headers();
+
+        assert!(
+            headers.contains(&("x-api-token", "secret".to_owned())),
+            "{headers:?}"
+        );
+    }
+
+    #[test]
+    fn requests_carry_the_content_type() {
+        let headers = log_request_headers();
+
+        assert!(
+            headers.contains(&("content-type", "application/json".to_owned())),
+            "{headers:?}"
+        );
     }
 
     #[test]
@@ -747,9 +765,12 @@ mod tests {
             client.send_log("shop", log(body));
         }
 
-        let requests = transport.wait_for_requests(2, WAIT);
-        assert_eq!(requests.len(), 2);
-        assert!(requests.iter().all(|request| record_count(request) == 2));
+        let counts: Vec<usize> = transport
+            .wait_for_requests(2, WAIT)
+            .iter()
+            .map(record_count)
+            .collect();
+        assert_eq!(counts, [2, 2]);
     }
 
     #[test]
@@ -801,12 +822,10 @@ mod tests {
         client.send_log("shop", log("one"));
 
         assert!(client.flush(WAIT));
-        let requests = transport.requests();
-        assert_eq!(requests.len(), 3);
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.body == requests[0].body)
+        let bodies: Vec<serde_json::Value> = transport.requests().iter().map(json).collect();
+        assert_eq!(
+            bodies,
+            [bodies[0].clone(), bodies[0].clone(), bodies[0].clone()]
         );
     }
 
@@ -933,12 +952,12 @@ mod tests {
         opener.join().unwrap();
 
         assert!(id.is_some());
-        assert!(
-            transport
-                .requests()
-                .iter()
-                .any(|request| request.signal == Signal::Errors)
-        );
+        let signals: Vec<Signal> = transport
+            .requests()
+            .iter()
+            .map(|request| request.signal)
+            .collect();
+        assert!(signals.contains(&Signal::Errors), "{signals:?}");
     }
 
     #[test]

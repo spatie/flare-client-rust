@@ -503,21 +503,43 @@ mod tests {
     }
 
     #[test]
-    fn reads_settings_from_environment_variables() {
-        let config = from([
-            ("FLARE_KEY", "secret"),
-            ("FLARE_ENVIRONMENT", "staging"),
-            ("FLARE_TRACES_SAMPLE_RATE", "0.25"),
-            ("FLARE_ENDPOINT", "http://localhost:4318/"),
-            ("FLARE_DEBUG", "1"),
-            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
-        ]);
+    fn reads_the_api_key_from_flare_key() {
+        let config = from([("FLARE_KEY", "secret")]);
 
         assert_eq!(config.api_key.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn reads_the_environment_from_flare_environment() {
+        let config = from([("FLARE_ENVIRONMENT", "staging")]);
+
         assert_eq!(config.environment.as_deref(), Some("staging"));
-        assert!((config.traces_sample_rate - 0.25).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn reads_the_sample_rate_from_flare_traces_sample_rate() {
+        let config = from([("FLARE_TRACES_SAMPLE_RATE", "0.25")]);
+
+        let rate = config.traces_sample_rate;
+        assert!((rate - 0.25).abs() < f64::EPSILON, "{rate}");
+    }
+
+    #[test]
+    fn reads_the_endpoint_without_its_last_slash_from_flare_endpoint() {
+        let config = from([("FLARE_ENDPOINT", "http://localhost:4318/")]);
+
         assert_eq!(config.endpoint, "http://localhost:4318");
-        assert!(config.debug);
+    }
+
+    #[test]
+    fn reads_the_debug_setting_from_flare_debug() {
+        assert!(from([("FLARE_DEBUG", "1")]).debug);
+    }
+
+    #[test]
+    fn reads_the_protocol_from_otel_exporter_otlp_protocol() {
+        let config = from([("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")]);
+
         assert_eq!(config.otlp_protocol, OtlpProtocol::HttpJson);
     }
 
@@ -536,15 +558,21 @@ mod tests {
     }
 
     #[test]
-    fn ignores_invalid_values() {
-        let config = from([
-            ("FLARE_TRACES_SAMPLE_RATE", "often"),
-            ("FLARE_DEBUG", "yes"),
-            ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
-        ]);
+    fn ignores_a_sample_rate_that_is_not_a_number() {
+        let rate = from([("FLARE_TRACES_SAMPLE_RATE", "often")]).traces_sample_rate;
 
-        assert!(config.traces_sample_rate.abs() < f64::EPSILON);
-        assert!(!config.debug);
+        assert!(rate.abs() < f64::EPSILON, "{rate}");
+    }
+
+    #[test]
+    fn ignores_a_debug_setting_that_is_not_1() {
+        assert!(!from([("FLARE_DEBUG", "yes")]).debug);
+    }
+
+    #[test]
+    fn ignores_an_unknown_protocol() {
+        let config = from([("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")]);
+
         assert_eq!(config.otlp_protocol, OtlpProtocol::HttpProtobuf);
     }
 

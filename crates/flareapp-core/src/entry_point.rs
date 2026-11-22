@@ -532,12 +532,10 @@ mod tests {
         });
 
         assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
-            Some("GET /users/{id}")
-        );
-        assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.type").as_deref(),
-            Some("axum_route")
+            entry_point,
+            EntryPoint::web("https://shop.test/users/7")
+                .handler_identifier("GET /users/{id}")
+                .handler_type("axum_route")
         );
     }
 
@@ -552,12 +550,8 @@ mod tests {
         });
 
         assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
-            Some("GET /users/{id}")
-        );
-        assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.type"),
-            None
+            entry_point,
+            EntryPoint::web("https://shop.test/users/7").handler_identifier("GET /users/{id}")
         );
     }
 
@@ -572,12 +566,9 @@ mod tests {
         });
 
         assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
-            Some("GET /users/7")
-        );
-        assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.type"),
-            None
+            entry_point,
+            EntryPoint::web("https://shop.test/users/7?tab=orders")
+                .handler_identifier("GET /users/7")
         );
     }
 
@@ -592,8 +583,9 @@ mod tests {
         });
 
         assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
-            Some("GET /users/7")
+            entry_point,
+            EntryPoint::web("https://shop.test/users/7?tab=orders")
+                .handler_identifier("GET /users/7")
         );
     }
 
@@ -608,8 +600,8 @@ mod tests {
         });
 
         assert_eq!(
-            attribute(&entry_point, "flare.entry_point.handler.identifier").as_deref(),
-            Some("/users/7")
+            entry_point,
+            EntryPoint::web("https://shop.test/users/7").handler_identifier("/users/7")
         );
     }
 }
