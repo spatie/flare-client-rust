@@ -277,10 +277,14 @@ mod spec {
         value
     }
 
+    /// Parses traces in OTLP/JSON with the official OTLP types.
+    fn json_traces(json: &[u8]) -> ExportTraceServiceRequest {
+        serde_json::from_value(without_null_parents(json)).unwrap()
+    }
+
     #[test]
     fn traces_are_valid_otlp() {
-        let request: ExportTraceServiceRequest =
-            serde_json::from_value(without_null_parents(&encoded_traces())).unwrap();
+        let request = json_traces(&encoded_traces());
 
         let spans = &request.resource_spans[0].scope_spans[0].spans;
         assert_eq!(spans.len(), 2);
@@ -317,10 +321,6 @@ mod spec {
             records[0].body.as_ref().and_then(|body| body.value.clone()),
             Some(Value::StringValue("User logged in".to_owned()))
         );
-    }
-
-    fn json_traces(json: &[u8]) -> ExportTraceServiceRequest {
-        serde_json::from_value(without_null_parents(json)).unwrap()
     }
 
     #[test]
