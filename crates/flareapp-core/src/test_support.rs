@@ -129,15 +129,16 @@ pub fn attribute<'a>(attributes: &'a [KeyValue], key: &str) -> Option<&'a AnyVal
 
 /// Returns a short span without a parent.
 pub fn span() -> Span {
-    Span::new(
-        TraceId::random(),
-        SpanId::random(),
-        None,
-        "test",
-        SpanKind::Internal,
-        1,
-        2,
-    )
+    Span {
+        start_time_unix_nano: 1,
+        end_time_unix_nano: 2,
+        ..Span::new(
+            TraceId::random(),
+            SpanId::random(),
+            "test",
+            SpanKind::Internal,
+        )
+    }
 }
 
 /// Takes the lock that makes tests take turns. Tests share the global Flare

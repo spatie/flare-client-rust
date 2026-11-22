@@ -487,15 +487,11 @@ impl Recording {
     ) -> Self {
         let metadata = attributes.metadata();
         let mut recording = Self {
-            span: Span::new(
-                trace_id,
-                span_id,
+            span: Span {
                 parent_span_id,
-                metadata.name(),
-                SpanKind::Internal,
-                now_unix_nanos(),
-                0,
-            ),
+                start_time_unix_nano: now_unix_nanos(),
+                ..Span::new(trace_id, span_id, metadata.name(), SpanKind::Internal)
+            },
             status_is_explicit: false,
         };
 
@@ -696,11 +692,8 @@ mod tests {
             span: Span::new(
                 TraceId::random(),
                 SpanId::random(),
-                None,
                 "checkout",
                 SpanKind::Internal,
-                0,
-                0,
             ),
             status_is_explicit: false,
         }

@@ -68,15 +68,12 @@ impl Query {
 
         // Flare's PHP client also names query spans after their SQL. sqlx binds
         // values as parameters, so the SQL has no values in it.
-        let mut span = Span::new(
-            trace_id,
-            SpanId::random(),
-            Some(parent_span_id),
-            text.clone(),
-            SpanKind::Client,
-            start,
-            end,
-        );
+        let mut span = Span {
+            parent_span_id: Some(parent_span_id),
+            start_time_unix_nano: start,
+            end_time_unix_nano: end,
+            ..Span::new(trace_id, SpanId::random(), text.clone(), SpanKind::Client)
+        };
         span.attributes.push(KeyValue::new("db.query.text", text));
         if let Some(rows) = self.rows_returned {
             span.attributes

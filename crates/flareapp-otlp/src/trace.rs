@@ -152,26 +152,35 @@ pub struct Span {
 }
 
 impl Span {
-    /// Creates a span with no attributes, events or links, and an unset status.
+    /// Creates a span without a parent, attributes, events or links, and with an
+    /// unset status. The start and end times are 0.
+    ///
+    /// Set the other fields with struct update syntax:
+    ///
+    /// ```
+    /// use flareapp_otlp::{Span, SpanId, SpanKind, TraceId, now_unix_nanos};
+    ///
+    /// let span = Span {
+    ///     start_time_unix_nano: now_unix_nanos(),
+    ///     ..Span::new(TraceId::random(), SpanId::random(), "checkout", SpanKind::Internal)
+    /// };
+    /// ```
     pub fn new<N: Into<Cow<'static, str>>>(
         trace_id: TraceId,
         span_id: SpanId,
-        parent_span_id: Option<SpanId>,
         name: N,
         kind: SpanKind,
-        start_time_unix_nano: u64,
-        end_time_unix_nano: u64,
     ) -> Self {
         Self {
             trace_id,
             span_id,
             trace_state: String::new(),
-            parent_span_id,
+            parent_span_id: None,
             flags: 0,
             name: name.into(),
             kind,
-            start_time_unix_nano,
-            end_time_unix_nano,
+            start_time_unix_nano: 0,
+            end_time_unix_nano: 0,
             attributes: Vec::new(),
             dropped_attributes_count: 0,
             events: Vec::new(),

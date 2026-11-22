@@ -25,6 +25,8 @@ fn scope() -> InstrumentationScope {
 fn span() -> Span {
     Span {
         flags: 0x101,
+        start_time_unix_nano: START,
+        end_time_unix_nano: START + 25_000_000,
         attributes: vec![
             KeyValue::new("flare.span_type", "request"),
             KeyValue::new("http.request.method", "GET"),
@@ -35,15 +37,7 @@ fn span() -> Span {
             "Cache hit - user:42",
             vec![KeyValue::new("cache.result", "hit")],
         )],
-        ..Span::new(
-            TRACE_ID,
-            ROOT_SPAN_ID,
-            None,
-            "GET /users/{id}",
-            SpanKind::Server,
-            START,
-            START + 25_000_000,
-        )
+        ..Span::new(TRACE_ID, ROOT_SPAN_ID, "GET /users/{id}", SpanKind::Server)
     }
 }
 
