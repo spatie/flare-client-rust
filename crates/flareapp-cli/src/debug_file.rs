@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use debugid::{CodeId, DebugId};
+use symbolic_common::ByteView;
 use symbolic_debuginfo::{Archive, FileFormat, ObjectKind, peek};
 
 /// The number of bytes that `peek` needs to recognize every format, including
@@ -83,12 +84,17 @@ impl DebugFile {
 ///
 /// Returns an empty list when the file is not an object file, or when it holds
 /// only object kinds that Flare does not need, like the `.o` files of a build.
+///
+/// The file is memory mapped and not read into memory, because a debug file can
+/// be hundreds of MB. The operating system then loads only the parts that the
+/// parser reads. Another program must not change the file during the read,
+/// because a file that becomes shorter can crash the tool.
 pub(crate) fn read(path: &Path) -> anyhow::Result<Vec<DebugFile>> {
     if !looks_like_an_object(path)? {
         return Ok(Vec::new());
     }
 
-    let data = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let data = ByteView::open(path).with_context(|| format!("cannot read {}", path.display()))?;
     let archive =
         Archive::parse(&data).with_context(|| format!("cannot parse {}", path.display()))?;
 
