@@ -191,8 +191,14 @@ impl SpanData {
     }
 
     /// Returns `true` when the span is the first span of its trace in this process.
-    pub(crate) fn is_local_root(&self) -> bool {
+    fn is_local_root(&self) -> bool {
         matches!(self.role, Role::LocalRoot { .. })
+    }
+
+    /// Returns `true` when closing this span sends the trace: the span is the
+    /// local root, and the trace is sampled.
+    pub(crate) fn sends_trace(&self) -> bool {
+        self.sampled && self.is_local_root()
     }
 
     /// Keeps the entry point of the nested scope that the span exits from. The
@@ -368,10 +374,12 @@ impl SpanData {
         true
     }
 
-    /// Turns the closed span into an OTLP span and puts it in the trace's buffer.
-    /// Does nothing when the span isn't sent. A local root adds `entry_point` as
-    /// attributes, and other spans ignore it.
-    pub(crate) fn finish(&mut self, entry_point: Option<EntryPoint>) {
+    /// Turns the closed span into an OTLP span and puts it in the buffer of the
+    /// trace. Does nothing when the span is not sent.
+    ///
+    /// `entry_point` becomes attributes of the span. Pass it only for a span that
+    /// sends the trace, see [`SpanData::sends_trace`].
+    pub(crate) fn finish(&mut self, entry_point: Option<&EntryPoint>) {
         if !self.sampled {
             return;
         }
@@ -379,9 +387,7 @@ impl SpanData {
             return;
         };
 
-        let is_local_root = self.is_local_root();
-        let entry_point = entry_point.filter(|_| is_local_root);
-        let mut span = recording.into_span(is_local_root, entry_point.as_ref());
+        let mut span = recording.into_span(self.is_local_root(), entry_point);
         // A remote parent can change these after the span started.
         span.trace_id = self.trace_id;
         span.parent_span_id = self.role.parent_span_id();
