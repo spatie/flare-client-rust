@@ -1,8 +1,9 @@
 //! Encodes log records and spans as OTLP protobuf, the binary format that
 //! OpenTelemetry exporters send by default.
 //!
-//! The functions copy our types into the message types of `opentelemetry-proto`,
-//! which are generated from the OTLP proto files. `prost` then writes the bytes.
+//! The functions copy the types of this crate into the message types of
+//! `opentelemetry-proto`, which are generated from the OTLP proto files. `prost`
+//! then writes the bytes.
 
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;

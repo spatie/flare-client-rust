@@ -7,9 +7,9 @@ use crate::{InstrumentationScope, KeyValue, Resource, SpanId, TraceId, now_unix_
 
 /// How serious a log record is.
 ///
-/// OTLP has 24 severity numbers in 6 groups. We use the lowest number of each
-/// group, as OTLP advises for sources with one level for each group. Flare rejects
-/// `0` ("not specified"), so there is no variant for it.
+/// OTLP has 24 severity numbers in 6 groups. The Flare client uses the lowest
+/// number of each group, as OTLP advises for sources with one level for each
+/// group. Flare rejects `0` ("not specified"), so there is no variant for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Severity {
@@ -149,8 +149,8 @@ struct ResourceLogs<'a> {
 ///
 /// # Errors
 ///
-/// Returns an error when the records can't be turned into JSON. With these types
-/// that doesn't happen in practice.
+/// Returns an error when the records cannot be turned into JSON. With these types,
+/// this does not happen in practice.
 pub fn encode_logs_json(
     resource: &Resource,
     scope_logs: &[ScopeLogs<'_>],
