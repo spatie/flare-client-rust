@@ -83,12 +83,14 @@ impl TraceBuffer {
 }
 
 /// What a child span needs from its parent. The layer copies it out, so the parent
-/// isn't locked while the child records its fields.
+/// is not locked while the child records its fields.
 #[derive(Debug)]
 pub(crate) struct Parent {
     trace_id: TraceId,
     span_id: SpanId,
     sampled: bool,
+    /// `true` when the trace had room for the child, see [`TraceBuffer::start_span`].
+    has_room: bool,
     trace: Arc<TraceBuffer>,
 }
 
@@ -176,11 +178,19 @@ impl SpanData {
         }
     }
 
+    /// Counts a new child span of this span, and returns what the child needs
+    /// from this span.
+    ///
+    /// The count happens while the caller holds the lock of this span.
+    /// [`SpanData::set_remote_parent`] also needs the lock of the root span. So
+    /// `set_remote_parent` either changes the trace id before a child of the root
+    /// copies the trace id, or sees the child and changes nothing.
     pub(crate) fn as_parent(&self) -> Parent {
         Parent {
             trace_id: self.trace_id,
             span_id: self.span_id,
             sampled: self.sampled,
+            has_room: self.trace.start_span(),
             trace: Arc::clone(&self.trace),
         }
     }
@@ -188,9 +198,7 @@ impl SpanData {
     /// Starts a child span. It shares the trace and the sampling decision of its
     /// parent.
     pub(crate) fn child(parent: &Parent, attributes: &Attributes<'_>) -> Self {
-        let has_room = parent.trace.start_span();
-        let records = parent.sampled && has_room;
-
+        let records = parent.sampled && parent.has_room;
         let span_id = SpanId::random();
 
         Self {
@@ -679,6 +687,37 @@ mod tests {
             ),
             status_is_explicit: false,
         }
+    }
+
+    fn root() -> SpanData {
+        SpanData {
+            trace_id: TraceId::random(),
+            span_id: SpanId::random(),
+            sampled: true,
+            role: Role::LocalRoot {
+                remote_parent: None,
+                nested_entry_point: None,
+            },
+            trace: Arc::new(TraceBuffer::new()),
+            expected_queries: Vec::new(),
+            recording: Some(recording()),
+        }
+    }
+
+    /// A new child copies the trace id of the root in `as_parent`. A remote
+    /// parent that arrives after that must not change the trace id.
+    #[test]
+    fn a_root_takes_no_remote_parent_after_a_child_copied_its_ids() {
+        let mut root = root();
+        let _parent = root.as_parent();
+
+        let accepted = root.set_remote_parent(&RemoteParent {
+            trace_id: TraceId::random(),
+            span_id: SpanId::random(),
+            sampled: true,
+        });
+
+        assert!(!accepted);
     }
 
     #[test]
