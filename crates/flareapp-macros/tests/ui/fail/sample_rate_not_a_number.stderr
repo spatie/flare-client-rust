@@ -1,0 +1,5 @@
+error: expected a number like `0.1`
+ --> tests/ui/fail/sample_rate_not_a_number.rs:1:39
+  |
+1 | #[flareapp::main(traces_sample_rate = "0.1")]
+  |                                       ^^^^^
