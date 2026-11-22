@@ -1,5 +1,4 @@
-//! Tower middleware for Flare. Works with axum and every other server built on
-//! tower.
+//! Adds Flare to servers that are built on tower, like axum, with one middleware.
 //!
 //! ```no_run
 //! # use axum::{Router, routing::get};
@@ -15,23 +14,24 @@
 //! - **Sets the entry point**: `web`, with the URL, and with the route like
 //!   `GET /users/{id}` when the `axum` feature can read it.
 //! - **Detects the framework**: when the wrapped service is an axum type, requests
-//!   get `flare.framework.name: axum`. No feature is needed for that. The
-//!   resource gets it too, when Flare runs before the layer is created, so Flare
-//!   shows the framework with every error, log and trace.
-//! - **Starts a `request` root span** when tracing is on. It continues the
+//!   get `flare.framework.name: axum`. This detection needs no feature. If the
+//!   Flare client starts before the app creates the layer, the layer also adds the
+//!   framework to the resource, so Flare shows the framework with every error, log
+//!   and trace.
+//! - **Starts a `request` root span** when tracing is on. The span continues the
 //!   trace of an incoming `traceparent` header, records the response status, and
-//!   marks the span as failed on a 5xx response or an error.
+//!   is marked as failed on a 5xx response or an error.
 //!
-//! Sensitive headers are redacted: `Authorization`, `Cookie`, `Set-Cookie`,
-//! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
+//! The middleware redacts sensitive headers: `Authorization`, `Cookie`,
+//! `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`.
 //!
 //! Behind a proxy, the URL has the host and scheme that the client used. The
 //! middleware reads them from the `Forwarded`, `X-Forwarded-Host` and
 //! `X-Forwarded-Proto` headers, like the actix middleware.
 //!
-//! With the `axum` feature, the IP address of the client is sent as
-//! `client.address`. axum only knows it when the app serves with
-//! `into_make_service_with_connect_info::<SocketAddr>()`. Turn it off with
+//! With the `axum` feature, the middleware sends the IP address of the client as
+//! `client.address`. axum knows the IP address only when the app serves with
+//! `into_make_service_with_connect_info::<SocketAddr>()`. Turn this off with
 //! `Config::censor_client_ips`.
 
 use std::future::Future;
@@ -48,7 +48,7 @@ use tracing::{Instrument, Span};
 use flareapp_core::{ScopeFutureExt, WithScope};
 use flareapp_web::{ClientAddress, RequestDetails};
 
-/// Creates the Flare middleware.
+/// Creates the Flare middleware, a tower layer.
 pub fn layer() -> RequestLayer {
     RequestLayer
 }
@@ -78,8 +78,12 @@ pub struct RequestService<S> {
     framework: Option<&'static str>,
 }
 
-/// Recognizes the framework from the Rust type of the wrapped service. Under
-/// axum's `Router::layer`, that is an axum type like `axum::routing::Route`.
+/// Returns the framework, read from the Rust type of the wrapped service. Under
+/// the `Router::layer` of axum, the wrapped service is an axum type like
+/// `axum::routing::Route`.
+///
+/// `type_name` is meant for debug output, and its format can change between
+/// compiler versions. The test `axum_apps_are_detected` guards this detection.
 fn detect_framework<S>() -> Option<&'static str> {
     std::any::type_name::<S>()
         .starts_with("axum::")
@@ -110,8 +114,8 @@ where
 }
 
 pin_project! {
-    /// The response of a [`RequestService`]. Records the status on the request's
-    /// span when the response is ready.
+    /// The future that [`RequestService`] returns. When the response is ready, the
+    /// future records the status on the request span.
     #[derive(Debug)]
     pub struct ResponseFuture<F> {
         #[pin]
@@ -142,7 +146,7 @@ where
     }
 }
 
-/// Reads the parts of a request that Flare sends.
+/// Reads the parts of a request that the Flare client sends.
 fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> RequestDetails {
     let uri = request.uri();
     let headers = request.headers();
@@ -227,7 +231,8 @@ fn forwarded(headers: &HeaderMap, key: &str) -> Option<String> {
         })
 }
 
-/// The route pattern of the request, like `/users/{id}`, when axum has routed it.
+/// Returns the route pattern of the request, like `/users/{id}`, when axum routed
+/// the request.
 #[cfg(feature = "axum")]
 fn route<B>(request: &Request<B>) -> Option<String> {
     request
@@ -241,7 +246,7 @@ fn route<B>(_request: &Request<B>) -> Option<String> {
     None
 }
 
-/// The IP address of the client, when the app serves with
+/// Returns the IP address of the client, when the app serves with
 /// `into_make_service_with_connect_info::<SocketAddr>()`.
 #[cfg(feature = "axum")]
 fn client_address<B>(request: &Request<B>) -> Option<ClientAddress> {
