@@ -92,8 +92,11 @@ unescaped_backticks = "warn"
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
+# Asks for `#[must_use]` on almost every function that returns a value, like each getter.
 must_use_candidate = "allow"
+# Gives false alarms on short names that differ by one letter.
 similar_names = "allow"
+# Dependencies pull in two versions of crates like `syn` and `sha2`, which this workspace cannot fix.
 multiple_crate_versions = "allow"
 unwrap_used = "warn"
 expect_used = "warn"
