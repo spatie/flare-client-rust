@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Poll};
 
 use pin_project_lite::pin_project;
@@ -263,16 +263,10 @@ pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
         return;
     }
 
-    let before = GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .settings();
+    let before = read_app_scope().settings();
     let mut after = before.clone();
     configure(&mut after);
-    GLOBAL
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .apply_changes(&before, after);
+    write_app_scope().apply_changes(&before, after);
 }
 
 /// Applies the changes between `before` and `after` to `target`. Removes the keys
@@ -367,7 +361,7 @@ fn add_to_current_scope<F: FnOnce(&mut Scope)>(add: F) {
     });
 
     if let Some(add) = add {
-        add(&mut GLOBAL.write().unwrap_or_else(PoisonError::into_inner));
+        add(&mut write_app_scope());
     }
 }
 
@@ -434,10 +428,7 @@ impl<F: Future> ScopeFutureExt for F {}
 /// Returns the scope a report on this thread gets: the app-wide scope with the
 /// scopes of this thread on top.
 pub(crate) fn current_scope() -> Scope {
-    let mut scope = GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let mut scope = read_app_scope().clone();
     with_scope_stack(|stack| {
         for nested in stack.iter() {
             scope.merge(nested);
@@ -472,11 +463,7 @@ pub(crate) fn scope_entry_points() -> ScopeEntryPoints {
     .flatten();
 
     let global = if nested.is_none() {
-        GLOBAL
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry_point
-            .clone()
+        read_app_scope().entry_point.clone()
     } else {
         None
     };
@@ -515,10 +502,21 @@ pub fn nested_entry_point() -> Option<EntryPoint> {
 /// Sets the entry point of the app-wide scope, for tests.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_global_entry_point(entry_point: Option<EntryPoint>) {
-    GLOBAL
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry_point = entry_point;
+    write_app_scope().entry_point = entry_point;
+}
+
+/// Locks the app-wide scope for reading.
+///
+/// A panic in another thread poisons the lock. The scope inside stays valid, so
+/// Flare keeps using it.
+fn read_app_scope() -> RwLockReadGuard<'static, Scope> {
+    GLOBAL.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Locks the app-wide scope for writing. A poisoned lock is fine here, for the
+/// same reason as in [`read_app_scope`].
+fn write_app_scope() -> RwLockWriteGuard<'static, Scope> {
+    GLOBAL.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Runs `f` with the scope stack of this thread. Returns `None` when the thread is

@@ -5,7 +5,7 @@ use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -377,10 +377,21 @@ pub fn is_worker_thread() -> bool {
 
 /// Returns the global client, or `None` when Flare isn't running.
 pub fn current() -> Option<Arc<Client>> {
-    CLIENT
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    read_client().clone()
+}
+
+/// Locks the global client for reading.
+///
+/// A panic in another thread poisons the lock. The client inside stays valid, so
+/// Flare keeps using it.
+fn read_client() -> RwLockReadGuard<'static, Option<Arc<Client>>> {
+    CLIENT.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Locks the global client for writing. A poisoned lock is fine here, for the
+/// same reason as in [`read_client`].
+fn write_client() -> RwLockWriteGuard<'static, Option<Arc<Client>>> {
+    CLIENT.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Returns the global client, unless this is the worker thread.
@@ -415,10 +426,7 @@ pub fn init(config: Config) -> Guard {
         }
     };
 
-    CLIENT
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone_from(&client);
+    write_client().clone_from(&client);
 
     Guard { client }
 }
@@ -457,7 +465,7 @@ impl Drop for Guard {
         };
 
         {
-            let mut installed = CLIENT.write().unwrap_or_else(PoisonError::into_inner);
+            let mut installed = write_client();
             // When `init` was called again, the global client is a newer one.
             // Only remove the global client when it is still ours.
             if installed
