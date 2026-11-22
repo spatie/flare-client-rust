@@ -424,7 +424,8 @@ impl SpanData {
     }
 
     /// Adds a span that ended before the layer heard of it, like a sqlx query, as
-    /// a child of this span. The span gets its ids from this span.
+    /// a child of this span. `span` must already have the trace id of this span,
+    /// and this span as its parent.
     pub(crate) fn add_finished_child(&self, span: Span) {
         let has_room = self.trace.start_span();
         if !self.sampled || !has_room {
@@ -436,9 +437,6 @@ impl SpanData {
             status_is_explicit: false,
         };
         let mut span = recording.into_span(false, None);
-        span.trace_id = self.trace_id;
-        span.span_id = SpanId::random();
-        span.parent_span_id = Some(self.span_id);
         span.flags = flags(false);
 
         self.trace.push(span);

@@ -375,7 +375,7 @@ where
         {
             query_span_id = data.take_expected_query(query.text());
             if query_span_id.is_none() && !data.is_database_span() {
-                data.add_finished_child(query.into_span());
+                data.add_finished_child(query.into_span(data.trace_id, data.span_id));
             }
         }
 
