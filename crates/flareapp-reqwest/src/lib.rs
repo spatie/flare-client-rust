@@ -21,8 +21,8 @@ use async_trait::async_trait;
 use http::{Extensions, HeaderValue};
 use reqwest::{Request, Response};
 use reqwest_middleware::{Middleware, Next};
-use tracing::Instrument;
 use tracing::field::Empty;
+use tracing::{Instrument, Span};
 
 use flareapp_tracing::SpanExt;
 use flareapp_web::{OTHER, known_method};
@@ -40,51 +40,68 @@ impl Middleware for TracePropagation {
         extensions: &mut Extensions,
         next: Next<'_>,
     ) -> reqwest_middleware::Result<Response> {
-        let original_method = request.method().as_str();
-        let method = known_method(original_method);
-        let url = request.url();
-        // OpenTelemetry names client spans after the method, unless a URL template
-        // is known. The host or the path would make many span names.
-        let span = tracing::info_span!(
-            "http request",
-            otel.name = if method == OTHER { "HTTP" } else { method },
-            otel.kind = "client",
-            otel.status_code = Empty,
-            http.request.method = method,
-            http.request.method_original = (method != original_method).then_some(original_method),
-            http.response.status_code = Empty,
-            error.type = Empty,
-            server.address = url.host_str().unwrap_or_default(),
-            server.port = url.port_or_known_default(),
-            url.full = flareapp_web::redact_url(url.as_str()),
-        );
-
-        // A caller that sets its own `traceparent` keeps it.
-        if !request.headers().contains_key("traceparent")
-            && let Some(traceparent) = span.traceparent()
-            && let Ok(value) = HeaderValue::from_str(&traceparent)
-        {
-            request.headers_mut().insert("traceparent", value);
-        }
+        let span = client_span(&request);
+        add_traceparent(&mut request, &span);
 
         let result = next.run(request, extensions).instrument(span.clone()).await;
-
-        let error_type = match &result {
-            Ok(response) => {
-                let status = response.status();
-                span.record("http.response.status_code", status.as_u16());
-                // OpenTelemetry marks 4xx as an error on client spans, unlike on server spans.
-                (status.is_client_error() || status.is_server_error())
-                    .then(|| status.as_str().to_owned())
-            }
-            Err(error) => Some(error_type(error).to_owned()),
-        };
-        if let Some(error_type) = error_type {
-            span.record("otel.status_code", "error");
-            span.record("error.type", error_type);
-        }
+        record_outcome(&span, &result);
 
         result
+    }
+}
+
+/// Returns the `http_client` span of a call. The span has no status yet.
+fn client_span(request: &Request) -> Span {
+    let original_method = request.method().as_str();
+    let method = known_method(original_method);
+    let url = request.url();
+    // OpenTelemetry names client spans after the method, unless a URL template
+    // is known. The host or the path would make many span names.
+    let name = if method == OTHER { "HTTP" } else { method };
+
+    tracing::info_span!(
+        "http request",
+        otel.name = name,
+        otel.kind = "client",
+        otel.status_code = Empty,
+        http.request.method = method,
+        http.request.method_original = (method != original_method).then_some(original_method),
+        http.response.status_code = Empty,
+        error.type = Empty,
+        server.address = url.host_str().unwrap_or_default(),
+        server.port = url.port_or_known_default(),
+        url.full = flareapp_web::redact_url(url.as_str()),
+    )
+}
+
+/// Adds the `traceparent` header of `span` to the call, so the receiving service
+/// continues the trace.
+fn add_traceparent(request: &mut Request, span: &Span) {
+    // A caller that sets its own `traceparent` keeps it.
+    if !request.headers().contains_key("traceparent")
+        && let Some(traceparent) = span.traceparent()
+        && let Ok(value) = HeaderValue::from_str(&traceparent)
+    {
+        request.headers_mut().insert("traceparent", value);
+    }
+}
+
+/// Records the response status on `span`, and marks the span as failed when the
+/// call got an error status or no response.
+fn record_outcome(span: &Span, result: &reqwest_middleware::Result<Response>) {
+    let error_type = match result {
+        Ok(response) => {
+            let status = response.status();
+            span.record("http.response.status_code", status.as_u16());
+            // OpenTelemetry marks 4xx as an error on client spans, unlike on server spans.
+            (status.is_client_error() || status.is_server_error())
+                .then(|| status.as_str().to_owned())
+        }
+        Err(error) => Some(error_type(error).to_owned()),
+    };
+    if let Some(error_type) = error_type {
+        span.record("otel.status_code", "error");
+        span.record("error.type", error_type);
     }
 }
 
