@@ -38,13 +38,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .with(flareapp::tracing::layer().send_logs(tracing::Level::INFO))
         .init();
 
-    let database = database().await?;
+    let database = web::Data::new(database().await?);
     tracing::info!("listening on http://127.0.0.1:3001");
 
     HttpServer::new(move || {
         App::new()
             .wrap(flareapp::actix::middleware())
-            .app_data(web::Data::new(database.clone()))
+            .app_data(database.clone())
             .route("/", web::get().to(|| async { "ok" }))
             .route("/users/{id}", web::get().to(show_user))
             .route("/query-error", web::get().to(query_error))
