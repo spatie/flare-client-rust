@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     run_invoices();
-    report_panic();
+    panic_on_worker_thread();
 
     // When `main` ends, `#[flareapp::main]` sends queued data before the process exits.
     Ok(())
@@ -151,7 +151,7 @@ fn load_template() -> anyhow::Result<String> {
 
 /// Panics on another thread, so the job keeps running after the panic hook
 /// reported it.
-fn report_panic() {
+fn panic_on_worker_thread() {
     let worker = thread::Builder::new()
         .name("invoice-archiver".to_owned())
         .spawn(archive_invoices);
