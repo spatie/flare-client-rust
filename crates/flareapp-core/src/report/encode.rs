@@ -18,7 +18,8 @@ use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::scope::{Breadcrumb, Glow, User};
 
-/// Flare rejects error bodies above 550,000 bytes, so we stay a bit below that.
+/// Flare rejects error bodies above 550,000 bytes, so the encoder stays a bit
+/// below that.
 const MAX_REPORT_BYTES: usize = 512 * 1024;
 
 /// How many frames a trimmed report keeps.
@@ -67,9 +68,9 @@ struct FramePayload<'a> {
     column_number: Option<u32>,
     method: Option<&'a str>,
     class: Option<&'a str>,
-    /// Always `null`: a deployed app doesn't have its source files.
+    /// Always `null`, because a deployed app does not have its source files.
     code_snippet: (),
-    /// Always `null`: Rust can't read function arguments at runtime.
+    /// Always `null`, because Rust cannot read function arguments at runtime.
     arguments: (),
     is_application_frame: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,7 +226,8 @@ fn exception_class_or_fallback(class: &str) -> &str {
 }
 
 /// Builds the flat `attributes` object: resource, entry point, scope attributes,
-/// user, context and report attributes.
+/// user, context and report attributes. When two sources set the same key, the
+/// later one in this list wins.
 fn attributes(report: &Report, resource: &Resource) -> Map<String, Value> {
     let mut attributes: Map<String, Value> = resource
         .attributes

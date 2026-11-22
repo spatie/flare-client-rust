@@ -9,9 +9,10 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-/// The crates of the Flare client. Their code is never application code, also
-/// when an app uses them through a path dependency. The path of a path dependency
-/// doesn't look like the path of a dependency.
+/// The crates of the Flare client. The code of these crates is never application
+/// code. An app can use them through a path dependency. [`is_dependency`] does not
+/// catch that case, because the path has none of the Cargo folders that
+/// `is_dependency` looks for.
 const FLARE_CRATES: &[&str] = &[
     "flareapp",
     "flareapp_actix",
@@ -30,10 +31,12 @@ const FLARE_CRATES: &[&str] = &[
     "flareapp_web",
 ];
 
-/// Decides whether a source file is application code. Not part of the public API.
+/// Returns `true` when a source file is application code. Not part of the public
+/// API.
 ///
-/// Code in the standard library, in a dependency or in the Flare client isn't. A
-/// dependency in `app_crates`, which `Config::app_crate` sets, is.
+/// Code in the standard library, in a dependency or in the Flare client is not
+/// application code. A dependency listed in `app_crates`, which
+/// `Config::app_crate` sets, is application code.
 #[doc(hidden)]
 pub fn is_application_file(file: &Path, app_crates: &[String]) -> bool {
     let crate_name = crate_folder(file).map(|folder| folder.replace('-', "_"));
@@ -44,14 +47,15 @@ pub fn is_application_file(file: &Path, app_crates: &[String]) -> bool {
     !is_dependency(file) || crate_name.is_some_and(|name| app_crates.contains(&name))
 }
 
-/// Whether `name` is a crate of the Flare client, like `flareapp_core`. The name
-/// must match exactly, so an app crate like `flareapp_demo` is not.
+/// Returns `true` when `name` is a crate of the Flare client, like
+/// `flareapp_core`. The name must match exactly, so an app crate like
+/// `flareapp_demo` is not a Flare crate.
 fn is_flare_crate(name: &str) -> bool {
     FLARE_CRATES.contains(&name)
 }
 
-/// Whether `file` is in the standard library or in a dependency that Cargo
-/// downloaded. Not part of the public API.
+/// Returns `true` when `file` is in the standard library or in a dependency that
+/// Cargo downloaded. Not part of the public API.
 ///
 /// Cargo's folders are matched without `.cargo`, because Docker images put them in
 /// `/usr/local/cargo`:
@@ -125,7 +129,8 @@ fn split_version(folder: &str) -> Option<(&str, &str)> {
     })
 }
 
-/// Whether `text` is a semver version, like `1.54.1` or `0.2.0-beta.1`.
+/// Returns `true` when `text` is a semver version, like `1.54.1` or
+/// `0.2.0-beta.1`.
 fn is_version(text: &str) -> bool {
     let is_number = |part: Option<&str>| {
         part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
@@ -150,8 +155,8 @@ pub fn workspace_root(manifest_dir: &str, file: &str) -> String {
     let manifest_dir = Path::new(manifest_dir);
     let file = Path::new(file);
 
-    // The root is the shortest folder for which the rest of `manifest_dir` is the
-    // start of `file`.
+    // Walk up from `manifest_dir`. The root is the highest folder where the rest of
+    // `manifest_dir`, like `crates/app`, is the start of `file`.
     manifest_dir
         .ancestors()
         .filter(|root| {

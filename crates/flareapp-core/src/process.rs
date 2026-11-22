@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 /// Returns the arguments this process was started with, starting with the
 /// program.
 ///
-/// Arguments that aren't valid UTF-8 are converted with replacement characters.
-/// `env::args()` would panic on them, and Flare must never crash the app.
+/// Arguments that are not valid UTF-8 get replacement characters. `env::args()`
+/// panics on them, and the Flare client must never crash the app.
 pub fn command_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
 

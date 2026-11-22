@@ -1,10 +1,10 @@
 //! Collects the resource attributes: facts about the application, process and
 //! machine that send the data, like `service.name` and `host.name`.
 //!
-//! They are collected once, when Flare starts, and sent with every request.
-//! The `host-details` feature adds the host's IP address and the OS name and
-//! version. The worker thread adds the git commit ([`git`]) and the framework
-//! later, so the app doesn't wait for them.
+//! The Flare client collects them once, when it starts, and sends them with every
+//! request. The `host-details` feature adds the IP address of the host and the
+//! name and version of the operating system. The worker thread adds the git
+//! commit ([`git`]) and the framework later, so the app does not wait for them.
 
 pub(crate) mod git;
 #[cfg(feature = "host-details")]

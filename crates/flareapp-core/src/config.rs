@@ -17,7 +17,7 @@ const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
 /// How logs and traces are encoded before they are sent. Set it with
 /// [`Config::otlp_protocol`].
 ///
-/// Error reports don't use OTLP. They are always sent as JSON.
+/// Error reports do not use OTLP. They are always sent as JSON.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OtlpProtocol {
@@ -55,6 +55,8 @@ impl OtlpProtocol {
 ///
 /// Applications usually start with the `flareapp::config!` macro, which also sets
 /// the name and version of the application.
+///
+/// # Examples
 ///
 /// ```
 /// let config = flareapp_core::Config::new()
@@ -102,9 +104,9 @@ impl Config {
     /// | `OTEL_EXPORTER_OTLP_PROTOCOL` | [`Config::otlp_protocol`]: `http/protobuf` or `http/json` |
     ///
     /// The `.env` file is the one in the current folder, or in the nearest parent
-    /// folder that has one. Flare only reads it and doesn't change the environment
-    /// of your app. This needs the `dotenv` feature of the `flareapp` crate, which is
-    /// on by default.
+    /// folder that has one. The Flare client only reads the file. It does not
+    /// change the environment of your app. This needs the `dotenv` feature of the
+    /// `flareapp` crate, which is on by default.
     ///
     /// An environment variable wins over the same variable in the `.env` file.
     /// Settings you make in code afterwards win over both.
@@ -113,7 +115,7 @@ impl Config {
     }
 
     /// Creates a config from the defaults, the environment variables that `lookup`
-    /// reads, and the `.env` file. Tests pass their own `lookup`, so they don't
+    /// reads, and the `.env` file. Tests pass their own `lookup`, so they do not
     /// change the real environment.
     fn from_sources<F: Fn(&str) -> Option<String>>(lookup: F, dotenv: &DotenvFile) -> Self {
         let config =
@@ -156,8 +158,8 @@ impl Config {
         }
     }
 
-    /// Sets the API key of your Flare project. An empty key disables Flare. Spaces
-    /// and line breaks around the key are removed.
+    /// Sets the API key of your Flare project. An empty key disables the Flare
+    /// client. Spaces and line breaks around the key are removed.
     ///
     /// Logs and traces need the private API key of your project.
     pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
@@ -210,14 +212,14 @@ impl Config {
 
     /// Sets the git commit of the code that runs, sent as `git.hash`. Flare shows
     /// the first 7 characters as the version of your application. A blank hash
-    /// removes it.
+    /// removes the hash.
     ///
-    /// `flareapp::config!` sets it when you build the app with `FLARE_GIT_HASH`,
-    /// or on a CI that gives the commit, like GitHub Actions.
+    /// `flareapp::config!` sets the hash when you build the app with
+    /// `FLARE_GIT_HASH`, or on a CI that gives the commit, like GitHub Actions.
     ///
-    /// Without a hash, Flare runs `git` in the [`Config::application_path`] when it
-    /// starts, if that folder exists. It then also sends the branch and the newest
-    /// tag.
+    /// Without a hash, the Flare client runs `git` in the
+    /// [`Config::application_path`] when it starts, if that folder exists. The
+    /// Flare client then also sends the branch and the newest tag.
     pub fn git_hash<S: Into<String>>(mut self, hash: S) -> Self {
         let hash = hash.into();
         let hash = hash.trim();
@@ -233,15 +235,16 @@ impl Config {
         self
     }
 
-    /// Prints what Flare does to stderr, like sent requests and errors. Turn this on
-    /// while you set up Flare.
+    /// Prints what the Flare client does to stderr, like sent requests and errors.
+    /// Turn this on while you set up the Flare client.
     pub fn debug(mut self, debug: bool) -> Self {
         self.debug = debug;
 
         self
     }
 
-    /// Sets how long one HTTP request to Flare may take. The default is 10 seconds.
+    /// Sets the longest time that one HTTP request to Flare can take. The default is
+    /// 10 seconds.
     ///
     /// Only the default HTTP client uses this setting. A transport that you set with
     /// [`Config::transport`] uses its own timeouts.
@@ -259,7 +262,8 @@ impl Config {
         self
     }
 
-    /// Sets how many records can wait in the queue. The default is 1024.
+    /// Sets how many records can wait in the queue. The default is 1024. A value of
+    /// 0 becomes 1.
     ///
     /// When the queue is full, new records are dropped, so your application never
     /// waits for Flare.
@@ -273,7 +277,7 @@ impl Config {
     }
 
     /// Sets the maximum number of log records, or of traces, sent in one request. The
-    /// default is 100.
+    /// default is 100. A value of 0 becomes 1.
     ///
     /// A trace is never split over two requests, so one request can hold more spans
     /// than this number. Error reports are always sent one per request.
@@ -303,7 +307,10 @@ impl Config {
 
     /// Runs `hook` before each report is sent. Return `false` to drop the report.
     ///
-    /// Use it to remove sensitive data, or to skip errors you don't care about.
+    /// Use this hook to remove sensitive data, or to skip errors that you do not
+    /// want in Flare.
+    ///
+    /// # Examples
     ///
     /// ```
     /// let config = flareapp_core::Config::new().before_send(|report| {
@@ -338,10 +345,11 @@ impl Config {
     /// Sets the root folder of your Cargo workspace, or the folder of your
     /// `Cargo.toml` when there is no workspace. `flareapp::config!` finds it.
     ///
-    /// Rust gives the place of a report, like the line of a panic, relative to
-    /// this folder. Flare joins the two, so the place has the same path as in the
-    /// rest of the stack trace. When you build with `--remap-path-prefix`, set it
-    /// to the new prefix.
+    /// Rust gives the file of a report location, like the line of a panic,
+    /// relative to this folder, like `crates/app/src/main.rs`. The Flare client puts
+    /// this folder in front of that path, so the path matches the rest of the stack
+    /// trace. When you build with `--remap-path-prefix`, set `workspace_root` to the
+    /// new prefix.
     pub fn workspace_root<S: Into<String>>(mut self, path: S) -> Self {
         self.workspace_root = Some(path.into());
 
@@ -350,7 +358,7 @@ impl Config {
 
     /// Sets the framework the application is built on, sent as
     /// `flare.framework.name` and `flare.framework.version`. Framework
-    /// integrations set this; use a lowercase name.
+    /// integrations set this value. Use a lowercase name.
     pub fn framework<N: Into<String>>(mut self, name: N, version: Option<String>) -> Self {
         self.framework = Some((name.into(), version));
 
@@ -358,10 +366,12 @@ impl Config {
     }
 
     /// Turns tracing on and sets the share of traces to send: from 0.0 (none, the
-    /// default) to 1.0 (all). Flare's PHP client uses 0.1.
+    /// default) to 1.0 (all). Flare's PHP client uses 0.1. A value below 0.0
+    /// becomes 0.0, a value above 1.0 becomes 1.0, and `NaN` becomes 0.0.
     ///
-    /// The decision is made once per trace, at its first span. When an incoming
-    /// request carries a `traceparent` header, the caller's decision wins.
+    /// The Flare client decides once per trace, at the first span of the trace.
+    /// When an incoming request has a `traceparent` header, the decision in that
+    /// header wins.
     pub fn traces_sample_rate(mut self, rate: f64) -> Self {
         self.traces_sample_rate = if rate.is_nan() {
             0.0
@@ -415,6 +425,8 @@ impl Config {
         if let Some(endpoint) = lookup("FLARE_ENDPOINT") {
             self = self.endpoint(endpoint);
         }
+        // Read `FLARE_DEBUG` before the variables below, because their warnings only
+        // print when debug is on.
         if let Some(debug) = lookup("FLARE_DEBUG") {
             self.debug = matches!(debug.trim(), "true" | "1");
         }

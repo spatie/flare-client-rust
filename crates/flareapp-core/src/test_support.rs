@@ -23,9 +23,9 @@ use crate::transport::{Request, Response, Transport, TransportError};
 
 /// A fake transport for tests.
 ///
-/// It stores every request it gets. It answers with the responses queued by
-/// `respond_with` and `fail_with`, in order. When no responses are queued, it
-/// answers `201 Created`.
+/// The fake transport stores every request that it gets. It answers with the
+/// responses that `respond_with` and `fail_with` queued, in order. When no
+/// responses are queued, it answers `201 Created`.
 #[derive(Debug, Clone, Default)]
 pub struct FakeTransport {
     state: Arc<Mutex<State>>,
@@ -142,7 +142,8 @@ pub fn span() -> Span {
 }
 
 /// Takes the lock that makes tests take turns. Tests share the global Flare
-/// client, so a test that starts Flare holds this lock until it is done.
+/// client, so a test that starts the Flare client holds this lock until the test
+/// is done.
 pub fn serial() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -172,8 +173,8 @@ pub fn global_entry_point(entry_point: EntryPoint) -> GlobalEntryPoint {
     GlobalEntryPoint
 }
 
-/// Starts Flare with a [`FakeTransport`], runs `work`, flushes, stops Flare, and
-/// returns the transport with everything that was sent.
+/// Starts the Flare client with a [`FakeTransport`], runs `work`, flushes, stops
+/// the Flare client, and returns the transport with everything that was sent.
 ///
 /// The config has the API key `secret`, and sends logs and traces as JSON, so
 /// tests can read them with [`FakeTransport::bodies`]. `configure` can change
@@ -187,7 +188,8 @@ pub fn run<C: FnOnce(Config) -> Config, W: FnOnce()>(configure: C, work: W) -> F
 }
 
 /// Like [`run`], for a config you made yourself, like one from `flareapp::config!`.
-/// It needs an API key. Its transport is replaced by a [`FakeTransport`].
+/// The config must have an API key. `run_with` replaces its transport with a
+/// [`FakeTransport`].
 pub fn run_with<W: FnOnce()>(config: Config, work: W) -> FakeTransport {
     let _serial = serial();
     let transport = FakeTransport::default();

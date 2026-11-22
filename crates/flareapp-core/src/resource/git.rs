@@ -1,4 +1,5 @@
-//! Reads the git commit from the source folder of the app when Flare starts:
+//! Reads the git commit from the source folder of the app when the Flare client
+//! starts:
 //! `git.hash`, `git.branch` and `git.tag`.
 //!
 //! This only works when the app runs where its source is, like with `cargo run`
@@ -15,7 +16,8 @@ use flareapp_otlp::KeyValue;
 
 use crate::config::Config;
 
-/// How long all `git` commands together may take. The same as the PHP client.
+/// The longest time that all `git` commands together can take. The same as the
+/// PHP client.
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How often a running `git` command is checked.
@@ -34,8 +36,8 @@ pub(crate) fn source_folder(config: &Config) -> Option<PathBuf> {
 }
 
 /// Runs `git` in `folder` and returns the commit as resource attributes. Returns
-/// nothing when `folder` isn't in a git repository, when `git` isn't installed, or
-/// when `git` takes too long.
+/// an empty list when `folder` is not in a git repository, when `git` is not
+/// installed, or when `git` takes too long.
 pub(crate) fn attributes(folder: &Path) -> Vec<KeyValue> {
     let deadline = Instant::now() + TIMEOUT;
 
@@ -44,11 +46,11 @@ pub(crate) fn attributes(folder: &Path) -> Vec<KeyValue> {
     };
     let mut attributes = vec![KeyValue::new("git.hash", hash)];
 
-    // Fails when no branch is checked out.
+    // `git symbolic-ref` fails on a detached HEAD. Then `git.branch` is left out.
     if let Some(branch) = run(folder, &["symbolic-ref", "--short", "HEAD"], deadline) {
         attributes.push(KeyValue::new("git.branch", branch));
     }
-    // The newest tag in the repository, like the PHP client.
+    // Read the newest tag in the repository, the same as the PHP client.
     if let Some(tag) = run(
         folder,
         &[
@@ -80,7 +82,7 @@ fn run(folder: &Path, args: &[&str], deadline: Instant) -> Option<String> {
         .ok()?;
 
     // The commands print one short line at most, so the output never fills the
-    // pipe while we wait.
+    // pipe while this function waits.
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
