@@ -113,18 +113,35 @@ fn a_number_message_is_sent_as_its_value() {
 }
 
 #[test]
-fn logs_have_the_target_and_code_location() {
+fn logs_have_the_target() {
     let recorder = run(layer().send_logs(Level::INFO), || {
         tracing::info!("order placed");
     });
 
-    let records = recorder.log_records();
     assert_eq!(
-        json_attribute(&records[0], "tracing.target"),
-        Some(&string_value("flareapp_tracing::tests"))
+        json_attribute(&recorder.log_records()[0], "tracing.target"),
+        Some(&string_value(module_path!()))
     );
-    assert!(json_attribute(&records[0], "code.file.path").is_some());
-    assert!(json_attribute(&records[0], "code.line.number").is_some());
+}
+
+#[test]
+fn logs_have_the_code_location() {
+    let line = line!() + 2;
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        tracing::info!("order placed");
+    });
+
+    let record = &recorder.log_records()[0];
+    assert_eq!(
+        (
+            json_attribute(record, "code.file.path"),
+            json_attribute(record, "code.line.number")
+        ),
+        (
+            Some(&string_value(file!())),
+            Some(&json!({ "intValue": line }))
+        )
+    );
 }
 
 #[test]
@@ -145,10 +162,7 @@ fn logs_get_one_scope_for_each_target() {
         .collect();
     assert_eq!(
         scopes,
-        [
-            (json!("shop::billing"), 2),
-            (json!("flareapp_tracing::tests"), 1),
-        ]
+        [(json!("shop::billing"), 2), (json!(module_path!()), 1),]
     );
 }
 
@@ -197,6 +211,23 @@ fn entry_point(record: &Value) -> [Option<&Value>; 4] {
         "flare.entry_point.handler.type",
     ]
     .map(|key| json_attribute(record, key))
+}
+
+/// Returns the entry point type of a log record or span, like `web`.
+fn entry_point_type(record: &Value) -> Option<&Value> {
+    json_attribute(record, "flare.entry_point.type")
+}
+
+/// Returns the handler identifier of the entry point of a log record or span,
+/// like `GET /users/{id}`.
+fn handler_identifier(record: &Value) -> Option<&Value> {
+    json_attribute(record, "flare.entry_point.handler.identifier")
+}
+
+/// Returns the handler type of the entry point of a log record or span, like
+/// `axum_route`.
+fn handler_type(record: &Value) -> Option<&Value> {
+    json_attribute(record, "flare.entry_point.handler.type")
 }
 
 #[test]
@@ -261,7 +292,7 @@ fn a_route_recorded_later_names_the_request() {
     let identifiers: Vec<_> = recorder
         .log_records()
         .iter()
-        .map(|record| entry_point(record)[2].cloned())
+        .map(|record| handler_identifier(record).cloned())
         .collect();
     assert_eq!(
         identifiers,
@@ -289,7 +320,7 @@ fn a_status_code_recorded_later_keeps_the_route() {
     });
 
     assert_eq!(
-        entry_point(&recorder.log_records()[0])[2],
+        handler_identifier(&recorder.log_records()[0]),
         Some(&string_value("GET /users/{id}"))
     );
 }
@@ -303,7 +334,7 @@ fn an_uppercase_server_kind_is_a_web_request() {
     });
 
     assert_eq!(
-        entry_point(&recorder.log_records()[0])[0],
+        entry_point_type(&recorder.log_records()[0]),
         Some(&string_value("web"))
     );
 }
@@ -316,7 +347,7 @@ fn a_mixed_case_consumer_kind_is_a_job() {
     });
 
     assert_eq!(
-        entry_point(&recorder.log_records()[0])[0],
+        entry_point_type(&recorder.log_records()[0]),
         Some(&string_value("queue"))
     );
 }
@@ -369,7 +400,7 @@ fn the_nested_scope_entry_point_wins_over_the_span() {
     });
 
     assert_eq!(
-        entry_point(&recorder.log_records()[0])[2],
+        handler_identifier(&recorder.log_records()[0]),
         Some(&string_value("send-invoice"))
     );
 }
@@ -383,7 +414,7 @@ fn the_app_wide_entry_point_loses_to_a_job_span() {
     });
 
     assert_eq!(
-        entry_point(&recorder.log_records()[0])[2],
+        handler_identifier(&recorder.log_records()[0]),
         Some(&string_value("handle_order_message"))
     );
 }
@@ -414,7 +445,7 @@ fn a_job_inside_a_command_is_still_a_job() {
     });
 
     assert_eq!(
-        entry_point(&recorder.log_records()[0])[2],
+        handler_identifier(&recorder.log_records()[0]),
         Some(&string_value("handle_order_message"))
     );
 }
@@ -432,7 +463,7 @@ fn otel_name_names_the_command() {
     });
 
     assert_eq!(
-        entry_point(&recorder.log_records()[0])[2],
+        handler_identifier(&recorder.log_records()[0]),
         Some(&string_value("import orders"))
     );
 }
@@ -449,7 +480,7 @@ fn command_root_span() -> Value {
 #[test]
 fn command_root_spans_get_the_command_as_handler_identifier() {
     assert_eq!(
-        entry_point(&command_root_span())[2],
+        handler_identifier(&command_root_span()),
         Some(&string_value("import"))
     );
 }
@@ -457,7 +488,7 @@ fn command_root_spans_get_the_command_as_handler_identifier() {
 #[test]
 fn command_root_spans_get_the_command_handler_type() {
     assert_eq!(
-        entry_point(&command_root_span())[3],
+        handler_type(&command_root_span()),
         Some(&string_value("rust_command"))
     );
 }
@@ -485,24 +516,33 @@ fn command_root_spans_are_commands() {
 }
 
 #[test]
-fn command_root_spans_are_named_after_the_span() {
+fn command_root_spans_have_the_span_name_as_process_command() {
     assert_eq!(
         json_attribute(&command_root_span(), "process.command"),
         Some(&string_value("import"))
     );
 }
 
+/// Returns a report of the error `my_app::PaymentFailed`.
+fn payment_failed() -> flareapp_core::Report {
+    flareapp_core::Report::new(
+        "my_app::PaymentFailed",
+        "payment failed",
+        std::panic::Location::caller(),
+    )
+}
+
+/// Sends `report` with the global Flare client, like an app that reports an
+/// error. Returns the tracking id of the report.
+fn send(report: flareapp_core::Report) -> Option<flareapp_core::ReportId> {
+    flareapp_core::current().unwrap().send_report(report)
+}
+
 /// Reports an error inside a consumer span, and returns the attributes of the report.
 fn report_in_a_job() -> Value {
     let recorder = run(layer(), || {
         in_job(|| {
-            flareapp_core::current()
-                .unwrap()
-                .send_report(flareapp_core::Report::new(
-                    "my_app::Failed",
-                    "failed",
-                    std::panic::Location::caller(),
-                ));
+            send(payment_failed());
         });
     });
 
@@ -553,12 +593,7 @@ fn breadcrumb_events() -> Vec<Value> {
         tracing::debug!("not a breadcrumb");
         tracing::info!(order_id = 7, "checkout started");
         tracing::warn!("payment slow");
-        let client = flareapp_core::current().unwrap();
-        client.send_report(flareapp_core::Report::new(
-            "my_app::Failed",
-            "failed",
-            std::panic::Location::caller(),
-        ));
+        send(payment_failed());
     });
 
     recorder.bodies("/v1/errors")[0]["events"]
@@ -640,12 +675,8 @@ fn error_event_reports_have_the_class_message_and_level() {
 fn error_event_reports_point_to_the_log_location() {
     let reports = error_event_reports();
 
-    assert!(
-        reports[0]["stacktrace"][0]["file"]
-            .as_str()
-            .unwrap()
-            .ends_with("tests.rs")
-    );
+    let file = reports[0]["stacktrace"][0]["file"].as_str().unwrap();
+    assert!(file.ends_with(file!()), "{file}");
 }
 
 #[test]
@@ -758,17 +789,26 @@ fn call_upstream() -> Result<(), ConnectionRefused> {
     Err(ConnectionRefused)
 }
 
-/// `#[instrument(err)]` logs the `Display` text of the error, without a message.
-#[test]
-fn instrumented_errors_use_the_error_as_the_message() {
-    let recorder = run(layer().report_errors(true).send_logs(Level::ERROR), || {
+/// Calls a function with `#[instrument(err)]` that fails. That attribute logs the
+/// `Display` text of the error, without a message. Returns what the Flare client
+/// sent.
+fn instrumented_error() -> FakeTransport {
+    run(layer().report_errors(true).send_logs(Level::ERROR), || {
         let _ = call_upstream();
-    });
+    })
+}
 
-    let report = &recorder.bodies("/v1/errors")[0];
+#[test]
+fn instrumented_errors_use_the_error_as_the_report_message() {
+    let report = &instrumented_error().bodies("/v1/errors")[0];
+
     assert_eq!(report["message"], "connection refused");
+}
+
+#[test]
+fn instrumented_errors_use_the_error_as_the_log_message() {
     assert_eq!(
-        recorder.log_records()[0]["body"],
+        instrumented_error().log_records()[0]["body"],
         string_value("connection refused")
     );
 }
@@ -804,92 +844,142 @@ fn spans_get_attributes_with_names_from_runtime() {
     );
 }
 
-#[test]
-fn recorded_errors_fail_the_span_and_add_an_exception_event() {
-    let recorder = run_sampled(1.0, layer(), || {
+/// Runs a `query` span that records an error. Returns what the Flare client sent.
+fn recorded_error() -> FakeTransport {
+    run_sampled(1.0, layer(), || {
         let span = tracing::info_span!("query");
         span.record_error("Database", "no such table: users");
         drop(span.entered());
-    });
-
-    let spans = recorder.spans();
-    let query = span_named(&spans, "query");
-    assert_eq!(query["status"]["code"], 2);
-    assert_eq!(query["status"]["message"], "no such table: users");
-    let event = &query["events"][0];
-    assert_eq!(event["name"], "Exception - Database");
-    assert_eq!(
-        json_attribute(event, "exception.message"),
-        Some(&string_value("no such table: users"))
-    );
-    assert_eq!(
-        json_attribute(event, "flare.span_event_type"),
-        Some(&string_value("exception"))
-    );
-    assert_eq!(recorder.bodies("/v1/errors").len(), 0);
+    })
 }
 
-/// Runs a `checkout` root span with a `query` and a `payment` child.
-fn checkout_trace() -> Vec<Value> {
-    let recorder = run_sampled(1.0, layer(), || {
+#[test]
+fn recorded_errors_fail_the_span() {
+    let spans = recorded_error().spans();
+
+    assert_eq!(
+        span_named(&spans, "query")["status"],
+        json!({ "code": 2, "message": "no such table: users" })
+    );
+}
+
+#[test]
+fn recorded_errors_add_an_exception_event() {
+    let spans = recorded_error().spans();
+
+    let event = &span_named(&spans, "query")["events"][0];
+    assert_eq!(
+        (
+            &event["name"],
+            json_attribute(event, "flare.span_event_type"),
+            json_attribute(event, "exception.message"),
+        ),
+        (
+            &json!("Exception - Database"),
+            Some(&string_value("exception")),
+            Some(&string_value("no such table: users")),
+        )
+    );
+}
+
+#[test]
+fn recorded_errors_send_no_report() {
+    assert_eq!(recorded_error().bodies("/v1/errors"), Vec::<Value>::new());
+}
+
+/// Runs a `checkout` root span with a `query` and a `payment` child. Returns what
+/// the Flare client sent.
+fn checkout_trace() -> FakeTransport {
+    run_sampled(1.0, layer(), || {
         let _root = tracing::info_span!("checkout", order_id = 7).entered();
         {
             let _query =
                 tracing::info_span!("query", db.statement = "insert into orders").entered();
         }
         let _payment = tracing::info_span!("payment").entered();
-    });
-
-    assert_eq!(recorder.bodies("/v1/traces").len(), 1);
-
-    recorder.spans()
+    })
 }
 
 #[test]
 fn sends_all_spans_of_a_trace_in_one_request() {
-    assert_eq!(checkout_trace().len(), 3);
+    let recorder = checkout_trace();
+
+    assert_eq!(
+        (recorder.bodies("/v1/traces").len(), recorder.spans().len()),
+        (1, 3)
+    );
+}
+
+#[test]
+fn root_spans_have_no_parent() {
+    let spans = checkout_trace().spans();
+
+    assert_eq!(span_named(&spans, "checkout")["parentSpanId"], Value::Null);
 }
 
 #[test]
 fn child_spans_point_to_their_parent() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
     let root = span_named(&spans, "checkout");
     let query = span_named(&spans, "query");
 
-    assert!(root["parentSpanId"].is_null());
-    assert_eq!(query["parentSpanId"], root["spanId"]);
-    assert_eq!(query["traceId"], root["traceId"]);
+    assert_eq!(
+        (&query["traceId"], &query["parentSpanId"]),
+        (&root["traceId"], &root["spanId"])
+    );
 }
 
 #[test]
-fn spans_are_marked_as_sampled_and_timed() {
-    let spans = checkout_trace();
-    let root = span_named(&spans, "checkout");
+fn spans_are_marked_as_sampled() {
+    let spans = checkout_trace().spans();
 
     // Sampled, with a parent that is known not to be remote.
-    assert_eq!(root["flags"], 0x101);
-    assert!(root["endTimeUnixNano"].as_u64() >= root["startTimeUnixNano"].as_u64());
+    assert_eq!(span_named(&spans, "checkout")["flags"], 0x101);
 }
 
 #[test]
-fn spans_have_their_source() {
-    let spans = checkout_trace();
+fn spans_end_after_they_start() {
+    let spans = checkout_trace().spans();
     let root = span_named(&spans, "checkout");
 
+    let start = root["startTimeUnixNano"].as_u64().unwrap();
+    let end = root["endTimeUnixNano"].as_u64().unwrap();
+    assert!(end >= start, "the span starts at {start} and ends at {end}");
+}
+
+#[test]
+fn spans_have_their_target() {
+    let spans = checkout_trace().spans();
+
     assert_eq!(
-        json_attribute(root, "target"),
+        json_attribute(span_named(&spans, "checkout"), "target"),
         Some(&string_value(module_path!()))
     );
+}
+
+#[test]
+fn spans_have_their_module() {
+    let spans = checkout_trace().spans();
+
     assert_eq!(
-        json_attribute(root, "code.module.name"),
+        json_attribute(span_named(&spans, "checkout"), "code.module.name"),
         Some(&string_value(module_path!()))
     );
-    assert!(json_attribute(root, "code.file.path").is_some());
+}
+
+#[test]
+fn spans_have_their_file() {
+    let spans = checkout_trace().spans();
+
+    assert_eq!(
+        json_attribute(span_named(&spans, "checkout"), "code.file.path"),
+        Some(&string_value(file!()))
+    );
 }
 
 #[test]
 fn span_fields_become_attributes() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
 
     assert_eq!(
         json_attribute(span_named(&spans, "checkout"), "order_id"),
@@ -899,7 +989,7 @@ fn span_fields_become_attributes() {
 
 #[test]
 fn root_spans_are_operations() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
 
     assert_eq!(
         json_attribute(span_named(&spans, "checkout"), "flare.span_type"),
@@ -909,7 +999,7 @@ fn root_spans_are_operations() {
 
 #[test]
 fn operations_use_the_cli_entry_point() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
 
     assert_eq!(
         json_attribute(span_named(&spans, "checkout"), "flare.entry_point.type"),
@@ -919,7 +1009,7 @@ fn operations_use_the_cli_entry_point() {
 
 #[test]
 fn operations_are_listed_under_the_executable() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
 
     assert_eq!(
         json_attribute(
@@ -932,21 +1022,12 @@ fn operations_are_listed_under_the_executable() {
 
 #[test]
 fn operations_have_no_process_command() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
 
     assert_eq!(
         json_attribute(span_named(&spans, "checkout"), "process.command"),
         None
     );
-}
-
-#[test]
-fn commands_have_the_process_command() {
-    let recorder = run_sampled(1.0, layer(), || {
-        let _import = tracing::info_span!("import", flare.span_type = "command").entered();
-    });
-
-    assert!(json_attribute(&recorder.spans()[0], "process.command").is_some());
 }
 
 #[test]
@@ -963,7 +1044,7 @@ fn root_spans_of_another_kind_get_no_type() {
 
 #[test]
 fn query_spans_get_the_query_type() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
 
     assert_eq!(
         json_attribute(span_named(&spans, "query"), "flare.span_type"),
@@ -973,7 +1054,7 @@ fn query_spans_get_the_query_type() {
 
 #[test]
 fn other_child_spans_get_no_type() {
-    let spans = checkout_trace();
+    let spans = checkout_trace().spans();
 
     assert_eq!(
         json_attribute(span_named(&spans, "payment"), "flare.span_type"),
@@ -1121,7 +1202,10 @@ fn server_spans_with_only_a_full_url_use_its_path_as_identifier() {
         .entered();
     });
 
-    assert_eq!(entry_point(&span)[2], Some(&string_value("GET /users/7")));
+    assert_eq!(
+        handler_identifier(&span),
+        Some(&string_value("GET /users/7"))
+    );
 }
 
 #[test]
@@ -1138,8 +1222,8 @@ fn routes_without_a_framework_have_no_handler_type() {
     });
 
     assert_eq!(
-        entry_point(&span)[2..],
-        [Some(&string_value("GET /users/{id}")), None]
+        (handler_identifier(&span), handler_type(&span)),
+        (Some(&string_value("GET /users/{id}")), None)
     );
 }
 
@@ -1156,43 +1240,55 @@ fn routes_with_a_framework_have_a_route_handler_type() {
         .entered();
     });
 
-    assert_eq!(entry_point(&span)[3], Some(&string_value("axum_route")));
+    assert_eq!(handler_type(&span), Some(&string_value("axum_route")));
 }
 
-/// Runs a root span the way the middleware does: inside the scope of the
-/// request, which sets the entry point `query GetUser`. `close_inside` decides
-/// whether the span closes before the scope ends.
-fn root_span_in_a_scope(close_inside: bool) -> Value {
+/// Returns a `request` root span of a GraphQL server.
+fn graphql_request() -> tracing::Span {
+    tracing::info_span!("request", otel.kind = "server", url.path = "/graphql")
+}
+
+/// Enters `span` and sets the entry point `query GetUser` on the current scope,
+/// like a handler that names the GraphQL operation of the request.
+fn name_the_operation(span: &tracing::Span) {
+    let _entered = span.enter();
+    flareapp_core::configure_scope(|scope| {
+        scope.set_entry_point(
+            flareapp_core::EntryPoint::web("https://shop.test/graphql")
+                .handler_identifier("query GetUser"),
+        );
+    });
+}
+
+/// Runs a root span the way the middleware does: the handler runs in the scope
+/// of the request and names the operation. The span closes after the scope ends.
+fn root_span_closed_after_its_scope() -> Value {
     server_root_span(|| {
-        let span = tracing::info_span!("request", otel.kind = "server", url.path = "/graphql");
-        let span = flareapp_core::with_scope(
+        let span = graphql_request();
+        flareapp_core::with_scope(|_| {}, || name_the_operation(&span));
+        drop(span);
+    })
+}
+
+/// Like [`root_span_closed_after_its_scope`], but the span closes before the
+/// scope ends.
+fn root_span_closed_inside_its_scope() -> Value {
+    server_root_span(|| {
+        let span = graphql_request();
+        flareapp_core::with_scope(
             |_| {},
             || {
-                let entered = span.enter();
-                flareapp_core::configure_scope(|scope| {
-                    scope.set_entry_point(
-                        flareapp_core::EntryPoint::web("https://shop.test/graphql")
-                            .handler_identifier("query GetUser"),
-                    );
-                });
-                drop(entered);
-
-                if close_inside {
-                    drop(span);
-                    None
-                } else {
-                    Some(span)
-                }
+                name_the_operation(&span);
+                drop(span);
             },
         );
-        drop(span);
     })
 }
 
 #[test]
 fn root_spans_get_the_entry_point_of_the_scope_they_exited_from() {
     assert_eq!(
-        entry_point(&root_span_in_a_scope(false))[2],
+        handler_identifier(&root_span_closed_after_its_scope()),
         Some(&string_value("query GetUser"))
     );
 }
@@ -1200,7 +1296,7 @@ fn root_spans_get_the_entry_point_of_the_scope_they_exited_from() {
 #[test]
 fn root_spans_closed_inside_their_scope_get_its_entry_point() {
     assert_eq!(
-        entry_point(&root_span_in_a_scope(true))[2],
+        handler_identifier(&root_span_closed_inside_its_scope()),
         Some(&string_value("query GetUser"))
     );
 }
@@ -1212,7 +1308,7 @@ fn root_spans_use_the_closest_entry_point_of_a_parent_that_is_not_traced() {
         let _root = tracing::info_span!("handle").entered();
     });
 
-    assert_eq!(entry_point(&span)[0], Some(&string_value("queue")));
+    assert_eq!(entry_point_type(&span), Some(&string_value("queue")));
 }
 
 #[test]
@@ -1320,14 +1416,9 @@ fn span_with_unhandled_report() -> (Value, String) {
     let mut id = None;
     let recorder = run_sampled(1.0, layer(), || {
         let _root = tracing::info_span!("checkout").entered();
-        let client = flareapp_core::current().unwrap();
-        let mut report = flareapp_core::Report::new(
-            "my_app::PaymentFailed",
-            "payment failed",
-            std::panic::Location::caller(),
-        );
+        let mut report = payment_failed();
         report.set_handled(false);
-        id = client.send_report(report);
+        id = send(report);
     });
 
     (recorder.spans()[0].clone(), id.unwrap().to_string())
@@ -1552,7 +1643,7 @@ fn spans_inside_a_skipped_root_start_a_trace() {
 
     let spans = recorder.spans();
     assert_eq!(spans.len(), 1);
-    assert!(span_named(&spans, "show_user")["parentSpanId"].is_null());
+    assert_eq!(span_named(&spans, "show_user")["parentSpanId"], Value::Null);
 }
 
 #[test]
@@ -1576,13 +1667,7 @@ fn reports_inside_a_skipped_span_go_to_its_parent() {
     let recorder = run_sampled(1.0, layer(), || {
         let _root = tracing::info_span!("checkout").entered();
         let _cache = tracing::debug_span!("cache").entered();
-        flareapp_core::current()
-            .unwrap()
-            .send_report(flareapp_core::Report::new(
-                "my_app::PaymentFailed",
-                "payment failed",
-                std::panic::Location::caller(),
-            ));
+        send(payment_failed());
     });
 
     let spans = recorder.spans();
@@ -1604,8 +1689,12 @@ fn outgoing_traceparents_inside_a_skipped_span_point_to_its_parent() {
 
     let spans = recorder.spans();
     let root = span_named(&spans, "checkout");
-    let span_id = root["spanId"].as_str().unwrap();
-    assert!(outgoing.unwrap().contains(span_id));
+    let expected = format!(
+        "00-{}-{}-01",
+        root["traceId"].as_str().unwrap(),
+        root["spanId"].as_str().unwrap()
+    );
+    assert_eq!(outgoing, Some(expected));
 }
 
 #[test]
@@ -1621,35 +1710,43 @@ fn a_skipped_span_cannot_take_a_remote_parent() {
     assert!(!accepted);
 }
 
-/// Sends an event like the one sqlx sends after a query, inside a `checkout` span.
-/// `statement` is empty when the SQL fits in the summary, as in sqlx. A slow query
-/// is a WARN event with a message.
-fn sqlx_query_spans(summary: &str, statement: &str, slow: bool) -> Vec<Value> {
+/// Sends a DEBUG event like the one sqlx sends after a query, inside a
+/// `checkout` span. Returns the spans that the Flare client sent. `statement` is
+/// empty when the SQL fits in the summary, as in sqlx.
+fn debug_query_spans(summary: &str, statement: &str) -> Vec<Value> {
     let recorder = run_sampled(1.0, layer(), || {
         let _root = tracing::info_span!("checkout").entered();
         let elapsed = std::time::Duration::from_millis(500);
-        if slow {
-            tracing::warn!(
-                target: "sqlx::query",
-                summary,
-                db.statement = statement,
-                rows_affected = 0_u64,
-                rows_returned = 2_u64,
-                ?elapsed,
-                elapsed_secs = elapsed.as_secs_f64(),
-                "slow statement: execution time exceeded alert threshold"
-            );
-        } else {
-            tracing::debug!(
-                target: "sqlx::query",
-                summary,
-                db.statement = statement,
-                rows_affected = 0_u64,
-                rows_returned = 2_u64,
-                ?elapsed,
-                elapsed_secs = elapsed.as_secs_f64(),
-            );
-        }
+        tracing::debug!(
+            target: "sqlx::query",
+            summary,
+            db.statement = statement,
+            rows_affected = 0_u64,
+            rows_returned = 2_u64,
+            ?elapsed,
+            elapsed_secs = elapsed.as_secs_f64(),
+        );
+    });
+
+    recorder.spans()
+}
+
+/// Sends the WARN event with a message that sqlx sends after a slow `SELECT 1`
+/// query, inside a `checkout` span. Returns the spans that the Flare client sent.
+fn slow_query_spans() -> Vec<Value> {
+    let recorder = run_sampled(1.0, layer(), || {
+        let _root = tracing::info_span!("checkout").entered();
+        let elapsed = std::time::Duration::from_millis(500);
+        tracing::warn!(
+            target: "sqlx::query",
+            summary = "SELECT 1",
+            db.statement = "",
+            rows_affected = 0_u64,
+            rows_returned = 2_u64,
+            ?elapsed,
+            elapsed_secs = elapsed.as_secs_f64(),
+            "slow statement: execution time exceeded alert threshold"
+        );
     });
 
     recorder.spans()
@@ -1658,11 +1755,7 @@ fn sqlx_query_spans(summary: &str, statement: &str, slow: bool) -> Vec<Value> {
 const LONG_QUERY: &str = "SELECT id, name FROM users WHERE id = $1";
 
 fn long_query_spans() -> Vec<Value> {
-    sqlx_query_spans(
-        "SELECT id, name FROM …",
-        &format!("\n\n{LONG_QUERY}\n"),
-        false,
-    )
+    debug_query_spans("SELECT id, name FROM …", &format!("\n\n{LONG_QUERY}\n"))
 }
 
 #[test]
@@ -1715,7 +1808,7 @@ fn sqlx_query_spans_have_the_returned_rows() {
 
 #[test]
 fn short_sqlx_queries_use_the_summary() {
-    let spans = sqlx_query_spans("SELECT 1", "", false);
+    let spans = debug_query_spans("SELECT 1", "");
 
     let query = span_named(&spans, "SELECT 1");
     assert_eq!(
@@ -1725,12 +1818,20 @@ fn short_sqlx_queries_use_the_summary() {
 }
 
 #[test]
-fn slow_sqlx_queries_are_not_also_span_events() {
-    let spans = sqlx_query_spans("SELECT 1", "", true);
+fn slow_sqlx_queries_become_query_spans() {
+    let names: Vec<Value> = slow_query_spans()
+        .iter()
+        .map(|span| span["name"].clone())
+        .collect();
 
-    let root = span_named(&spans, "checkout");
-    assert_eq!(root["events"], json!([]));
-    assert_eq!(spans.len(), 2);
+    assert_eq!(names, ["SELECT 1", "checkout"]);
+}
+
+#[test]
+fn slow_sqlx_queries_are_not_also_span_events() {
+    let spans = slow_query_spans();
+
+    assert_eq!(span_named(&spans, "checkout")["events"], json!([]));
 }
 
 #[test]
@@ -1746,24 +1847,51 @@ fn sqlx_queries_inside_a_database_span_are_not_doubled() {
     assert_eq!(span_named(&spans, "query")["events"], json!([]));
 }
 
-#[test]
-fn expected_sqlx_queries_are_not_doubled_and_log_to_their_span() {
-    let recorder = run_sampled(1.0, layer().send_logs(Level::DEBUG), || {
+/// Runs a `flareapp-sqlx` query span that expects the sqlx event of `SELECT 1`,
+/// then sends that event twice. The second event is a second query with the same
+/// SQL, which the span did not expect. Returns what the Flare client sent.
+fn expected_query_sent_twice() -> FakeTransport {
+    run_sampled(1.0, layer().send_logs(Level::DEBUG), || {
         let _root = tracing::info_span!("checkout").entered();
         let query = tracing::info_span!("query", db.system.name = "sqlite");
         expect_sqlx_event(&query, "SELECT 1");
         tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
-        // A second query with the same SQL was not expected.
         tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
         drop(query);
-    });
+    })
+}
+
+#[test]
+fn expected_sqlx_queries_are_not_doubled() {
+    let names: Vec<Value> = expected_query_sent_twice()
+        .spans()
+        .iter()
+        .map(|span| span["name"].clone())
+        .collect();
+
+    assert_eq!(names, ["SELECT 1", "query", "checkout"]);
+}
+
+#[test]
+fn expected_sqlx_queries_log_to_their_span() {
+    let recorder = expected_query_sent_twice();
 
     let spans = recorder.spans();
-    let query = span_named(&spans, "query");
-    let records = recorder.log_records();
-    assert_eq!(spans.len(), 3, "{spans:#?}");
-    assert_eq!(records[0]["spanId"], query["spanId"]);
-    assert_ne!(records[1]["spanId"], query["spanId"]);
+    assert_eq!(
+        recorder.log_records()[0]["spanId"],
+        span_named(&spans, "query")["spanId"]
+    );
+}
+
+#[test]
+fn a_second_sqlx_query_with_the_same_sql_does_not_log_to_the_query_span() {
+    let recorder = expected_query_sent_twice();
+
+    let spans = recorder.spans();
+    assert_ne!(
+        recorder.log_records()[1]["spanId"],
+        span_named(&spans, "query")["spanId"]
+    );
 }
 
 #[test]
