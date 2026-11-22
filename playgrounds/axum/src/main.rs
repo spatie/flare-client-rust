@@ -1,6 +1,6 @@
 //! A small axum app to try the Flare client by hand.
 //!
-//! Each route triggers one SDK feature. Routes are added as the SDK grows.
+//! Each route triggers one SDK feature.
 
 use std::error::Error;
 use std::fmt;
