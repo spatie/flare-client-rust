@@ -114,6 +114,7 @@ A source bundle is a zip file with the source files that one debug file refers t
 | Crate | Use |
 |---|---|
 | `symbolic-debuginfo` 13.9 | read the files and make source bundles. It needs its default features: `Archive` and `Object` only exist when all format features are on. |
+| `symbolic-common` 13.9 | `ByteView`, which maps a debug file into memory instead of reading all of it |
 | `debugid` | the ID type, also used by the SDK |
 | `clap` (derive) | arguments |
 | `walkdir` | walk the paths |
