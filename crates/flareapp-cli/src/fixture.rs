@@ -1,10 +1,16 @@
-//! Builds a small Rust program with `rustc` for tests, with its debug
-//! information in a separate file, the way the user guide asks.
+//! Test fixtures: a small Rust program that `rustc` builds, with its debug
+//! information in a separate file the way the user guide asks, and debug
+//! objects that a test builds by hand.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
 
+use debugid::DebugId;
+use symbolic_debuginfo::{FileFormat, ObjectKind};
 use tempfile::TempDir;
+
+use crate::debug_file::DebugObject;
 
 /// A built program in a temporary folder. The folder is removed on drop.
 pub(crate) struct Build {
@@ -102,4 +108,21 @@ fn run(command: &mut Command) {
         "{command:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Returns a usable debug object of a macOS `.dSYM` file at `path`. The test
+/// picks the debug ID, so the object is the same on every platform.
+pub(crate) fn object(path: &str, debug_id: &str) -> DebugObject {
+    DebugObject {
+        path: PathBuf::from(path),
+        format: FileFormat::MachO,
+        kind: ObjectKind::Debug,
+        arch: "arm64",
+        debug_id: DebugId::from_str(debug_id).unwrap(),
+        code_id: None,
+        has_symbols: true,
+        has_debug_info: true,
+        has_unwind_info: true,
+        has_sources: false,
+    }
 }

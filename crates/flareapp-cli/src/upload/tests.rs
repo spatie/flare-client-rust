@@ -5,10 +5,9 @@ use std::net::TcpListener;
 use std::str::FromStr;
 use std::thread;
 
-use serde_json::json;
-use symbolic_debuginfo::{FileFormat, ObjectKind};
-
 use super::*;
+use crate::fixture::object;
+use serde_json::json;
 
 const DEBUG_ID: &str = "1c877035-9424-3a67-aa37-a2c7360781ed";
 const OTHER_DEBUG_ID: &str = "8d6a8e1d-6b1c-3f4b-9a51-2f0c1b0e7c44";
@@ -89,21 +88,6 @@ impl Api for FakeApi {
         self.waits.borrow_mut().push(delay);
 
         Duration::ZERO
-    }
-}
-
-fn object(path: &str, debug_id: &str) -> DebugObject {
-    DebugObject {
-        path: PathBuf::from(path),
-        format: FileFormat::MachO,
-        kind: ObjectKind::Debug,
-        arch: "arm64",
-        debug_id: DebugId::from_str(debug_id).unwrap(),
-        code_id: None,
-        has_symbols: true,
-        has_debug_info: true,
-        has_unwind_info: true,
-        has_sources: false,
     }
 }
 

@@ -16,7 +16,7 @@ const CARGO_INTERMEDIATE_FOLDERS: &[&str] =
     &["deps", "build", "incremental", ".fingerprint", "examples"];
 
 /// The debug files that a search found.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Found {
     /// The debug objects that Flare can use, one per debug ID.
     pub(crate) usable: Vec<DebugObject>,
@@ -35,19 +35,14 @@ pub(crate) struct Found {
 /// listed in [`Found::unreadable`], so one bad file doesn't stop the upload of the
 /// others.
 pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
-    let mut files = Vec::new();
+    let mut objects = Vec::new();
     let mut unreadable = Vec::new();
     for path in paths {
         if !path.exists() {
             bail!("{} does not exist", path.display());
         }
 
-        for entry in WalkDir::new(path)
-            .follow_links(true)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_entry(|entry| !is_cargo_intermediate_folder(entry))
-        {
+        for entry in walk(path) {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -59,58 +54,60 @@ pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
                     continue;
                 }
             };
+            if !entry.file_type().is_file() {
+                continue;
+            }
 
-            if entry.file_type().is_file() {
-                match debug_file::read(entry.path()) {
-                    Ok(objects) => files.extend(objects),
-                    Err(error) => {
-                        let reason = error.root_cause().to_string();
-                        unreadable.push((entry.path().to_owned(), reason));
-                    }
+            match debug_file::read(entry.path()) {
+                Ok(objects_in_file) => objects.extend(objects_in_file),
+                Err(error) => {
+                    let reason = error.root_cause().to_string();
+                    unreadable.push((entry.path().to_owned(), reason));
                 }
             }
         }
     }
 
+    let (usable, skipped) = split_by_debug_id(objects);
+
     Ok(Found {
+        usable,
+        skipped,
         unreadable,
-        ..sort(files)
     })
 }
 
-/// Splits `files` into usable and skipped files, and keeps one usable file per
-/// debug ID.
+/// Walks `path` and follows symlinks. Leaves out the intermediate folders of
+/// Cargo, see [`CARGO_INTERMEDIATE_FOLDERS`].
+fn walk(path: &Path) -> impl Iterator<Item = walkdir::Result<DirEntry>> {
+    WalkDir::new(path)
+        .follow_links(true)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| !is_cargo_intermediate_folder(entry))
+}
+
+/// Splits `objects` into the usable objects and the skipped objects, and keeps
+/// one object per debug ID. Returns `(usable, skipped)`.
 ///
-/// A skipped file with the same debug ID as a usable file is left out. On
+/// A skipped object with the same debug ID as a usable object is left out. On
 /// macOS, the binary has no debug information, but its `.dSYM` bundle does,
 /// and both have the same debug ID.
-fn sort(files: Vec<DebugObject>) -> Found {
-    let mut found = Found::default();
+fn split_by_debug_id(objects: Vec<DebugObject>) -> (Vec<DebugObject>, Vec<(DebugObject, Missing)>) {
+    let mut usable = Vec::new();
+    let mut skipped = Vec::new();
+    for object in objects {
+        match object.missing() {
+            None => usable.push(object),
+            Some(missing) => skipped.push((object, missing)),
+        }
+    }
+
     let mut seen = HashSet::new();
+    usable.retain(|object| seen.insert(object.debug_id));
+    skipped.retain(|(object, _)| seen.insert(object.debug_id));
 
-    let (usable, skipped): (Vec<_>, Vec<_>) = files
-        .into_iter()
-        .map(|file| {
-            let missing = file.missing();
-            (file, missing)
-        })
-        .partition(|(_, missing)| missing.is_none());
-
-    for (file, _) in usable {
-        if seen.insert(file.debug_id) {
-            found.usable.push(file);
-        }
-    }
-
-    for (file, missing) in skipped {
-        if let Some(missing) = missing
-            && seen.insert(file.debug_id)
-        {
-            found.skipped.push((file, missing));
-        }
-    }
-
-    found
+    (usable, skipped)
 }
 
 fn is_cargo_intermediate_folder(entry: &DirEntry) -> bool {
@@ -130,8 +127,20 @@ fn is_cargo_profile_folder(folder: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use tempfile::TempDir;
+
     use super::*;
-    use crate::fixture;
+    use crate::fixture::{self, Build};
+
+    /// Makes a Cargo profile folder, like `target/release`, and moves `build`
+    /// into its `deps` folder.
+    fn profile_with_build_in_deps(build: &Build) -> TempDir {
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(profile.path().join(".cargo-lock"), "").unwrap();
+        std::fs::rename(build.folder.path(), profile.path().join("deps")).unwrap();
+
+        profile
+    }
 
     #[test]
     fn finds_the_debug_file_of_a_build() {
@@ -139,7 +148,7 @@ mod tests {
 
         let found = find(&[build.folder.path().to_owned()]).unwrap();
 
-        let paths: Vec<_> = found.usable.iter().map(|file| &file.path).collect();
+        let paths: Vec<_> = found.usable.iter().map(|object| &object.path).collect();
         assert_eq!(paths, [&build.debug_file]);
         assert!(found.skipped.is_empty(), "{:?}", found.skipped);
     }
@@ -157,25 +166,21 @@ mod tests {
     #[test]
     fn skips_intermediate_folders_of_cargo() {
         let build = fixture::build();
-        let target = tempfile::tempdir().unwrap();
-        std::fs::write(target.path().join(".cargo-lock"), "").unwrap();
-        std::fs::rename(build.folder.path(), target.path().join("deps")).unwrap();
+        let profile = profile_with_build_in_deps(&build);
 
-        let found = find(&[target.path().to_owned()]).unwrap();
+        let found = find(&[profile.path().to_owned()]).unwrap();
 
-        assert!(found.usable.is_empty());
+        assert!(found.usable.is_empty(), "{:?}", found.usable);
     }
 
     #[test]
     #[cfg(unix)]
     fn follows_symlinks_into_intermediate_folders() {
         let build = fixture::build();
-        let target = tempfile::tempdir().unwrap();
-        std::fs::write(target.path().join(".cargo-lock"), "").unwrap();
-        std::fs::rename(build.folder.path(), target.path().join("deps")).unwrap();
-        std::os::unix::fs::symlink("deps", target.path().join("app")).unwrap();
+        let profile = profile_with_build_in_deps(&build);
+        std::os::unix::fs::symlink("deps", profile.path().join("app")).unwrap();
 
-        let found = find(&[target.path().to_owned()]).unwrap();
+        let found = find(&[profile.path().to_owned()]).unwrap();
 
         assert_eq!(found.usable.len(), 1);
     }
@@ -216,5 +221,19 @@ mod tests {
         let error = find(&[PathBuf::from("does/not/exist")]).unwrap_err();
 
         assert_eq!(error.to_string(), "does/not/exist does not exist");
+    }
+
+    #[test]
+    fn leaves_out_a_skipped_object_with_the_debug_id_of_a_usable_object() {
+        let debug_id = "1c877035-9424-3a67-aa37-a2c7360781ed";
+        let binary = DebugObject {
+            has_debug_info: false,
+            ..fixture::object("app", debug_id)
+        };
+        let dsym = fixture::object("app.dSYM", debug_id);
+
+        let (_, skipped) = split_by_debug_id(vec![binary, dsym]);
+
+        assert!(skipped.is_empty(), "{skipped:?}");
     }
 }
