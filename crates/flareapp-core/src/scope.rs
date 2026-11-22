@@ -248,21 +248,36 @@ impl Scope {
 /// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
-    // `configure` changes a scope taken out of the stack, or a copy of the app-wide
-    // scope, so no borrow or lock is held while it runs. Changes that other code
-    // makes in the meantime, like new glows, are kept.
-    if let Some(mut innermost) = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten()
-    {
-        configure(&mut innermost);
-        with_scope_stack(|stack| {
-            if let Some(slot) = stack.last_mut() {
-                let added_meanwhile = mem::replace(slot, innermost);
-                slot.merge(&added_meanwhile);
-            }
-        });
-        return;
-    }
+    let innermost = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten();
 
+    match innermost {
+        Some(scope) => configure_nested_scope(scope, configure),
+        None => configure_app_scope(configure),
+    }
+}
+
+/// Runs `configure` on `innermost`, the innermost nested scope that
+/// [`configure_scope`] took out of the stack, and puts the scope back.
+///
+/// The stack is not borrowed while `configure` runs, so `configure` can call
+/// Flare. What that code adds to the scope in the meantime, like a glow or a
+/// nested `configure_scope` call, is kept.
+fn configure_nested_scope<F: FnOnce(&mut Scope)>(mut innermost: Scope, configure: F) {
+    configure(&mut innermost);
+    with_scope_stack(|stack| {
+        if let Some(slot) = stack.last_mut() {
+            let added_meanwhile = mem::replace(slot, innermost);
+            slot.merge(&added_meanwhile);
+        }
+    });
+}
+
+/// Runs `configure` on a copy of the settings of the app-wide scope, and then
+/// applies the changes to the app-wide scope.
+///
+/// No lock is held while `configure` runs, so `configure` can call Flare. Changes
+/// that other code makes in the meantime, also on other threads, are kept.
+fn configure_app_scope<F: FnOnce(&mut Scope)>(configure: F) {
     let before = read_app_scope().settings();
     let mut after = before.clone();
     configure(&mut after);
