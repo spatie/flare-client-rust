@@ -243,6 +243,48 @@ impl RequestDetails {
     ///
     /// The span and the scope are the span and the scope that
     /// [`RequestDetails::into_span_and_scope`] returns.
+    ///
+    /// # Examples
+    ///
+    /// The closure gets the request span. The `async` block that the closure
+    /// returns can then record the response status:
+    ///
+    /// ```
+    /// use flareapp_web::RequestDetails;
+    ///
+    /// # async fn handle() -> u16 { 200 }
+    /// # async fn example() {
+    /// let mut details = RequestDetails {
+    ///     method: "GET".to_owned(),
+    ///     ..RequestDetails::default()
+    /// };
+    /// details.set_url("https".to_owned(), Some("shop.test".to_owned()), "/users/7");
+    ///
+    /// let (_, request) = details.run_request(|span| {
+    ///     let span = span.clone();
+    ///
+    ///     async move {
+    ///         let status = handle().await;
+    ///         flareapp_web::record_status(&span, status);
+    ///
+    ///         status
+    ///     }
+    /// });
+    /// request.await;
+    /// # }
+    /// ```
+    ///
+    /// A middleware can also use the returned span. The middleware then records
+    /// the status after the future of the request is done:
+    ///
+    /// ```
+    /// # async fn handle() -> u16 { 200 }
+    /// # async fn example(details: flareapp_web::RequestDetails) {
+    /// let (span, request) = details.run_request(|_| handle());
+    /// let status = request.await;
+    /// flareapp_web::record_status(&span, status);
+    /// # }
+    /// ```
     pub fn run_request<F, C>(self, call: C) -> (Span, WithScope<Instrumented<F>>)
     where
         F: Future,
