@@ -10,6 +10,7 @@ use std::io;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe, Location};
 use std::slice;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -445,17 +446,16 @@ pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
 /// Returns the exception class for an error: its Rust type name.
 ///
-/// A reference to an error has the same class as the error. `&T` implements
-/// [`Error`] when `T` implements [`Error`]. So `report_error(&error)` can give
-/// the type `&T` or `&&T`. This function removes every leading `&` from the type
-/// name. The same error then always gets the same class.
+/// A reference, a `Box` or an `Arc` around an error has the same class as the
+/// error. So `report_error(&error)`, `report_error(&&error)` and
+/// `report_error(&Arc::new(error))` give the same class. [`inner_type_name`]
+/// removes these types from the type name.
 ///
-/// A `dyn Error` has no type name at runtime. In that case, this function uses
-/// the name at the start of the `Debug` output, like [`erased_exception_class`]
-/// does.
+/// A `dyn Error` has no type name at runtime, like the error in an
+/// `Arc<dyn Error + Send + Sync>`. In that case, this function uses the name at
+/// the start of the `Debug` output, like [`erased_exception_class`] does.
 fn exception_class<E: Error + ?Sized>(error: &E) -> String {
-    let type_name = type_name::<E>().trim_start_matches('&');
-
+    let type_name = inner_type_name(type_name::<E>());
     if !type_name.starts_with("dyn ") {
         return type_name.to_owned();
     }
@@ -463,6 +463,29 @@ fn exception_class<E: Error + ?Sized>(error: &E) -> String {
     debug_name(&format!("{error:?}"))
         .unwrap_or(FALLBACK_EXCEPTION_CLASS)
         .to_owned()
+}
+
+/// Removes every `&`, `Box` and `Arc` around a type name. For example,
+/// `&alloc::sync::Arc<my_app::OrderFailed>` becomes `my_app::OrderFailed`.
+///
+/// The standard library implements [`Error`] for `&T`, `Box<T>` and `Arc<T>`, and
+/// passes each call to `T`. Other types around an error, like `Rc<T>` and
+/// `&mut T`, do not implement [`Error`].
+fn inner_type_name(mut name: &str) -> &str {
+    // The output of `type_name` can change between Rust versions, so the prefixes
+    // come from `type_name` too, like `alloc::sync::Arc<`.
+    let wrappers =
+        [type_name::<Box<()>>(), type_name::<Arc<()>>()].map(|wrapper| wrapper.strip_suffix("()>"));
+    while let Some(inner) = name.strip_prefix('&').or_else(|| {
+        wrappers
+            .iter()
+            .flatten()
+            .find_map(|prefix| name.strip_prefix(prefix)?.strip_suffix('>'))
+    }) {
+        name = inner;
+    }
+
+    name
 }
 
 /// Returns the exception class for an error whose type is hidden, like the error
@@ -544,6 +567,25 @@ mod tests {
 
         assert_eq!(exception_class(&&error), exception_class(&error));
         assert_eq!(exception_class(&&&error), exception_class(&error));
+    }
+
+    #[test]
+    fn an_error_in_a_box_or_an_arc_has_the_class_of_the_error() {
+        let expected = exception_class(&OrderFailed { order_id: 7 });
+
+        let boxed = Box::new(OrderFailed { order_id: 7 });
+        let shared = Arc::new(OrderFailed { order_id: 7 });
+        let both = Arc::new(Box::new(OrderFailed { order_id: 7 }));
+        assert_eq!(exception_class(&boxed), expected);
+        assert_eq!(exception_class(&shared), expected);
+        assert_eq!(exception_class(&&both), expected);
+    }
+
+    #[test]
+    fn an_arc_of_a_dyn_error_has_the_debug_name() {
+        let error: Arc<dyn Error + Send + Sync> = Arc::new(OrderFailed { order_id: 7 });
+
+        assert_eq!(exception_class(&error), "OrderFailed");
     }
 
     #[test]
