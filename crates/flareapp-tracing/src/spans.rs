@@ -15,8 +15,9 @@ use flareapp_otlp::{
     find_attribute, now_unix_nanos,
 };
 
+use crate::exceptions::Exception;
 use crate::fields::Fields;
-use crate::propagation::{Exception, RemoteParent};
+use crate::propagation::RemoteParent;
 
 /// The most spans a trace keeps, the same as the PHP and JS clients.
 const MAX_SPANS_PER_TRACE: usize = 1024;

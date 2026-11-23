@@ -6,13 +6,11 @@
 //! trace is sampled.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 
 use tracing::Span;
 use tracing_subscriber::Registry;
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::Report;
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
 use crate::spans::{FLAG_SAMPLED, SpanData};
@@ -206,105 +204,6 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
     });
 }
 
-/// The data of a report that a span needs to add an `exception` event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Exception {
-    pub(crate) class: String,
-    pub(crate) message: String,
-    pub(crate) handled: bool,
-    pub(crate) id: String,
-}
-
-impl From<&Report> for Exception {
-    fn from(report: &Report) -> Self {
-        Self {
-            class: report.exception_class().to_owned(),
-            message: report.message().to_owned(),
-            handled: report.handled(),
-            id: report.id().to_string(),
-        }
-    }
-}
-
-thread_local! {
-    /// The reports that [`record_report`] kept on this thread, or `None` when no
-    /// capture is running on this thread.
-    ///
-    /// The layer sends the report of an `error!` event from inside `on_event`.
-    /// In that place, `tracing` gives no subscriber to nested calls such as
-    /// [`Span::current`]. So [`record_report`] cannot find a span. [`record_report`] stores the
-    /// report in this value, and the layer adds the report to the span later.
-    /// See [`capture_reports`].
-    static CAPTURED: RefCell<Option<Vec<Exception>>> = const { RefCell::new(None) };
-}
-
-/// Restores the previous value of [`CAPTURED`] when the guard is dropped. The
-/// restore also happens when the code in between panics.
-struct CaptureGuard(Option<Vec<Exception>>);
-
-impl Drop for CaptureGuard {
-    fn drop(&mut self) {
-        with_captured(|captured| *captured = self.0.take());
-    }
-}
-
-/// Runs `f` with the value of [`CAPTURED`] on this thread.
-///
-/// Returns `None` when the thread is shutting down and [`CAPTURED`] is already
-/// gone. Returns `None` also when another call on this thread already borrows
-/// [`CAPTURED`]. A layer callback must not panic, so this function does not use
-/// `LocalKey::with`, which panics when the thread-local value is gone.
-fn with_captured<R, F: FnOnce(&mut Option<Vec<Exception>>) -> R>(f: F) -> Option<R> {
-    CAPTURED
-        .try_with(|captured| {
-            captured
-                .try_borrow_mut()
-                .ok()
-                .map(|mut captured| f(&mut captured))
-        })
-        .ok()
-        .flatten()
-}
-
-/// Runs `f` and returns the reports that `f` made on this thread.
-///
-/// While `f` runs, [`record_report`] does not add the reports to a span. The caller
-/// adds them, because the caller knows which span owns the reports.
-///
-/// A nested call is safe. The inner call returns the reports of its own `f`. The
-/// outer call does not see these reports.
-pub(crate) fn capture_reports<F: FnOnce()>(f: F) -> Vec<Exception> {
-    let previous = with_captured(|captured| captured.replace(Vec::new())).flatten();
-    let guard = CaptureGuard(previous);
-
-    f();
-
-    let reports = with_captured(Option::take).flatten().unwrap_or_default();
-    drop(guard);
-
-    reports
-}
-
-/// Adds a report as an `exception` event to the closest traced span.
-/// [`layer`](crate::layer) registers this function with
-/// `flareapp_core::set_report_listener`.
-///
-/// While [`capture_reports`] runs on this thread, this function does not look for a
-/// span. This function only stores the report, and the caller of [`capture_reports`] adds the
-/// report to the span.
-pub(crate) fn record_report(report: &Report) {
-    let mut exception = Some(Exception::from(report));
-    with_captured(|captured| {
-        if let Some(reports) = captured {
-            reports.extend(exception.take());
-        }
-    });
-
-    if let Some(exception) = exception {
-        with_closest_span_data(&Span::current(), |data| data.add_exception(&exception));
-    }
-}
-
 /// Runs `f` with the registry entry of `span`, where the layer keeps its data.
 /// Returns `None` when the subscriber of the span has no `Registry`, or when the
 /// registry does not know the span.
@@ -333,7 +232,10 @@ fn with_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option
 /// closest parent span with data. A span below the level of
 /// [`FlareLayer::spans`](crate::FlareLayer::spans) has no data, so a report or an
 /// outgoing request inside it belongs to that parent.
-fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option<R> {
+pub(crate) fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(
+    span: &Span,
+    f: F,
+) -> Option<R> {
     with_registry_span(span, |span| {
         let span = span
             .scope()

@@ -128,6 +128,7 @@
 //! the whole order.
 
 mod entry_spans;
+mod exceptions;
 mod fields;
 mod propagation;
 mod spans;
@@ -144,8 +145,8 @@ use flareapp_core::{LogLine, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
 use crate::entry_spans::EntryFields;
+use crate::exceptions::capture_reports;
 use crate::fields::{Fields, severity};
-use crate::propagation::capture_reports;
 #[doc(hidden)]
 pub use crate::propagation::expect_sqlx_event;
 pub use crate::propagation::{SpanExt, current_traceparent};
@@ -158,7 +159,7 @@ use crate::sqlx::Query;
 /// report that the app sends inside a traced span then becomes an `exception`
 /// event on that span.
 pub fn layer() -> FlareLayer {
-    flareapp_core::set_report_listener(propagation::record_report);
+    flareapp_core::set_report_listener(exceptions::record_report);
 
     FlareLayer {
         send_logs: None,
