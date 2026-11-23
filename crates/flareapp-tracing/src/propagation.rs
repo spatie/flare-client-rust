@@ -13,7 +13,7 @@ use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
-use crate::spans::{FLAG_SAMPLED, SpanData};
+use crate::spans::{FLAG_SAMPLED, SpanData, closest_ancestor_with_data, closest_span_with_data};
 
 /// The parent span of an incoming request, read from its `traceparent` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,10 +191,7 @@ pub fn current_traceparent() -> Option<String> {
 pub fn expect_sqlx_event(span: &Span, sql: &str) {
     with_registry_span(span, |span| {
         let span_id = span.extensions().get::<SpanData>()?.span_id;
-        let parent = span
-            .scope()
-            .skip(1)
-            .find(|span| span.extensions().get::<SpanData>().is_some())?;
+        let parent = closest_ancestor_with_data(&span)?;
         parent
             .extensions_mut()
             .get_mut::<SpanData>()?
@@ -237,9 +234,7 @@ pub(crate) fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(
     f: F,
 ) -> Option<R> {
     with_registry_span(span, |span| {
-        let span = span
-            .scope()
-            .find(|span| span.extensions().get::<SpanData>().is_some())?;
+        let span = closest_span_with_data(&span)?;
 
         span.extensions_mut().get_mut::<SpanData>().map(f)
     })
@@ -247,10 +242,11 @@ pub(crate) fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(
 
 /// Like [`with_closest_span_data`], but `f` only reads the data. This takes a read
 /// lock, so other threads can read the same span at the same time.
-fn read_closest_span_data<R, F: Fn(&SpanData) -> R>(span: &Span, f: F) -> Option<R> {
+fn read_closest_span_data<R, F: FnOnce(&SpanData) -> R>(span: &Span, f: F) -> Option<R> {
     with_registry_span(span, |span| {
-        span.scope()
-            .find_map(|span| span.extensions().get::<SpanData>().map(&f))
+        let span = closest_span_with_data(&span)?;
+
+        span.extensions().get::<SpanData>().map(f)
     })
 }
 

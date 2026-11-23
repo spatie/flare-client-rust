@@ -150,7 +150,7 @@ use crate::fields::{Fields, severity};
 #[doc(hidden)]
 pub use crate::propagation::expect_sqlx_event;
 pub use crate::propagation::{SpanExt, current_traceparent};
-use crate::spans::SpanData;
+use crate::spans::{SpanData, closest_span_with_data};
 use crate::sqlx::Query;
 
 /// Creates the Flare layer. Add it to your `tracing_subscriber` registry.
@@ -235,7 +235,9 @@ impl FlareLayer {
         *metadata.level() <= self.spans
     }
 
-    /// Returns `span`, or its closest parent span that is part of a trace.
+    /// Returns `span`, or its closest parent span that is part of a trace. This
+    /// span can lack data when tracing was off as it started, so it differs from
+    /// [`closest_span_with_data`].
     fn closest_traced<'a, S>(&self, span: &SpanRef<'a, S>) -> Option<SpanRef<'a, S>>
     where
         S: Subscriber + for<'lookup> LookupSpan<'lookup>,
@@ -284,6 +286,8 @@ where
             return;
         };
 
+        // The level decides here, not the data: a traced ancestor without data keeps
+        // its children out of traces, see below.
         let traced_ancestor = span
             .scope()
             .skip(1)
@@ -436,16 +440,6 @@ where
             }
         }
     }
-}
-
-/// Returns `span`, or its closest parent span that has Flare data. This is the
-/// span that gets the `exception` event of a report.
-fn closest_span_with_data<'a, S>(span: &SpanRef<'a, S>) -> Option<SpanRef<'a, S>>
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-{
-    span.scope()
-        .find(|ancestor| ancestor.extensions().get::<SpanData>().is_some())
 }
 
 /// Returns `true` when an event at `level` is as serious as `minimum`, or more
