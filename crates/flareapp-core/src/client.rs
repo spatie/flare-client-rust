@@ -25,17 +25,74 @@ use crate::worker::{FlushWaiter, Log, Message, Worker};
 /// and when the Flare client is disabled.
 static CLIENT: RwLock<Option<Arc<Client>>> = RwLock::new(None);
 
-/// A function that sees every report before it is queued. See
+/// A function that gets every report that the client queued. See
 /// [`set_report_listener`].
-static REPORT_LISTENER: OnceLock<fn(&Report)> = OnceLock::new();
+static REPORT_LISTENER: OnceLock<fn(QueuedReport)> = OnceLock::new();
 
-/// Sets a function that sees every report on the thread that made it, just before
-/// the report is queued. Only the first call has an effect.
+/// Sets a function that gets every report that the client queued. Only the first
+/// call has an effect.
+///
+/// The function runs on the thread that made the report, right after the client
+/// queued the report. A report that the `before_send` hook dropped, or that did
+/// not fit in the queue, does not reach the function.
 ///
 /// The `tracing` integration uses this function to add the error to the current
 /// span.
-pub fn set_report_listener(listener: fn(&Report)) {
+pub fn set_report_listener(listener: fn(QueuedReport)) {
     let _ = REPORT_LISTENER.set(listener);
+}
+
+/// The parts of a queued error report that the report listener gets. See
+/// [`set_report_listener`].
+///
+/// The listener does not get the [`Report`] itself, because the report moves
+/// into the queue.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct QueuedReport {
+    /// The tracking id of the report.
+    pub id: ReportId,
+    /// The exception class, like `std::io::error::Error`.
+    pub exception_class: String,
+    /// The message of the error.
+    pub message: String,
+    /// `true` when your code handled the error, and `false` for a panic.
+    pub handled: bool,
+}
+
+impl QueuedReport {
+    fn new(report: &Report) -> Self {
+        Self {
+            id: report.id(),
+            exception_class: report.exception_class().to_owned(),
+            message: report.message().to_owned(),
+            handled: report.handled(),
+        }
+    }
+}
+
+/// A call of the report listener for one report.
+///
+/// The client prepares the call before the report moves into the queue. The
+/// client runs the call only when the report reached the queue.
+struct ListenerCall(Option<(fn(QueuedReport), QueuedReport)>);
+
+impl ListenerCall {
+    /// Takes the parts of `report` that the report listener needs. Takes nothing
+    /// when no report listener is set.
+    fn new(report: &Report) -> Self {
+        Self(
+            REPORT_LISTENER
+                .get()
+                .map(|listener| (*listener, QueuedReport::new(report))),
+        )
+    }
+
+    fn run(self) {
+        if let Some((listener, report)) = self.0 {
+            listener(report);
+        }
+    }
 }
 
 /// The name of the worker thread, shown in debuggers and panic messages.
@@ -116,12 +173,19 @@ impl Error for StartError {
 impl Client {
     /// Starts the worker thread and returns a client that sends to it.
     ///
+    /// With [`Config::debug`] on, this function first prints the warnings about
+    /// the environment variables and the `.env` file. The warnings also print when
+    /// the client does not start, for example without an API key.
+    ///
     /// # Errors
     ///
     /// Returns a [`StartError`] when the Flare client cannot send anything: when
     /// no API key is set, when no transport is set, or when the operating system
     /// does not start the worker thread.
     pub fn start(mut config: Config) -> Result<Self, StartError> {
+        for warning in &config.warnings {
+            flare_debug!(config.debug, WARN, "{warning}");
+        }
         let api_key = config.api_key.take().ok_or(StartError::NoApiKey)?;
         let transport = config.transport.take().ok_or(StartError::NoTransport)?;
 
@@ -201,11 +265,18 @@ impl Client {
     /// Queues an error report for sending. Returns right away.
     ///
     /// Adds the current scope first, then runs the `before_send` hook. Returns the
-    /// tracking id, or `None` when the hook dropped the report.
+    /// tracking id. Returns `None` when the hook dropped the report. Also returns
+    /// `None` when the queue was full or the worker thread had stopped, because
+    /// the client then did not queue the report.
     pub fn send_report(&self, report: Report) -> Option<ReportId> {
         let report = self.prepare_report(report)?;
         let id = report.id();
-        self.send(Message::Report(Box::new(report)));
+        let listener = ListenerCall::new(&report);
+
+        if !self.send(Message::Report(Box::new(report))) {
+            return None;
+        }
+        listener.run();
 
         Some(id)
     }
@@ -223,11 +294,13 @@ impl Client {
         let deadline = later(Instant::now(), self.shutdown_timeout);
         let report = self.prepare_report(report)?;
         let id = report.id();
+        let listener = ListenerCall::new(&report);
 
         if let Err(error) = self.send_until(Message::Report(Box::new(report)), deadline) {
             flare_debug!(self.debug, WARN, "{error}, dropped a report");
             return None;
         }
+        listener.run();
 
         let _ = self.flush_until(deadline);
 
@@ -235,8 +308,8 @@ impl Client {
     }
 
     /// Resolves the entry point and adds the current scope. Then runs the
-    /// `before_send` hook and the report listener. Returns `None` when the
-    /// `before_send` hook drops the report.
+    /// `before_send` hook. Returns `None` when the `before_send` hook drops the
+    /// report.
     fn prepare_report(&self, mut report: Report) -> Option<Report> {
         report.resolve_entry_point();
         report.attach(
@@ -251,10 +324,6 @@ impl Client {
             return None;
         }
 
-        if let Some(listener) = REPORT_LISTENER.get() {
-            listener(&report);
-        }
-
         Some(report)
     }
 
@@ -267,11 +336,17 @@ impl Client {
     ///
     /// When the queue is full, or the worker thread has stopped, the message is
     /// dropped. That way, a slow network never slows down the application.
-    fn send(&self, message: Message) {
+    ///
+    /// Returns `true` when the client queued the message.
+    fn send(&self, message: Message) -> bool {
         if let Err(error) = self.sender.try_send(message) {
             let error = QueueError::from(error);
             flare_debug!(self.debug, WARN, "{error}, dropped a record");
+
+            return false;
         }
+
+        true
     }
 
     /// Puts a message on the queue. When the queue is full, this function tries
@@ -420,8 +495,9 @@ pub fn active_client() -> Option<Arc<Client>> {
 /// Starts the Flare client and returns a guard that keeps it running.
 ///
 /// Without an API key, the Flare client stays disabled. All functions still work,
-/// but they do nothing. With [`Config::debug`] on, this function prints why the
-/// Flare client did not start.
+/// but they do nothing. With [`Config::debug`] on, this function prints the
+/// warnings about the environment variables and the `.env` file, and why the Flare
+/// client did not start.
 ///
 /// Keep the guard until your program ends. When the guard is dropped, it sends
 /// the queued data and stops the Flare client.
@@ -525,7 +601,9 @@ mod tests {
 
     use super::*;
     use crate::config::OtlpProtocol;
-    use crate::test_support::{FakeTransport, json, json_attribute, log, serial, span};
+    use crate::test_support::{
+        FakeTransport, GatedTransport, json, json_attribute, log, serial, span,
+    };
     use crate::transport::{Request, Response, Signal, Transport, TransportError};
     use crate::worker::RetryPolicy;
 
@@ -906,35 +984,13 @@ mod tests {
         assert_eq!(transport.requests()[1].signal, Signal::Errors);
     }
 
-    /// Wraps a [`FakeTransport`] and holds every request until `open` is set.
-    #[derive(Debug, Clone)]
-    struct GatedTransport {
-        inner: FakeTransport,
-        open: Arc<AtomicBool>,
-    }
-
-    impl Transport for GatedTransport {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            let response = self.inner.send(request);
-            while !self.open.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(1));
-            }
-
-            response
-        }
-    }
-
     #[test]
     fn a_report_waits_for_room_in_a_full_queue() {
         let transport = FakeTransport::default();
-        let open = Arc::new(AtomicBool::new(false));
-        let gated = GatedTransport {
-            inner: transport.clone(),
-            open: Arc::clone(&open),
-        };
+        let gate = GatedTransport::new(&transport);
         let client = Client::start(
             config(&transport)
-                .transport(gated)
+                .transport(gate.clone())
                 .queue_capacity(1)
                 .batch_size(1),
         )
@@ -947,7 +1003,7 @@ mod tests {
 
         let opener = thread::spawn(move || {
             thread::sleep(Duration::from_millis(50));
-            open.store(true, Ordering::SeqCst);
+            gate.open();
         });
         let id = client.send_report_and_wait(report());
         opener.join().unwrap();
@@ -962,14 +1018,94 @@ mod tests {
     }
 
     #[test]
+    fn a_report_that_did_not_fit_in_a_full_queue_has_no_id() {
+        let transport = FakeTransport::default();
+        let gate = GatedTransport::new(&transport);
+        let client = Client::start(
+            config(&transport)
+                .transport(gate.clone())
+                .queue_capacity(1)
+                .batch_size(1),
+        )
+        .unwrap();
+        client.send_log("shop", log("one"));
+        transport.wait_for_requests(1, WAIT);
+        client.send_log("shop", log("two"));
+
+        let id = client.send_report(report());
+        gate.open();
+
+        assert_eq!(id, None);
+    }
+
+    thread_local! {
+        /// The number of reports that [`count_report`] got on this thread.
+        static LISTENED_REPORTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A report listener that counts the reports of each thread, so tests on
+    /// other threads do not change the count of a test.
+    fn count_report(_report: QueuedReport) {
+        LISTENED_REPORTS.set(LISTENED_REPORTS.get() + 1);
+    }
+
+    #[test]
+    fn the_report_listener_gets_only_queued_reports() {
+        set_report_listener(count_report);
+        let before = LISTENED_REPORTS.get();
+        let transport = FakeTransport::default();
+        let gate = GatedTransport::new(&transport);
+        let client = Client::start(
+            config(&transport)
+                .transport(gate.clone())
+                .queue_capacity(1)
+                .batch_size(1),
+        )
+        .unwrap();
+
+        // The worker thread is stuck on the first report, and the log fills the queue.
+        let queued = client.send_report(report());
+        transport.wait_for_requests(1, WAIT);
+        client.send_log("shop", log("one"));
+        let dropped = client.send_report(report());
+        gate.open();
+
+        assert!(queued.is_some());
+        assert_eq!(dropped, None);
+        assert_eq!(LISTENED_REPORTS.get() - before, 1);
+    }
+
+    #[test]
+    fn the_report_listener_does_not_get_a_report_that_found_no_room_in_time() {
+        set_report_listener(count_report);
+        let before = LISTENED_REPORTS.get();
+        let transport = FakeTransport::default();
+        let gate = GatedTransport::new(&transport);
+        let client = Client::start(
+            config(&transport)
+                .transport(gate.clone())
+                .queue_capacity(1)
+                .batch_size(1)
+                .shutdown_timeout(Duration::from_millis(50)),
+        )
+        .unwrap();
+        client.send_log("shop", log("one"));
+        transport.wait_for_requests(1, WAIT);
+        client.send_log("shop", log("two"));
+
+        let id = client.send_report_and_wait(report());
+        gate.open();
+
+        assert_eq!(id, None);
+        assert_eq!(LISTENED_REPORTS.get() - before, 0);
+    }
+
+    #[test]
     fn reports_go_before_logs_that_wait() {
         let transport = FakeTransport::default();
-        let open = Arc::new(AtomicBool::new(false));
-        let gated = GatedTransport {
-            inner: transport.clone(),
-            open: Arc::clone(&open),
-        };
-        let client = Client::start(config(&transport).transport(gated).batch_size(10)).unwrap();
+        let gate = GatedTransport::new(&transport);
+        let client =
+            Client::start(config(&transport).transport(gate.clone()).batch_size(10)).unwrap();
 
         // The worker thread is stuck on the first report while logs and a second
         // report queue up behind it.
@@ -979,7 +1115,7 @@ mod tests {
             client.send_log("shop", log(&index.to_string()));
         }
         client.send_report(report());
-        open.store(true, Ordering::SeqCst);
+        gate.open();
 
         assert!(client.flush(WAIT));
         let signals: Vec<Signal> = transport

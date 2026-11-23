@@ -2,15 +2,15 @@
 //!
 //! [`layer`](crate::layer) registers [`record_report`] with
 //! `flareapp_core::set_report_listener`. `flareapp-core` then calls
-//! [`record_report`] for each report that the app sends. The layer sends the
-//! reports of `error!` events itself, inside [`capture_reports`], and adds these
-//! reports to the span of the event.
+//! [`record_report`] for each report that the Flare client queued. The layer
+//! sends the reports of `error!` events itself, inside [`capture_reports`], and
+//! adds these reports to the span of the event.
 
 use std::cell::RefCell;
 
 use tracing::Span;
 
-use flareapp_core::Report;
+use flareapp_core::QueuedReport;
 
 use crate::propagation::with_closest_span_data;
 
@@ -23,13 +23,13 @@ pub(crate) struct Exception {
     pub(crate) id: String,
 }
 
-impl From<&Report> for Exception {
-    fn from(report: &Report) -> Self {
+impl From<QueuedReport> for Exception {
+    fn from(report: QueuedReport) -> Self {
         Self {
-            class: report.exception_class().to_owned(),
-            message: report.message().to_owned(),
-            handled: report.handled(),
-            id: report.id().to_string(),
+            class: report.exception_class,
+            message: report.message,
+            handled: report.handled,
+            id: report.id.to_string(),
         }
     }
 }
@@ -102,7 +102,7 @@ pub(crate) fn capture_reports<F: FnOnce()>(f: F) -> Vec<Exception> {
 /// While [`capture_reports`] runs on this thread, this function does not look for
 /// a span. This function only stores the report, and the caller of
 /// [`capture_reports`] adds the report to the span.
-pub(crate) fn record_report(report: &Report) {
+pub(crate) fn record_report(report: QueuedReport) {
     let mut exception = Some(Exception::from(report));
     with_captured(|captured| {
         if let Some(reports) = captured {

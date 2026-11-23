@@ -3,9 +3,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::debug::flare_debug;
 use crate::dotenv::DotenvFile;
 use crate::report::Report;
+use crate::source_path::code_crate_name;
 use crate::transport::Transport;
 use crate::worker::RetryPolicy;
 
@@ -88,6 +88,13 @@ pub struct Config {
     pub(crate) traces_sample_rate: f64,
     pub(crate) censor_client_ips: bool,
     pub(crate) framework: Option<(String, Option<String>)>,
+    /// Problems that the config found in the environment variables and in
+    /// the `.env` file. [`Client::start`] prints these warnings when debug is on
+    /// at that time. So the warnings also print when you call `.debug(true)` in
+    /// code.
+    ///
+    /// [`Client::start`]: crate::Client::start
+    pub(crate) warnings: Vec<String>,
 }
 
 impl Config {
@@ -103,10 +110,10 @@ impl Config {
     /// | `FLARE_DEBUG` | [`Config::debug`]: `true` or `1` |
     /// | `OTEL_EXPORTER_OTLP_PROTOCOL` | [`Config::otlp_protocol`]: `http/protobuf` or `http/json` |
     ///
-    /// The `.env` file is the one in the current folder, or in the nearest parent
-    /// folder that has one. The Flare client only reads the file. It does not
-    /// change the environment of your app. This needs the `dotenv` feature of the
-    /// `flareapp` crate, which is on by default.
+    /// The `.env` file is the file in the current folder. The Flare client does
+    /// not search parent folders. The Flare client only reads the file. The Flare
+    /// client does not change the environment of your app. Reading the `.env` file
+    /// needs the `dotenv` feature of the `flareapp` crate, which is on by default.
     ///
     /// An environment variable wins over the same variable in the `.env` file.
     /// Settings you make in code afterwards win over both.
@@ -118,14 +125,12 @@ impl Config {
     /// reads, and the `.env` file. Tests pass their own `lookup`, so they do not
     /// change the real environment.
     fn from_sources<F: Fn(&str) -> Option<String>>(lookup: F, dotenv: &DotenvFile) -> Self {
-        let config =
+        let mut config =
             Self::defaults().with_environment(|name| lookup(name).or_else(|| dotenv.get(name)));
         if let Some(error) = dotenv.error() {
-            flare_debug!(
-                config.debug,
-                WARN,
+            config.warnings.push(format!(
                 "the .env file has an error, Flare ignored the rest of it: {error}"
-            );
+            ));
         }
 
         config
@@ -155,6 +160,7 @@ impl Config {
             traces_sample_rate: 0.0,
             censor_client_ips: false,
             framework: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -163,9 +169,7 @@ impl Config {
     ///
     /// Logs and traces need the private API key of your project.
     pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
-        let api_key = api_key.into();
-        let api_key = api_key.trim();
-        self.api_key = (!api_key.is_empty()).then(|| api_key.to_owned());
+        self.api_key = non_blank(&api_key.into()).map(str::to_owned);
 
         self
     }
@@ -173,12 +177,16 @@ impl Config {
     /// Sets the URL that data is sent to. The default is `https://ingress.flareapp.io`.
     ///
     /// Logs and traces can go to any server that accepts OTLP over HTTP, for
-    /// example a local OpenTelemetry Collector on `http://localhost:4318`. A slash
-    /// at the end of the URL is removed.
+    /// example a local OpenTelemetry Collector on `http://localhost:4318`. The
+    /// config removes spaces and line breaks around the URL. The config also removes a
+    /// slash at the end. The config ignores a blank URL, so the endpoint stays
+    /// the same.
     pub fn endpoint<S: Into<String>>(mut self, endpoint: S) -> Self {
-        let mut endpoint = endpoint.into();
-        endpoint.truncate(endpoint.trim_end_matches('/').len());
-        self.endpoint = endpoint;
+        if let Some(endpoint) = non_blank(&endpoint.into()) {
+            endpoint
+                .trim_end_matches('/')
+                .clone_into(&mut self.endpoint);
+        }
 
         self
     }
@@ -221,16 +229,16 @@ impl Config {
     /// [`Config::application_path`] when it starts, if that folder exists. The
     /// Flare client then also sends the branch and the newest tag.
     pub fn git_hash<S: Into<String>>(mut self, hash: S) -> Self {
-        let hash = hash.into();
-        let hash = hash.trim();
-        self.git_hash = (!hash.is_empty()).then(|| hash.to_owned());
+        self.git_hash = non_blank(&hash.into()).map(str::to_owned);
 
         self
     }
 
     /// Sets the environment your application runs in, like `production` or `staging`.
+    /// The config removes spaces and line breaks around the name. A blank name
+    /// removes the environment.
     pub fn environment<S: Into<String>>(mut self, environment: S) -> Self {
-        self.environment = Some(environment.into());
+        self.environment = non_blank(&environment.into()).map(str::to_owned);
 
         self
     }
@@ -326,10 +334,12 @@ impl Config {
         self
     }
 
-    /// Marks the frames of a crate as application code. Use the crate name with
-    /// underscores, like `my_app`. `flareapp::config!` adds your own crate.
+    /// Marks the frames of a crate as application code. Write the crate name as in
+    /// your `Cargo.toml`, like `my-billing`, or with underscores, like
+    /// `my_billing`. Both spellings work. The macro `flareapp::config!` adds your
+    /// own crate.
     pub fn app_crate<S: Into<String>>(mut self, name: S) -> Self {
-        self.app_crates.push(name.into());
+        self.app_crates.push(code_crate_name(&name.into()));
 
         self
     }
@@ -425,34 +435,35 @@ impl Config {
         if let Some(endpoint) = lookup("FLARE_ENDPOINT") {
             self = self.endpoint(endpoint);
         }
-        // Read `FLARE_DEBUG` before the variables below, because their warnings only
-        // print when debug is on.
         if let Some(debug) = lookup("FLARE_DEBUG") {
             self.debug = matches!(debug.trim(), "true" | "1");
         }
         if let Some(name) = lookup("OTEL_EXPORTER_OTLP_PROTOCOL") {
             match OtlpProtocol::from_name(&name) {
                 Some(protocol) => self.otlp_protocol = protocol,
-                None => flare_debug!(
-                    self.debug,
-                    WARN,
+                None => self.warnings.push(format!(
                     "OTEL_EXPORTER_OTLP_PROTOCOL is not http/protobuf or http/json, ignored: {name}"
-                ),
+                )),
             }
         }
         if let Some(rate) = lookup("FLARE_TRACES_SAMPLE_RATE") {
             match rate.trim().parse::<f64>() {
                 Ok(rate) => self = self.traces_sample_rate(rate),
-                Err(_) => flare_debug!(
-                    self.debug,
-                    WARN,
+                Err(_) => self.warnings.push(format!(
                     "FLARE_TRACES_SAMPLE_RATE is not a number, ignored: {rate}"
-                ),
+                )),
             }
         }
 
         self
     }
+}
+
+/// Removes the whitespace around `value`. Returns `None` when no text is left.
+fn non_blank(value: &str) -> Option<&str> {
+    let value = value.trim();
+
+    (!value.is_empty()).then_some(value)
 }
 
 impl Default for Config {
@@ -532,6 +543,49 @@ mod tests {
     }
 
     #[test]
+    fn trims_the_endpoint_and_ignores_a_blank_one() {
+        let default = Config::defaults().endpoint;
+
+        let trimmed = Config::defaults().endpoint(" http://localhost:4318/\n");
+        let blank = Config::defaults().endpoint(" \n");
+        let from_env = from([("FLARE_ENDPOINT", "http://localhost:4318\n")]);
+        let blank_env = from([("FLARE_ENDPOINT", "")]);
+
+        assert_eq!(trimmed.endpoint, "http://localhost:4318");
+        assert_eq!(blank.endpoint, default);
+        assert_eq!(from_env.endpoint, "http://localhost:4318");
+        assert_eq!(blank_env.endpoint, default);
+    }
+
+    #[test]
+    fn trims_the_environment_and_ignores_a_blank_one() {
+        let trimmed = Config::defaults().environment("\tproduction\n");
+        let blank = Config::defaults()
+            .environment("production")
+            .environment(" ");
+        let from_env = from([("FLARE_ENVIRONMENT", "production\n")]);
+        let blank_env = from([("FLARE_ENVIRONMENT", "\n")]);
+
+        assert_eq!(trimmed.environment.as_deref(), Some("production"));
+        assert_eq!(blank.environment, None);
+        assert_eq!(from_env.environment.as_deref(), Some("production"));
+        assert_eq!(blank_env.environment, None);
+    }
+
+    #[test]
+    fn trims_the_api_key_and_git_hash() {
+        let key = from([("FLARE_KEY", "secret\n")]);
+        let blank_key = from([("FLARE_KEY", " ")]);
+        let hash = Config::defaults().git_hash(" abc1234\n");
+        let blank_hash = Config::defaults().git_hash("abc1234").git_hash("\n");
+
+        assert_eq!(key.api_key.as_deref(), Some("secret"));
+        assert_eq!(blank_key.api_key, None);
+        assert_eq!(hash.git_hash.as_deref(), Some("abc1234"));
+        assert_eq!(blank_hash.git_hash, None);
+    }
+
+    #[test]
     fn reads_the_debug_setting_from_flare_debug() {
         assert!(from([("FLARE_DEBUG", "1")]).debug);
     }
@@ -562,6 +616,49 @@ mod tests {
         let rate = from([("FLARE_TRACES_SAMPLE_RATE", "often")]).traces_sample_rate;
 
         assert!(rate.abs() < f64::EPSILON, "{rate}");
+    }
+
+    #[test]
+    fn keeps_warnings_when_debug_is_set_later() {
+        let config = from([
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+            ("FLARE_TRACES_SAMPLE_RATE", "often"),
+        ])
+        .debug(true);
+
+        assert_eq!(config.warnings.len(), 2, "{:?}", config.warnings);
+        assert!(config.warnings[0].contains("OTEL_EXPORTER_OTLP_PROTOCOL"));
+        assert!(config.warnings[1].contains("FLARE_TRACES_SAMPLE_RATE"));
+    }
+
+    #[test]
+    fn keeps_the_error_of_the_dotenv_file_as_a_warning() {
+        let dotenv = DotenvFile::with_error("bad line");
+
+        let config = Config::from_sources(|_| None, &dotenv).debug(true);
+
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(config.warnings[0].contains("bad line"));
+    }
+
+    #[test]
+    fn app_crate_accepts_a_name_with_hyphens() {
+        let config = Config::defaults().app_crate("my-billing");
+        let file =
+            std::path::Path::new("/home/me/.cargo/registry/src/index/my-billing-1.0.0/src/lib.rs");
+
+        assert_eq!(config.app_crates, ["my_billing"]);
+        assert!(crate::source_path::is_application_file(
+            file,
+            &config.app_crates
+        ));
+    }
+
+    #[test]
+    fn valid_variables_give_no_warnings() {
+        let config = from([("FLARE_TRACES_SAMPLE_RATE", "0.5")]);
+
+        assert_eq!(config.warnings.len(), 0);
     }
 
     #[test]

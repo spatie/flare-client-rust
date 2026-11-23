@@ -30,7 +30,7 @@ mod worker;
 pub mod test_support;
 
 pub use client::{
-    Client, Guard, StartError, active_client, current, flush, init, is_worker_thread,
+    Client, Guard, QueuedReport, StartError, active_client, current, flush, init, is_worker_thread,
     set_report_listener,
 };
 pub use config::{Config, OtlpProtocol};

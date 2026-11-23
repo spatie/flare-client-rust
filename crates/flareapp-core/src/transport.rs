@@ -107,6 +107,10 @@ impl Response {
 
 /// Turns a `Retry-After` value into a wait time. Returns `None` for an invalid
 /// value. A date in the past means no wait.
+///
+/// `parse_retry_after` in `flareapp-cli/src/upload.rs` is a copy of this
+/// function, because the CLI does not depend on this crate. Keep both copies the
+/// same.
 fn parse_retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
 

@@ -35,7 +35,9 @@ use flareapp_core::{Report, ReportId, erased_exception_class};
 /// Reports an `anyhow::Error`.
 ///
 /// Returns the tracking id of the report, or `None` when the Flare client is
-/// disabled or `before_send` dropped the report.
+/// disabled or `before_send` dropped the report. Also returns `None` when the
+/// queue was full or the worker thread had stopped, because the client then did
+/// not queue the report.
 #[track_caller]
 pub fn report(error: &anyhow::Error) -> Option<ReportId> {
     report_with(error, |_| {})
@@ -44,7 +46,9 @@ pub fn report(error: &anyhow::Error) -> Option<ReportId> {
 /// Reports an `anyhow::Error`, and lets you change the report before it is sent.
 ///
 /// Returns the tracking id of the report, or `None` when the Flare client is
-/// disabled or `before_send` dropped the report.
+/// disabled or `before_send` dropped the report. Also returns `None` when the
+/// queue was full or the worker thread had stopped, because the client then did
+/// not queue the report.
 ///
 /// # Examples
 ///

@@ -115,7 +115,14 @@ fn is_in_standard_library(parts: &[&str]) -> bool {
 /// This function is not part of the public API.
 #[doc(hidden)]
 pub fn file_crate_name(file: &Path) -> Option<String> {
-    crate_folder(file).map(|folder| folder.replace('-', "_"))
+    crate_folder(file).map(code_crate_name)
+}
+
+/// Returns the name of a crate as Rust code writes the name, with each `-` as
+/// `_`. Cargo allows a package name like `my-billing`, but a path in code says
+/// `my_billing`.
+pub(crate) fn code_crate_name(name: &str) -> String {
+    name.replace('-', "_")
 }
 
 /// Returns the name of the crate folder that `file` is in, without the version,
@@ -275,7 +282,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap())
             .filter(|entry| entry.path().is_dir())
-            .map(|entry| entry.file_name().to_str().unwrap().replace('-', "_"))
+            .map(|entry| code_crate_name(entry.file_name().to_str().unwrap()))
             .collect();
         names.sort_unstable();
         let mut flare_crates = FLARE_CRATES.to_vec();

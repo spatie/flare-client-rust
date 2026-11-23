@@ -195,7 +195,9 @@ pub fn init(config: Config) -> Guard {
 /// `Display` output of the error.
 ///
 /// Returns the tracking id of the report, or `None` when the Flare client is
-/// disabled or `before_send` dropped the report.
+/// disabled or `before_send` dropped the report. Also returns `None` when the
+/// queue was full or the worker thread had stopped, because the client then did
+/// not queue the report.
 #[track_caller]
 pub fn report_error<E: Error + ?Sized>(error: &E) -> Option<ReportId> {
     report_error_with(error, |_| {})
@@ -204,7 +206,9 @@ pub fn report_error<E: Error + ?Sized>(error: &E) -> Option<ReportId> {
 /// Reports an error, and lets you change the report before it is sent.
 ///
 /// Returns the tracking id of the report, or `None` when the Flare client is
-/// disabled or `before_send` dropped the report.
+/// disabled or `before_send` dropped the report. Also returns `None` when the
+/// queue was full or the worker thread had stopped, because the client then did
+/// not queue the report.
 ///
 /// # Examples
 ///
@@ -226,7 +230,9 @@ where
 /// Reports a message, like a log line that needs attention.
 ///
 /// Returns the tracking id of the report, or `None` when the Flare client is
-/// disabled or `before_send` dropped the report.
+/// disabled or `before_send` dropped the report. Also returns `None` when the
+/// queue was full or the worker thread had stopped, because the client then did
+/// not queue the report.
 #[track_caller]
 pub fn report_message<M: Into<String>>(message: M, level: Level) -> Option<ReportId> {
     capture_and_send(

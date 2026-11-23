@@ -4,6 +4,9 @@
 //! The values are kept in memory only. They are never written to the process
 //! environment, so the environment of the app does not change.
 
+#[cfg(feature = "dotenv")]
+use std::path::Path;
+
 /// The variables of a `.env` file, in the order of the file.
 #[derive(Debug, Default)]
 pub(crate) struct DotenvFile {
@@ -13,11 +16,20 @@ pub(crate) struct DotenvFile {
 }
 
 impl DotenvFile {
-    /// Reads the `.env` file in the current folder, or in the nearest parent folder
-    /// that has one. Returns an empty file when there is no `.env` file.
+    /// Reads the `.env` file in the current folder. Returns an empty file when
+    /// the folder has no `.env` file.
+    ///
+    /// This function does not search parent folders. A `.env` file in a parent
+    /// folder can change the host that receives the API key of the Flare client.
     #[cfg(feature = "dotenv")]
     pub(crate) fn find() -> Self {
-        match dotenvy::dotenv_iter() {
+        Self::in_folder(Path::new("."))
+    }
+
+    /// Reads the `.env` file in `folder`. This function reads no other file.
+    #[cfg(feature = "dotenv")]
+    fn in_folder(folder: &Path) -> Self {
+        match dotenvy::from_path_iter(folder.join(".env")) {
             Ok(variables) => Self::read(variables),
             Err(error) if error.not_found() => Self::default(),
             Err(error) => Self {
@@ -78,6 +90,14 @@ impl DotenvFile {
             error: None,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_error(error: &str) -> Self {
+        Self {
+            variables: Vec::new(),
+            error: Some(error.to_owned()),
+        }
+    }
 }
 
 #[cfg(all(test, feature = "dotenv"))]
@@ -92,6 +112,29 @@ mod tests {
 
     /// A file with a comment, a plain value and an exported value in quotes.
     const FILE: &str = "# Flare\nFLARE_KEY=secret\nexport FLARE_ENVIRONMENT=\"staging\"\n";
+
+    #[test]
+    fn reads_the_file_in_the_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(".env"), FILE).unwrap();
+
+        let file = DotenvFile::in_folder(folder.path());
+
+        assert_eq!(file.get("FLARE_KEY").as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn does_not_read_the_file_of_a_parent_folder() {
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::write(parent.path().join(".env"), FILE).unwrap();
+        let child = parent.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+
+        let file = DotenvFile::in_folder(&child);
+
+        assert_eq!(file.get("FLARE_KEY"), None);
+        assert_eq!(file.error(), None);
+    }
 
     #[test]
     fn reads_plain_values() {

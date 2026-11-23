@@ -188,8 +188,14 @@ fn wrap_body(sig: &Signature, block: &Block, krate: &Path, config: &TokenStream2
     // and skip it.
     let span = Span::mixed_site();
 
-    // Without a return type, the body can stay as it is.
-    let ReturnType::Type(_, return_type) = &sig.output else {
+    // Keep the body unchanged when the function has no return type, or when the
+    // return type cannot hold an `Err`. Rust does not allow types like
+    // `impl Termination` and `!` in a closure or in a `let`.
+    let result_type = match &sig.output {
+        ReturnType::Type(_, return_type) if returns_result(return_type) => Some(return_type),
+        _ => None,
+    };
+    let Some(return_type) = result_type else {
         return quote_spanned! {span=>
             {
                 let _flare = #krate::init(#config);
@@ -206,13 +212,11 @@ fn wrap_body(sig: &Signature, block: &Block, krate: &Path, config: &TokenStream2
     } else {
         quote_spanned!(span=> (move || -> #return_type #block)())
     };
-    let report = returns_result(return_type).then(|| {
-        quote_spanned! {span=>
-            if let ::core::result::Result::Err(error) = &result {
-                #krate::__report_main_error!(error);
-            }
+    let report = quote_spanned! {span=>
+        if let ::core::result::Result::Err(error) = &result {
+            #krate::__report_main_error!(error);
         }
-    });
+    };
 
     quote_spanned! {span=>
         {

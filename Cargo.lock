@@ -1159,6 +1159,7 @@ dependencies = [
  "clap",
  "debugid",
  "flareapp-backtrace",
+ "httpdate",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1184,6 +1185,7 @@ dependencies = [
  "pin-project-lite",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]

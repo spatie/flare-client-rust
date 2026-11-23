@@ -2,7 +2,8 @@ use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
 use flareapp_core::test_support::{
-    self, FakeTransport, TRACEPARENT, json_attribute, span_named, string_value,
+    self, FakeTransport, GatedTransport, TRACEPARENT, json_attribute, secs, span_named,
+    string_value,
 };
 
 use super::*;

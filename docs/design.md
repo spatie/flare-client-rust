@@ -252,7 +252,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 - `report_error<E: Error + 'static>(&E)` uses `type_name::<E>()` for `exception.type`.
 - The type name comes from the compiler and can change between Rust versions: `io::Error` is `std::io::error::Error` before Rust 1.99 and `core::io::error::Error` from 1.99. Flare groups errors by class, so a Rust upgrade can start new groups for some errors.
 - For `Box<dyn Error>`, the type is not known at runtime. We then use the name at the start of the error's `Debug` output: the struct or enum variant name for derived `Debug`, or a path like `reqwest::Error` that some crates print in their own `Debug`.
-- It returns `Option<ReportId>`: the tracking UUID, so an app can show "error id: …". It returns `None` when the Flare client is disabled or `before_send` dropped the report.
+- It returns `Option<ReportId>`: the tracking UUID, so an app can show "error id: …". It returns `None` when the Flare client is disabled or `before_send` dropped the report. It also returns `None` when the queue was full or the worker thread had stopped.
 
 **`anyhow`** (feature `anyhow`): uses the backtrace that `anyhow` captured when the error was created, which is better than one captured at report time. A stripped binary is the exception. That backtrace is only text, with no files and no addresses, so the stack trace is captured at report time instead, and Flare can resolve it.
 

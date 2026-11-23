@@ -27,6 +27,19 @@ impl FakeApi {
         self.post_answers.borrow_mut().push_back(Ok(HttpResponse {
             status,
             body: body.to_string(),
+            retry_after: None,
+        }));
+
+        self
+    }
+
+    /// Queues an answer with `status` and a `Retry-After` header of `seconds`.
+    /// The next request receives this answer.
+    fn answer_retry_after(self, status: u16, seconds: u64) -> Self {
+        self.post_answers.borrow_mut().push_back(Ok(HttpResponse {
+            status,
+            body: "{}".to_owned(),
+            retry_after: Some(Duration::from_secs(seconds)),
         }));
 
         self
@@ -524,11 +537,91 @@ fn waits_before_each_retry_and_not_after_the_last_try() {
     let api = FakeApi::default();
 
     retry(&api, || {
-        Ok(Attempt::<()>::Temporary("status 503".to_owned()))
+        Ok(Attempt::<()>::Temporary("status 503".to_owned(), None))
     })
     .unwrap();
 
     assert_eq!(*api.waits.borrow(), RETRY_DELAYS);
+}
+
+#[test]
+fn waits_for_retry_after_on_a_429() {
+    let api = FakeApi::default()
+        .answer_retry_after(429, 30)
+        .answer(200, &missing())
+        .answer(200, &json!({ "warnings": [] }))
+        .answer_put(200);
+
+    let (result, _) = run(&api, &[file("app")]);
+
+    assert_eq!(result.unwrap(), Outcome::Done);
+    assert_eq!(*api.waits.borrow(), [Duration::from_secs(30)]);
+}
+
+#[test]
+fn waits_for_retry_after_on_a_503() {
+    let api = FakeApi::default()
+        .answer_retry_after(503, 7)
+        .answer(200, &missing())
+        .answer(200, &json!({ "warnings": [] }))
+        .answer_put(200);
+
+    let (result, _) = run(&api, &[file("app")]);
+
+    assert_eq!(result.unwrap(), Outcome::Done);
+    assert_eq!(*api.waits.borrow(), [Duration::from_secs(7)]);
+}
+
+#[test]
+fn caps_the_retry_after_wait() {
+    let api = FakeApi::default()
+        .answer_retry_after(429, 3600)
+        .answer_retry_after(429, 3600)
+        .answer_retry_after(429, 3600)
+        .answer_retry_after(429, 3600);
+
+    let (result, output) = run(&api, &[file("app")]);
+
+    assert_eq!(result.unwrap(), Outcome::Unavailable);
+    assert_eq!(*api.waits.borrow(), [MAX_RETRY_AFTER; 3]);
+    assert!(output.contains("status 429"), "{output}");
+}
+
+#[test]
+fn ignores_retry_after_on_other_statuses() {
+    let api = FakeApi::default()
+        .answer_retry_after(500, 30)
+        .answer(200, &missing())
+        .answer(200, &json!({ "warnings": [] }))
+        .answer_put(200);
+
+    let (result, _) = run(&api, &[file("app")]);
+
+    assert_eq!(result.unwrap(), Outcome::Done);
+    assert_eq!(*api.waits.borrow(), [RETRY_DELAYS[0]]);
+}
+
+#[test]
+fn reads_retry_after_as_seconds_or_a_date() {
+    let in_two_minutes = SystemTime::now() + Duration::from_secs(120);
+    let date = parse_retry_after(&httpdate::fmt_http_date(in_two_minutes)).unwrap();
+
+    assert_eq!(parse_retry_after(" 60 "), Some(Duration::from_secs(60)));
+    assert!(date > Duration::from_secs(100) && date <= Duration::from_secs(120));
+    assert_eq!(
+        parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(parse_retry_after("soon"), None);
+}
+
+#[test]
+fn the_debug_output_of_the_api_hides_the_key() {
+    let api = UreqApi::new("https://flareapp.io", "super-secret-key".to_owned());
+
+    let debug = format!("{api:?}");
+
+    assert!(!debug.contains("super-secret-key"), "{debug}");
 }
 
 #[test]
