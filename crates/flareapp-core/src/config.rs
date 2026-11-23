@@ -111,8 +111,8 @@ impl Config {
     ///
     /// The `.env` file is the file in the current folder. The Flare client does
     /// not search parent folders. The Flare client only reads the file. The Flare
-    /// client does not change the environment of your app. This feature needs the `dotenv` feature of the
-    /// `flareapp` crate, which is on by default.
+    /// client does not change the environment of your app. Reading the `.env` file
+    /// needs the `dotenv` feature of the `flareapp` crate, which is on by default.
     ///
     /// An environment variable wins over the same variable in the `.env` file.
     /// Settings you make in code afterwards win over both.
