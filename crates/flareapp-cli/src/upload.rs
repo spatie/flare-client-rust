@@ -669,6 +669,10 @@ pub(crate) struct HttpResponse {
 /// Turns the value of a `Retry-After` header into a wait. The value must be a
 /// number of seconds or an HTTP date. For any other value, the function returns
 /// `None`. A date in the past gives a wait of zero.
+///
+/// This function is a copy of `parse_retry_after` in
+/// `flareapp-core/src/transport.rs`, because the CLI does not depend on
+/// `flareapp-core`. Keep both copies the same.
 fn parse_retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
 
