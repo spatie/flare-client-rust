@@ -36,7 +36,7 @@ const PANIC_START_PREFIXES: &[&str] = &[
 /// trace.
 ///
 /// The `backtrace` crate holds a global lock while the crate captures or resolves
-/// a stack trace. A panic at that moment poisons the lock. After that, each
+/// a stack trace. A panic at that moment poisons the lock. After the panic, each
 /// capture and each resolve of the `backtrace` crate panics, also on the app
 /// threads. A panic in a panic hook stops the process. So after the first panic,
 /// the Flare client no longer calls the `backtrace` crate.

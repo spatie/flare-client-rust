@@ -1,9 +1,9 @@
 //! Checks that a panic inside the `backtrace` crate does not make later captures
 //! panic.
 //!
-//! The `backtrace` crate holds a global lock while it captures or resolves a stack
-//! trace. A panic at that moment poisons the lock for the rest of the process. So
-//! this test has its own file, and with that its own process.
+//! The `backtrace` crate holds a global lock while the crate captures or resolves
+//! a stack trace. A panic at that moment poisons the lock for the rest of the
+//! process. So this test has its own file, and with that its own process.
 
 use std::panic::{self, AssertUnwindSafe, Location};
 use std::thread;
