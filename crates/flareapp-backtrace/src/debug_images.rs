@@ -61,8 +61,12 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
 ///
 /// On other platforms, the load address is already correct, and this function
 /// returns the load address and the size unchanged.
+///
+/// A Windows module without a code section has the load address `usize::MAX` and
+/// the size 0, so the module matches no address. This function returns these
+/// values unchanged too.
 fn image_range(load_addr: usize, bias: usize, size: usize, windows: bool) -> (usize, usize) {
-    if !windows {
+    if !windows || size == 0 {
         return (load_addr, size);
     }
 
@@ -193,6 +197,14 @@ mod tests {
         let (start, size) = image_range(0x7ff6_0000_1000, 0x7ff6_0000_0000, 0x5000, true);
 
         assert_eq!(start + size, 0x7ff6_0000_1000 + 0x5000);
+    }
+
+    #[test]
+    fn on_windows_a_module_without_code_matches_no_address() {
+        assert_eq!(
+            image_range(usize::MAX, 0x7ff6_0000_0000, 0, true),
+            (usize::MAX, 0)
+        );
     }
 
     #[test]
