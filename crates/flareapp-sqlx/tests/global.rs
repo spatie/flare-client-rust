@@ -58,6 +58,10 @@ fn transport() -> &'static FakeTransport {
                     }
                     .instrument(tracing::info_span!("checkout"))
                     .await;
+                    // The SQLite worker thread drops its copy of `checkout` just after
+                    // the last answer. `close` waits for the worker thread, so
+                    // `checkout` closes before the flush.
+                    pool.inner().close().await;
                 });
             },
         )

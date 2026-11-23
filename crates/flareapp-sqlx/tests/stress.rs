@@ -98,6 +98,10 @@ fn every_trace_keeps_its_query_span_under_load() {
                 for task in tasks {
                     task.await.unwrap();
                 }
+                // Each SQLite worker thread drops its copy of the last `checkout` just
+                // after the last answer. `close` waits for the worker threads, so
+                // every `checkout` closes before the flush.
+                pool.inner().close().await;
             });
         },
     );
