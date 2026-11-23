@@ -257,8 +257,7 @@ mod tests {
     use flareapp_core::test_support;
 
     use super::*;
-
-    const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
+    use crate::tests::TRACEPARENT;
 
     /// Starts the Flare client with `sample_rate` and the Flare layer, and returns
     /// `true` when the layer records a new root span.

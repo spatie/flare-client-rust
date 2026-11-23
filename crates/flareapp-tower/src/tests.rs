@@ -1,10 +1,8 @@
 use std::convert::Infallible;
-use std::panic::Location;
 
 use serde_json::{Value, json};
 use tower::service_fn;
 
-use flareapp_core::Report;
 use flareapp_core::test_support::{self, FakeTransport, block_on, json_attribute, string_value};
 
 use super::*;
@@ -15,19 +13,13 @@ fn run<W: FnOnce()>(work: W) -> FakeTransport {
     test_support::run_traced(flareapp_tracing::layer(), |config| config, work)
 }
 
-/// Sends an error report, like a handler that failed.
-fn report_error() {
-    let client = flareapp_core::current().unwrap();
-    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
-}
-
 /// Reports an error while it handles a request, and answers with `status`.
 #[expect(
     clippy::unused_async,
     reason = "the report must wait for the poll, when the middleware has set the scope of the request"
 )]
 async fn report_and_answer(status: u16) -> Result<Response<()>, Infallible> {
-    report_error();
+    test_support::report_error();
 
     Ok(Response::builder().status(status).body(()).unwrap())
 }
@@ -94,30 +86,11 @@ fn request_span(status: u16) -> Value {
     send(|_| report_and_answer(status)).spans().remove(0)
 }
 
-/// The prefixes of the report attributes that hold the request data, like
-/// `url.full`.
-const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];
-
-/// Returns the attributes of a report that hold the request data, for a
-/// snapshot. The other attributes describe the process and the machine, which
-/// differ from one computer to the next.
-fn request_data(attributes: &Value) -> Value {
-    let data = attributes
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(key, _)| REQUEST_DATA.iter().any(|prefix| key.starts_with(prefix)))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-
-    Value::Object(data)
-}
-
 #[test]
 fn reports_get_the_request_data() {
     let attributes = report_attributes();
 
-    insta::assert_json_snapshot!(request_data(&attributes));
+    insta::assert_json_snapshot!(test_support::request_data(&attributes));
 }
 
 /// Returns the URL that the middleware reads from a request to `/users/7` with
@@ -262,7 +235,7 @@ fn axum_recorder() -> FakeTransport {
             .route(
                 "/users/{id}",
                 get(|| async {
-                    report_error();
+                    test_support::report_error();
 
                     "ok"
                 }),
@@ -360,7 +333,7 @@ fn the_scope_changes_of_the_inner_call_stay_in_the_request() {
         });
         let mut service = layer().layer(inner);
         block_on(service.call(request())).unwrap();
-        report_error();
+        test_support::report_error();
     });
 
     let reports = transport.bodies("/v1/errors");

@@ -564,10 +564,7 @@ fn trace_with_a_debug_span(layer: FlareLayer) -> Vec<Value> {
 
 #[test]
 fn debug_spans_are_not_sent_by_default() {
-    let names: Vec<Value> = trace_with_a_debug_span(layer())
-        .iter()
-        .map(|span| span["name"].clone())
-        .collect();
+    let names = span_names(&trace_with_a_debug_span(layer()));
 
     assert_eq!(names, ["payment", "checkout"]);
 }
@@ -644,11 +641,7 @@ fn spans_are_still_sent_when_the_layer_is_added_twice() {
         },
     );
 
-    let names: Vec<Value> = recorder
-        .spans()
-        .iter()
-        .map(|span| span["name"].clone())
-        .collect();
+    let names = span_names(&recorder.spans());
 
     assert_eq!(names, [json!("checkout")]);
 }

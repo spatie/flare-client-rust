@@ -6,12 +6,11 @@ use super::*;
 /// Continues a remote trace in a `request` span with a `call` child. Returns the
 /// spans Flare got, and the `traceparent` that `call` sends.
 fn continued_trace() -> (Vec<Value>, Option<String>) {
-    let traceparent = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
     let mut outgoing = None;
 
     let recorder = run_sampled(0.0001, layer(), || {
         let root = tracing::info_span!("request");
-        assert!(root.set_parent_from_traceparent(traceparent));
+        assert!(root.set_parent_from_traceparent(TRACEPARENT));
         let _root = root.entered();
         let _call = tracing::info_span!("call").entered();
         outgoing = current_traceparent();
@@ -74,8 +73,7 @@ fn a_remote_parent_is_ignored_once_the_root_has_children() {
     run_sampled(1.0, layer(), || {
         let root = tracing::info_span!("request");
         let _call = tracing::info_span!(parent: &root, "call");
-        accepted = root
-            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+        accepted = root.set_parent_from_traceparent(TRACEPARENT);
     });
 
     assert!(!accepted);
@@ -91,8 +89,7 @@ fn an_unsampled_root_takes_a_remote_parent_after_a_sqlx_query() {
     run_sampled(f64::MIN_POSITIVE, layer(), || {
         let root = tracing::info_span!("job").entered();
         tracing::debug!(target: "sqlx::query", summary = "SELECT 1", db.statement = "");
-        accepted = root
-            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+        accepted = root.set_parent_from_traceparent(TRACEPARENT);
     });
 
     assert!(accepted);
@@ -104,8 +101,7 @@ fn a_child_span_cannot_take_a_remote_parent() {
 
     run_sampled(1.0, layer(), || {
         let _root = tracing::info_span!("request").entered();
-        accepted = tracing::info_span!("call")
-            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+        accepted = tracing::info_span!("call").set_parent_from_traceparent(TRACEPARENT);
     });
 
     assert!(!accepted);
@@ -149,8 +145,7 @@ fn a_skipped_span_cannot_take_a_remote_parent() {
 
     run_sampled(1.0, layer(), || {
         let _root = tracing::info_span!("checkout").entered();
-        accepted = tracing::debug_span!("cache")
-            .set_parent_from_traceparent("00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01");
+        accepted = tracing::debug_span!("cache").set_parent_from_traceparent(TRACEPARENT);
     });
 
     assert!(!accepted);

@@ -793,7 +793,6 @@ mod tests {
 
     /// The span and the scope of a request, as the web integrations send them.
     mod into_span_and_scope {
-        use std::panic::Location;
 
         use serde_json::{Value, json};
         use tracing::Instrument;
@@ -801,7 +800,7 @@ mod tests {
         use flareapp_core::test_support::{
             self, FakeTransport, block_on, json_attribute, string_value,
         };
-        use flareapp_core::{Config, Report, ScopeFutureExt};
+        use flareapp_core::{Config, ScopeFutureExt};
 
         use super::*;
 
@@ -850,10 +849,7 @@ mod tests {
         {
             test_support::run_traced(flareapp_tracing::layer(), configure, || {
                 let (span, scope) = details().into_span_and_scope();
-                let handler = async {
-                    let client = flareapp_core::current().unwrap();
-                    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
-                };
+                let handler = async { test_support::report_error() };
                 block_on(handler.instrument(span.clone()).with_flare_scope(scope));
                 record_status(&span, status);
             })

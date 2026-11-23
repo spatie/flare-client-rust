@@ -111,10 +111,7 @@ fn that_are_short_use_the_summary() {
 
 #[test]
 fn that_are_slow_become_query_spans() {
-    let names: Vec<Value> = slow_query_spans()
-        .iter()
-        .map(|span| span["name"].clone())
-        .collect();
+    let names = span_names(&slow_query_spans());
 
     assert_eq!(names, ["SELECT 1", "checkout"]);
 }
@@ -155,11 +152,7 @@ fn expected_query_sent_twice() -> FakeTransport {
 
 #[test]
 fn that_are_expected_are_not_doubled() {
-    let names: Vec<Value> = expected_query_sent_twice()
-        .spans()
-        .iter()
-        .map(|span| span["name"].clone())
-        .collect();
+    let names = span_names(&expected_query_sent_twice().spans());
 
     assert_eq!(names, ["SELECT 1", "query", "checkout"]);
 }
@@ -196,11 +189,7 @@ fn that_are_expected_match_without_the_whitespace_around_the_sql() {
         drop(query);
     });
 
-    let names: Vec<Value> = recorder
-        .spans()
-        .iter()
-        .map(|span| span["name"].clone())
-        .collect();
+    let names = span_names(&recorder.spans());
     assert_eq!(names, ["query", "checkout"]);
 }
 

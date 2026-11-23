@@ -27,6 +27,14 @@ fn run_sampled<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> Fak
     )
 }
 
+/// A `traceparent` header of a sampled trace, for tests of remote parents.
+pub(crate) const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
+
+/// Returns the names of `spans`, in the same order.
+fn span_names(spans: &[Value]) -> Vec<Value> {
+    spans.iter().map(|span| span["name"].clone()).collect()
+}
+
 /// Runs `work` in the `consumer` span of a job, as the OpenTelemetry messaging
 /// conventions describe it.
 fn in_job<W: FnOnce()>(work: W) {

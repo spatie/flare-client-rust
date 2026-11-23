@@ -10,6 +10,7 @@
 )]
 
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -25,6 +26,7 @@ use flareapp_otlp::{
 
 use crate::config::{Config, OtlpProtocol};
 use crate::entry_point::EntryPoint;
+use crate::report::Report;
 use crate::scope::set_global_entry_point;
 use crate::transport::{Request, Response, Transport, TransportError};
 
@@ -195,6 +197,33 @@ pub fn span_named<'a>(spans: &'a [Value], name: &str) -> &'a Value {
         .iter()
         .find(|span| span["name"] == name)
         .unwrap_or_else(|| panic!("no span named {name} in {spans:#?}"))
+}
+
+/// The prefixes of the report attributes that hold the request data, like
+/// `url.full`.
+const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];
+
+/// Returns the attributes of a report that hold the request data, for a
+/// snapshot. The other attributes describe the process and the machine, which
+/// differ from one computer to the next.
+pub fn request_data(attributes: &Value) -> Value {
+    let data = attributes
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| REQUEST_DATA.iter().any(|prefix| key.starts_with(prefix)))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+
+    Value::Object(data)
+}
+
+/// Sends an error report with the class `my_app::Failed` to the Flare client that
+/// `init` started, like a handler that failed. Panics when no Flare client runs.
+#[track_caller]
+pub fn report_error() {
+    let client = crate::current().unwrap();
+    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
 }
 
 /// Polls `future` until it is ready, and returns its output.
