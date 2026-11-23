@@ -11,17 +11,6 @@ use std::thread;
 use flareapp_core::test_support::DiscardTransport;
 use flareapp_core::{Config, Frame, ResolveFrames};
 
-/// Makes the `backtrace` crate panic while the crate holds its global lock, like
-/// a panic on broken debug info.
-fn poison_the_lock() {
-    let address = backtrace::Backtrace::new_unresolved().frames()[0].ip();
-    let result = panic::catch_unwind(|| {
-        backtrace::resolve(address, |_| panic!("broken debug info"));
-    });
-
-    assert!(result.is_err());
-}
-
 #[test]
 fn captures_after_a_panic_in_the_backtrace_crate_do_not_panic() {
     let _flare = flareapp_core::init(Config::new().api_key("secret").transport(DiscardTransport));
@@ -29,7 +18,13 @@ fn captures_after_a_panic_in_the_backtrace_crate_do_not_panic() {
     let earlier = flareapp_backtrace::capture(&client);
     let location = Frame::from_location(Location::caller());
 
-    poison_the_lock();
+    // Make the `backtrace` crate panic while the crate holds its lock, like a panic
+    // on broken debug info.
+    let address = backtrace::Backtrace::new_unresolved().frames()[0].ip();
+    let poisoning = panic::catch_unwind(|| {
+        backtrace::resolve(address, |_| panic!("broken debug info"));
+    });
+    assert!(poisoning.is_err());
 
     // Each step runs on a new thread, because the `backtrace` crate panics on the
     // poisoned lock only once on each thread.
@@ -39,6 +34,7 @@ fn captures_after_a_panic_in_the_backtrace_crate_do_not_panic() {
         "the lock of the backtrace crate is not poisoned"
     );
 
+    // The worker thread resolves a stack trace, and the `backtrace` crate panics.
     let resolve_earlier =
         move || panic::catch_unwind(AssertUnwindSafe(|| Box::new(earlier).resolve(&location)));
     thread::spawn(resolve_earlier).join().unwrap().ok();
