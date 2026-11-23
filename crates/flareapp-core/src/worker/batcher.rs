@@ -156,8 +156,8 @@ pub(super) struct Batcher<T> {
     /// When the records started to wait, and the planned retry of the current
     /// batch. `None` when no records wait.
     waiting: Option<Waiting>,
-    /// When the last request was sent.
-    last_sent: Option<Instant>,
+    /// When the last request ended, whether it succeeded or failed.
+    last_attempt: Option<Instant>,
     /// How many times, and how long after, a failed batch is tried again.
     retry_policy: RetryPolicy,
     /// How many records the batcher removed so far. The count includes the
@@ -195,7 +195,7 @@ impl<T: Batchable> Batcher<T> {
             interval: T::INTERVAL.unwrap_or(config.batch_interval),
             min_interval: T::MIN_INTERVAL,
             waiting: None,
-            last_sent: None,
+            last_attempt: None,
             retry_policy: config.retry,
             removed: 0,
             flush_until: 0,
@@ -246,12 +246,13 @@ impl<T> Batcher<T> {
     /// for before `deadline`: its records are sent, or their next try is planned
     /// at or after `deadline`.
     pub(super) fn is_flush_done_by(&self, mark: u64, deadline: Instant) -> bool {
+        let retry_planned = self
+            .waiting
+            .as_ref()
+            .is_some_and(|waiting| waiting.retry.is_some());
+
         self.is_flushed(mark)
-            || self
-                .waiting
-                .as_ref()
-                .and_then(|waiting| waiting.retry.as_ref())
-                .is_some_and(|retry| retry.not_before >= deadline)
+            || (retry_planned && self.next_send_at().is_some_and(|send_at| send_at >= deadline))
     }
 
     /// Returns when the next batch can be sent, or `None` when nothing waits.
@@ -261,7 +262,11 @@ impl<T> Batcher<T> {
         let waiting = self.waiting.as_ref()?;
 
         if let Some(retry) = &waiting.retry {
-            return Some(retry.not_before);
+            let allowed_at = self
+                .last_attempt
+                .map_or(retry.not_before, |attempt| later(attempt, self.min_interval));
+
+            return Some(retry.not_before.max(allowed_at));
         }
 
         if !self.is_flushed(self.flush_until) {
@@ -275,8 +280,8 @@ impl<T> Batcher<T> {
         };
 
         let allowed_at = self
-            .last_sent
-            .map_or(ready_at, |sent| later(sent, self.min_interval));
+            .last_attempt
+            .map_or(ready_at, |attempt| later(attempt, self.min_interval));
 
         Some(ready_at.max(allowed_at))
     }
@@ -297,7 +302,7 @@ impl<T> Batcher<T> {
         let count = count.min(self.records.len());
         self.records.drain(..count);
         self.removed += count as u64;
-        self.last_sent = Some(now);
+        self.last_attempt = Some(now);
         self.waiting = (!self.records.is_empty()).then_some(Waiting {
             since: now,
             retry: None,
@@ -306,12 +311,16 @@ impl<T> Batcher<T> {
 
     /// Plans a new try of the current batch.
     ///
+    /// `now` is the time the failed request ended. It counts as an attempt, so a
+    /// retry also keeps the minimum time between two requests.
+    ///
     /// Returns `false` when no records wait, or when all retries are used up. The
     /// caller then drops the batch.
     pub(super) fn schedule_retry(&mut self, now: Instant, retry_after: Option<Duration>) -> bool {
         let Some(waiting) = &mut self.waiting else {
             return false;
         };
+        self.last_attempt = Some(now);
         let policy = &self.retry_policy;
         let attempt = waiting.retry.as_ref().map_or(0, |retry| retry.attempt + 1);
 
@@ -502,6 +511,28 @@ mod tests {
         batcher.push(log("two"), now);
 
         assert_eq!(batcher.next_send_at(), Some(now + secs(5)));
+    }
+
+    #[test]
+    fn trace_retries_keep_the_minimum_interval() {
+        let now = Instant::now();
+        let mut batcher = Batcher::<Trace>::new(&config().batch_size(1));
+        batcher.push(Trace(vec![span()]), now);
+
+        assert!(batcher.schedule_retry(now, Some(secs(1))));
+
+        assert_eq!(batcher.next_send_at(), Some(now + Trace::MIN_INTERVAL));
+    }
+
+    #[test]
+    fn a_long_trace_retry_wait_is_kept() {
+        let now = Instant::now();
+        let mut batcher = Batcher::<Trace>::new(&config().batch_size(1));
+        batcher.push(Trace(vec![span()]), now);
+
+        assert!(batcher.schedule_retry(now, Some(secs(60))));
+
+        assert_eq!(batcher.next_send_at(), Some(now + secs(60)));
     }
 
     #[test]
