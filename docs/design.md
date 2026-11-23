@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 **Panics** (feature `panic`, on by default):
 - `std::panic::set_hook`, wrapping the hook the app already had.
-- Captures the message, location, thread name and id, and a backtrace.
+- Captures the message, location, thread name and a backtrace. There is no thread id, for the reason given in section 7.
 - Sends **synchronously**, with a timeout, because the process may end right after the hook returns.
 
 **`Result` errors**:
@@ -310,7 +310,7 @@ Tracing is off until `Config::traces_sample_rate(rate)` is set. The `flareapp-tr
 - **IDs**: random 16-byte trace ids and 8-byte span ids, never all zero.
 - **Span level**: only spans at INFO or above are traced, like the default span filter of `sentry-tracing`. Dependencies create DEBUG spans for their internals, like the `request` span of `tower-http`, and these would fill every trace. `FlareLayer::spans(level)` changes the level. A skipped span gets no Flare data, but its children are kept: child spans, events, reports and `traceparent` use the closest parent span that is traced. A child span with no traced parent starts a new trace.
 - **Sampling**: decided once, at the root span. A remote parent's decision (`traceparent`) always wins. Unsampled spans only get ids: their fields are not recorded and nothing is sent. A root span always records its details, so a remote parent set right after creation can still turn sampling on.
-- **Whole traces**: Flare drops a span when its parent is not in the same payload. So finished spans wait until the local root (the first span of the trace in this process) closes, and then the whole trace goes out as one unit. Batches hold whole traces; a too-large batch is split between traces, never inside one. A span that closes after its root is lost, so the docs advise one root span per unit of work.
+- **Whole traces**: Flare drops a span when its parent is not in the same payload. So finished spans wait until the local root (the first span of the trace in this process) closes, and then the whole trace goes out as one unit. Batches hold whole traces; a too-large batch is split between traces, never inside one. A span cannot close after its root: the `Registry` keeps a reference to the parent of each child span until the child closes, so the local root always closes last. The trap is the opposite. A long-lived child span, like a task spawned with `.in_current_span()` that outlives the request, keeps the whole trace waiting and makes the root span look longer, and a child that never closes means the trace is never sent. So the docs advise one root span per unit of work.
 - **Limits**, matching PHP and JS: 1024 spans per trace, 128 attributes per span, 128 events per span. Anything dropped is counted in the `dropped*Count` fields.
 - **Special fields**, the same as `tracing-opentelemetry`: `otel.name`, `otel.kind`, `otel.status_code`, `otel.status_description`. An `error!` event inside a span sets its status to Error, unless the status was set explicitly. OpenTelemetry allows a status description only with the Error status, so the layer drops the description of a span with another status.
 - **Span events**: events at INFO or above inside a sent span become `log` events (`log.message`, `log.level`, `log.context`). A report made inside a span adds an `exception` event (`exception.type`, `exception.message`, `exception.handled`, `exception.id`). An unhandled report, like a panic, also sets the status of the span to Error. `log` and `exception` are Flare's generic event types, so the trace viewer shows them as log and exception rows. Core calls the layer through `set_report_listener`; the layer finds the current span through the subscriber's `Registry`.
@@ -373,7 +373,7 @@ URLs follow OpenTelemetry: the user name and password become `REDACTED`, and so 
 All of this happens on the worker thread.
 
 - **Errors** go to `/v1/errors` right away, one per request, not batched.
-- **Logs and spans** are batched. A batch is sent at 100 items, 800 KB or every 5 seconds, whichever comes first (the same defaults as the JS client, configurable).
+- **Logs and spans** are batched. A batch is sent at 100 items or every 5 seconds, whichever comes first (the same defaults as the JS client, configurable). 800 KB is not a send trigger: it is the largest size of one request body, and the exporter halves the number of records until the body fits. A single trace that is over 800 KB on its own is dropped whole, with a warning in debug mode.
 - **Queue**: bounded. When it is full, the Flare client drops the record, and prints a warning in debug mode. The Flare client never blocks the app.
 - **Success** is any 2xx. Flare answers **201**. Plain OTLP servers answer 200.
 - **Retries**, following OTLP/HTTP:
