@@ -145,6 +145,7 @@ use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
 use crate::entry_spans::EntryFields;
 use crate::fields::{Fields, severity};
+use crate::propagation::capture_reports;
 #[doc(hidden)]
 pub use crate::propagation::expect_sqlx_event;
 pub use crate::propagation::{SpanExt, current_traceparent};
@@ -423,12 +424,29 @@ where
 
         // `update_span` releases the lock of the span before the report below runs
         // code that locks the span again.
-        if let Some(span) = traced_span {
-            update_span(&span, &mut line, query_span_id, span_event, marks_error);
+        if let Some(span) = &traced_span {
+            update_span(span, &mut line, query_span_id, span_event, marks_error);
         }
 
-        line.send(&client, targets);
+        let exceptions = capture_reports(|| line.send(&client, targets));
+        if let Some(span) = event_span.as_ref().and_then(closest_span_with_data) {
+            for exception in &exceptions {
+                if let Some(data) = span.extensions_mut().get_mut::<SpanData>() {
+                    data.add_exception(exception);
+                }
+            }
+        }
     }
+}
+
+/// Returns `span`, or its closest parent span that has Flare data. This is the
+/// span that gets the `exception` event of a report.
+fn closest_span_with_data<'a, S>(span: &SpanRef<'a, S>) -> Option<SpanRef<'a, S>>
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    span.scope()
+        .find(|ancestor| ancestor.extensions().get::<SpanData>().is_some())
 }
 
 /// Returns `true` when an event at `level` is as serious as `minimum`, or more

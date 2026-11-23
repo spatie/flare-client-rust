@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tracing::span::Attributes;
 
-use flareapp_core::{EntryPoint, LogLine, Report};
+use flareapp_core::{EntryPoint, LogLine};
 use flareapp_otlp::{
     AnyValue, Event, KeyValue, KeyValueList, Span, SpanId, SpanKind, Status, StatusCode, TraceId,
     find_attribute, now_unix_nanos,
 };
 
 use crate::fields::Fields;
-use crate::propagation::RemoteParent;
+use crate::propagation::{Exception, RemoteParent};
 
 /// The most spans a trace keeps, the same as the PHP and JS clients.
 const MAX_SPANS_PER_TRACE: usize = 1024;
@@ -318,22 +318,22 @@ impl SpanData {
 
     /// Adds a report as an `exception` span event. An unhandled report, like a
     /// panic, also marks the span as failed.
-    pub(crate) fn add_exception(&mut self, report: &Report) {
+    pub(crate) fn add_exception(&mut self, exception: &Exception) {
         let Some(recording) = self.sampled_recording() else {
             return;
         };
 
         recording.add_exception_event(
-            report.exception_class(),
-            report.message(),
+            &exception.class,
+            &exception.message,
             vec![
-                KeyValue::new("exception.handled", report.handled()),
-                KeyValue::new("exception.id", report.id().to_string()),
+                KeyValue::new("exception.handled", exception.handled),
+                KeyValue::new("exception.id", exception.id.clone()),
             ],
         );
 
-        if !report.handled() {
-            recording.mark_error(report.message());
+        if !exception.handled {
+            recording.mark_error(&exception.message);
         }
     }
 
