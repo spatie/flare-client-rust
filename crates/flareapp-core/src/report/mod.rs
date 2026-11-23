@@ -386,10 +386,11 @@ impl Report {
     /// the worker thread can encode. Resolving is slow, so only the worker thread
     /// calls this function.
     ///
-    /// A [`ResolveFrames`] implementation can panic, and a panic will stop the
-    /// worker thread for good. So this function catches the panic. The report
-    /// then goes out with the report location as its only frame. When `debug` is
-    /// `true`, this function also prints a warning.
+    /// A [`ResolveFrames`] implementation can panic. A panic that nothing catches
+    /// ends the worker thread, and the Flare client does not start a new worker
+    /// thread. So this function catches the panic. The report then has the
+    /// report location as its only frame. When `debug` is `true`, this function
+    /// also prints a warning.
     pub(crate) fn resolve_frames(mut self, debug: bool) -> ResolvedReport {
         let stack_trace = self
             .frames
@@ -400,7 +401,7 @@ impl Report {
                         flare_debug!(
                             debug,
                             WARN,
-                            "resolving the stack trace panicked, sent the report without it"
+                            "resolving the stack trace panicked, so the only frame is the report location"
                         );
 
                         StackTrace::default()
