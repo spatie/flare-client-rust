@@ -471,6 +471,66 @@ fn exception_events_have_the_report_id() {
     );
 }
 
+/// Runs `work` with a layer that reports `error!` events. Returns the spans and
+/// the error reports that Flare received.
+fn error_event_in_spans<W: FnOnce()>(work: W) -> (Vec<Value>, Vec<Value>) {
+    let recorder = run_sampled(1.0, layer().report_errors(true), work);
+
+    (recorder.spans(), recorder.bodies("/v1/errors"))
+}
+
+/// Returns the events of `span` that have the type `exception`.
+fn exception_events(span: &Value) -> Vec<&Value> {
+    span["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            json_attribute(event, "flare.span_event_type") == Some(&string_value("exception"))
+        })
+        .collect()
+}
+
+#[test]
+fn error_events_in_a_span_become_exception_events() {
+    let (spans, reports) = error_event_in_spans(|| {
+        let _root = tracing::info_span!("checkout").entered();
+        tracing::error!("payment failed");
+    });
+    let events = exception_events(&spans[0]);
+
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (
+            json_attribute(events[0], "exception.id"),
+            json_attribute(events[0], "exception.type"),
+        ),
+        (
+            Some(&string_value(reports[0]["trackingUuid"].as_str().unwrap())),
+            Some(&string_value(
+                reports[0]["exceptionClass"].as_str().unwrap()
+            )),
+        )
+    );
+}
+
+#[test]
+fn error_events_with_a_parent_put_the_exception_on_that_span() {
+    let (spans, _) = error_event_in_spans(|| {
+        let other = tracing::info_span!("other");
+        let _root = tracing::info_span!("checkout").entered();
+        tracing::error!(parent: &other, "payment failed");
+    });
+
+    assert_eq!(
+        (
+            exception_events(span_named(&spans, "other")).len(),
+            exception_events(span_named(&spans, "checkout")).len(),
+        ),
+        (1, 0)
+    );
+}
+
 #[test]
 fn unhandled_reports_mark_the_span_as_failed() {
     let (span, _) = span_with_unhandled_report();

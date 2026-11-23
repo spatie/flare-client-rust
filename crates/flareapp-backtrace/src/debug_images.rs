@@ -21,8 +21,12 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
     let mut images = Vec::new();
 
     TargetSharedLibrary::each(|library| {
-        let start = library.actual_load_addr().0;
-        let size = library.len();
+        let (start, size) = image_range(
+            library.actual_load_addr().0,
+            library.virtual_memory_bias().0,
+            library.len(),
+            cfg!(windows),
+        );
 
         // An address before `start` wraps around to a huge number, so it does not match.
         if !addresses
@@ -43,6 +47,34 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
     });
 
     images
+}
+
+/// Returns the start address and the size of a loaded binary, as Flare needs them.
+///
+/// Flare looks up the function name and the source line of each stack frame in the
+/// debug file of the binary. For this lookup, Flare subtracts the start address of
+/// the binary from the instruction address of the frame. On Windows, the start
+/// address must be the module base. The module base is the address of the first
+/// byte of the binary in memory. The `findshlibs` crate gives the module base as
+/// `bias`.
+///
+/// On Windows, `findshlibs` gives the address of the first code section as
+/// `load_addr`. That address is usually 4 KiB above the module base. So this
+/// function moves the start of the binary down to `bias`. The size grows by the
+/// same amount, so the binary ends at the same address.
+///
+/// On Windows, a binary without a code section has the load address `usize::MAX`
+/// and the size 0. So the binary matches no address, and this function returns
+/// these values unchanged.
+///
+/// On other platforms, `load_addr` is already the start address that Flare needs.
+/// This function returns `load_addr` and `size` unchanged.
+fn image_range(load_addr: usize, bias: usize, size: usize, windows: bool) -> (usize, usize) {
+    if !windows || size == 0 {
+        return (load_addr, size);
+    }
+
+    (bias, size.saturating_add(load_addr.saturating_sub(bias)))
 }
 
 /// Returns the path of a loaded binary, or `None` when the path is empty.
@@ -145,6 +177,37 @@ mod tests {
         assert_eq!(
             code_file(OsStr::new("/usr/lib/libc.so.6")).as_deref(),
             Some("/usr/lib/libc.so.6")
+        );
+    }
+
+    #[test]
+    fn outside_windows_the_load_address_is_the_image_start() {
+        assert_eq!(
+            image_range(0x7ff6_0000_1000, 0x7ff6_0000_0000, 0x5000, false),
+            (0x7ff6_0000_1000, 0x5000)
+        );
+    }
+
+    #[test]
+    fn on_windows_the_module_base_is_the_image_start() {
+        assert_eq!(
+            image_range(0x7ff6_0000_1000, 0x7ff6_0000_0000, 0x5000, true),
+            (0x7ff6_0000_0000, 0x6000)
+        );
+    }
+
+    #[test]
+    fn on_windows_the_image_ends_at_the_same_address() {
+        let (start, size) = image_range(0x7ff6_0000_1000, 0x7ff6_0000_0000, 0x5000, true);
+
+        assert_eq!(start + size, 0x7ff6_0000_1000 + 0x5000);
+    }
+
+    #[test]
+    fn on_windows_a_module_without_code_matches_no_address() {
+        assert_eq!(
+            image_range(usize::MAX, 0x7ff6_0000_0000, 0, true),
+            (usize::MAX, 0)
         );
     }
 

@@ -29,10 +29,9 @@ static SPANS: LazyLock<Vec<Value>> = LazyLock::new(|| {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
-            runtime.block_on(
+            runtime.block_on(async {
+                let mut connection = SqliteConnection::connect("sqlite::memory:").await.unwrap();
                 async {
-                    let mut connection =
-                        SqliteConnection::connect("sqlite::memory:").await.unwrap();
                     sqlx::query("CREATE TABLE users (id INTEGER, name TEXT)")
                         .execute(&mut connection)
                         .await
@@ -46,10 +45,15 @@ static SPANS: LazyLock<Vec<Value>> = LazyLock::new(|| {
                         .fetch_all(&mut connection)
                         .await
                         .unwrap();
-                    connection.close().await.unwrap();
                 }
-                .instrument(tracing::info_span!("checkout")),
-            );
+                .instrument(tracing::info_span!("checkout"))
+                .await;
+
+                // The SQLite worker thread keeps a copy of the current span until the
+                // worker thread takes the next command. `close` runs outside `checkout`,
+                // so `checkout` closes before `close` returns and before the flush.
+                connection.close().await.unwrap();
+            });
         },
     );
 

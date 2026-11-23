@@ -128,6 +128,7 @@
 //! the whole order.
 
 mod entry_spans;
+mod exceptions;
 mod fields;
 mod propagation;
 mod spans;
@@ -144,6 +145,7 @@ use flareapp_core::{LogLine, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
 use crate::entry_spans::EntryFields;
+use crate::exceptions::capture_reports;
 use crate::fields::{Fields, severity};
 #[doc(hidden)]
 pub use crate::propagation::expect_sqlx_event;
@@ -157,7 +159,7 @@ use crate::sqlx::Query;
 /// report that the app sends inside a traced span then becomes an `exception`
 /// event on that span.
 pub fn layer() -> FlareLayer {
-    flareapp_core::set_report_listener(propagation::record_report);
+    flareapp_core::set_report_listener(exceptions::record_report);
 
     FlareLayer {
         send_logs: None,
@@ -423,12 +425,30 @@ where
 
         // `update_span` releases the lock of the span before the report below runs
         // code that locks the span again.
-        if let Some(span) = traced_span {
-            update_span(&span, &mut line, query_span_id, span_event, marks_error);
+        if let Some(span) = &traced_span {
+            update_span(span, &mut line, query_span_id, span_event, marks_error);
         }
 
-        line.send(&client, targets);
+        let exceptions = capture_reports(|| line.send(&client, targets));
+        if !exceptions.is_empty()
+            && let Some(span) = event_span.as_ref().and_then(closest_span_with_data)
+            && let Some(data) = span.extensions_mut().get_mut::<SpanData>()
+        {
+            for exception in &exceptions {
+                data.add_exception(exception);
+            }
+        }
     }
+}
+
+/// Returns `span`, or its closest parent span that has Flare data. This is the
+/// span that gets the `exception` event of a report.
+fn closest_span_with_data<'a, S>(span: &SpanRef<'a, S>) -> Option<SpanRef<'a, S>>
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    span.scope()
+        .find(|ancestor| ancestor.extensions().get::<SpanData>().is_some())
 }
 
 /// Returns `true` when an event at `level` is as serious as `minimum`, or more

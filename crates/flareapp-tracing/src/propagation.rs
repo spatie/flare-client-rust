@@ -11,7 +11,6 @@ use tracing::Span;
 use tracing_subscriber::Registry;
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::Report;
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
 use crate::spans::{FLAG_SAMPLED, SpanData};
@@ -205,13 +204,6 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
     });
 }
 
-/// Adds a report as an `exception` event to the closest traced span.
-/// [`layer`](crate::layer) registers this function with
-/// `flareapp_core::set_report_listener`.
-pub(crate) fn record_report(report: &Report) {
-    with_closest_span_data(&Span::current(), |data| data.add_exception(report));
-}
-
 /// Runs `f` with the registry entry of `span`, where the layer keeps its data.
 /// Returns `None` when the subscriber of the span has no `Registry`, or when the
 /// registry does not know the span.
@@ -240,7 +232,10 @@ fn with_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option
 /// closest parent span with data. A span below the level of
 /// [`FlareLayer::spans`](crate::FlareLayer::spans) has no data, so a report or an
 /// outgoing request inside it belongs to that parent.
-fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(span: &Span, f: F) -> Option<R> {
+pub(crate) fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(
+    span: &Span,
+    f: F,
+) -> Option<R> {
     with_registry_span(span, |span| {
         let span = span
             .scope()
