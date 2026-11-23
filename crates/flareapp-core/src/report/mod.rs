@@ -385,10 +385,10 @@ impl Report {
     /// the worker thread can encode. Resolving is slow, so only the worker thread
     /// calls this function.
     ///
-    /// A [`ResolveFrames`] implementation can panic, and a panic would stop the
-    /// worker thread for good. So this function catches the panic and sends the
-    /// report with the report location as its only frame. With `debug` on, it
-    /// prints a warning.
+    /// A [`ResolveFrames`] implementation can panic, and a panic will stop the
+    /// worker thread for good. So this function catches the panic. The report
+    /// then goes out with the report location as its only frame. When `debug` is
+    /// `true`, this function also prints a warning.
     pub(crate) fn resolve_frames(mut self, debug: bool) -> ResolvedReport {
         let stack_trace = self
             .frames
@@ -445,9 +445,10 @@ pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
 /// Returns the exception class for an error: its Rust type name.
 ///
-/// References do not count. `&T` implements [`Error`] when `T` does, so
-/// `report_error(&error)` can make the type `&T` or `&&T`. This function removes
-/// every leading `&` and `&mut`, so the same error always gets the same class.
+/// A reference to an error has the same class as the error. `&T` implements
+/// [`Error`] when `T` implements [`Error`]. So `report_error(&error)` can give
+/// the type `&T` or `&&T`. This function removes every leading `&` and `&mut`
+/// from the type name. The same error then always gets the same class.
 ///
 /// A `dyn Error` has no type name at runtime. In that case, this function uses
 /// the name at the start of the `Debug` output, like [`erased_exception_class`]

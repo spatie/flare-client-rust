@@ -199,12 +199,12 @@ impl RequestDetails {
     }
 
     /// Sets `url`, `path`, `query`, `scheme` and `host` from the parts of the
-    /// request that a framework gives.
+    /// request that the web framework gives.
     ///
     /// `path_and_query` is the path with the query, like `/users/7?tab=orders`.
     /// `host` is `None` when the host is unknown. The URL then has only
-    /// `path_and_query`. An empty query, like the one in `/users/7?`, is left out,
-    /// so `query` is `None`.
+    /// `path_and_query`. This function leaves out an empty query, like the query
+    /// in `/users/7?`. Then `query` is `None`.
     pub fn set_url(&mut self, scheme: String, host: Option<String>, path_and_query: &str) {
         let (path, query) = match path_and_query.split_once('?') {
             Some((path, query)) => (path, Some(query).filter(|query| !query.is_empty())),
@@ -222,20 +222,20 @@ impl RequestDetails {
     }
 
     /// Calls the handler of the request inside the request span and the request
-    /// scope, and returns the span with the future of the request.
+    /// scope. The function returns the span and the future of the request.
     ///
-    /// `call` gets the request span, and returns the future of the request. The
-    /// synchronous code in `call`, like `Service::call` of the handler, runs with
-    /// the request scope on the scope stack. A `configure_scope`, `glow` or log
-    /// line in that code then changes the scope of the request, not the app-wide
-    /// scope. The returned future runs inside the span and the scope at each poll.
+    /// The function gives the request span to `call`, and `call` returns the
+    /// future of the request. The synchronous code in `call`, like
+    /// `Service::call` of the handler, runs with the request scope on the scope
+    /// stack. A `configure_scope`, `glow` or log line in that code then changes
+    /// the scope of the request, not the app-wide scope. The returned future runs
+    /// inside the span and the scope at each poll.
     ///
-    /// To report or record something inside the span and the scope, like an
-    /// error after the response, put that code in an `async` block that `call`
-    /// returns. To record the response status, use [`record_status`] with the
-    /// returned span.
+    /// To report an error after the response, put that code in an `async` block
+    /// that `call` returns. The code then runs inside the span and the scope. To
+    /// record the response status, call [`record_status`] with the returned span.
     ///
-    /// The span and the scope are the ones that
+    /// The span and the scope are the span and the scope that
     /// [`RequestDetails::into_span_and_scope`] returns.
     pub fn run_request<F, C>(self, call: C) -> (Span, WithScope<Instrumented<F>>)
     where
@@ -254,11 +254,12 @@ impl RequestDetails {
     /// [`redact_url`] returns, so neither has the user name, the password or the
     /// signature of the URL.
     ///
-    /// Most integrations call [`RequestDetails::run_request`] instead, which
-    /// runs the handler inside the span and the scope. To do it yourself, call the
-    /// handler inside the span, and run the future of the request with the scope,
-    /// through [`WithScope::build`](flareapp_core::WithScope::build). Record the
-    /// response on the span with [`record_status`].
+    /// Most integrations call [`RequestDetails::run_request`] instead. That
+    /// function runs the handler inside the span and the scope. To do the same
+    /// work yourself, call the handler inside the span. Then run the future of the
+    /// request with the scope, through
+    /// [`WithScope::build`](flareapp_core::WithScope::build). Record the response
+    /// on the span with [`record_status`].
     ///
     /// The span is a `request` span of kind `server`. It is always a root
     /// (`parent: None`), so a span around the whole server does not become the

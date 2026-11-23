@@ -269,14 +269,14 @@ pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
     }
 }
 
-/// Runs `configure` on a copy of the settings of the innermost nested scope,
-/// `before`, and then applies the changes to that scope.
+/// Runs `configure` on a copy of `before`, the settings of the innermost nested
+/// scope. Then the function applies the changes to that scope.
 ///
-/// The scope stays on the stack, and the stack is not borrowed while `configure`
-/// runs. So `configure` can call the Flare client, and the report sees the whole
-/// scope. Changes that other code makes in the meantime, like a glow or a nested
-/// `configure_scope` call, are kept. When `configure` panics, the scope keeps its
-/// data.
+/// The scope stays on the stack while `configure` runs, and the code does not
+/// borrow the stack. So `configure` can call the Flare client, and a report
+/// that `configure` sends has the whole scope. The scope keeps the changes that
+/// other code makes in the meantime, like a glow or a nested `configure_scope`
+/// call. When `configure` panics, the scope keeps its data.
 fn configure_nested_scope<F: FnOnce(&mut Scope)>(before: &Scope, configure: F) {
     let mut after = before.clone();
     configure(&mut after);
@@ -411,18 +411,20 @@ pin_project! {
 }
 
 impl<F> WithScope<F> {
-    /// Creates the future with `make_future`, which runs with `scope` on top of the
-    /// scope stack of this thread.
+    /// Creates the future by calling `make_future` with `scope` on top of the
+    /// scope stack of the current thread.
     ///
-    /// Use this when the code that creates the future also runs code on the
-    /// current thread, like the synchronous part of `Service::call`. A plain
+    /// Use this function when the code that creates the future also runs other
+    /// code on the current thread, like the synchronous part of `Service::call`.
     /// [`with_flare_scope`](ScopeFutureExt::with_flare_scope) puts the scope on
-    /// the stack only while the future is polled. Until then, a `configure_scope`,
-    /// [`glow`] or log line in that code changes the app-wide scope.
+    /// the stack only while the future is polled. Before the first poll, a
+    /// `configure_scope`, [`glow`] or log line in that other code changes the
+    /// app-wide scope.
     ///
-    /// What `make_future` adds to the scope stays in the scope of the returned
-    /// future. The scope is taken off the stack again when `make_future` returns,
-    /// also when it panics.
+    /// The scope of the returned future keeps what `make_future` adds to the
+    /// scope. This function takes the scope off the stack when `make_future`
+    /// returns. This function also takes the scope off the stack when `make_future`
+    /// panics.
     ///
     /// # Examples
     ///
@@ -430,7 +432,7 @@ impl<F> WithScope<F> {
     /// use flareapp_core::{Scope, User, WithScope};
     ///
     /// let future = WithScope::build(Scope::default(), || {
-    ///     // This change goes to the scope of the future, not the app-wide scope.
+    ///     // This change goes to the scope of the future, not to the app-wide scope.
     ///     flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
     ///
     ///     async { /* handle the request */ }
