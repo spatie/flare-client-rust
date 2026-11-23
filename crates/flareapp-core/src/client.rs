@@ -201,13 +201,13 @@ impl Client {
     /// Queues an error report for sending. Returns right away.
     ///
     /// Adds the current scope first, then runs the `before_send` hook. Returns the
-    /// tracking id, or `None` when the hook dropped the report.
+    /// tracking id, or `None` when the hook dropped the report, or when the queue
+    /// was full or the worker thread had stopped, so the report was not queued.
     pub fn send_report(&self, report: Report) -> Option<ReportId> {
         let report = self.prepare_report(report)?;
         let id = report.id();
-        self.send(Message::Report(Box::new(report)));
 
-        Some(id)
+        self.send(Message::Report(Box::new(report))).then_some(id)
     }
 
     /// Queues an error report and waits until it is sent, or until the shutdown
@@ -267,11 +267,17 @@ impl Client {
     ///
     /// When the queue is full, or the worker thread has stopped, the message is
     /// dropped. That way, a slow network never slows down the application.
-    fn send(&self, message: Message) {
+    ///
+    /// Returns `true` when the message was queued.
+    fn send(&self, message: Message) -> bool {
         if let Err(error) = self.sender.try_send(message) {
             let error = QueueError::from(error);
             flare_debug!(self.debug, WARN, "{error}, dropped a record");
+
+            return false;
         }
+
+        true
     }
 
     /// Puts a message on the queue. When the queue is full, this function tries
@@ -959,6 +965,31 @@ mod tests {
             .map(|request| request.signal)
             .collect();
         assert!(signals.contains(&Signal::Errors), "{signals:?}");
+    }
+
+    #[test]
+    fn a_report_that_did_not_fit_in_a_full_queue_has_no_id() {
+        let transport = FakeTransport::default();
+        let open = Arc::new(AtomicBool::new(false));
+        let gated = GatedTransport {
+            inner: transport.clone(),
+            open: Arc::clone(&open),
+        };
+        let client = Client::start(
+            config(&transport)
+                .transport(gated)
+                .queue_capacity(1)
+                .batch_size(1),
+        )
+        .unwrap();
+        client.send_log("shop", log("one"));
+        transport.wait_for_requests(1, WAIT);
+        client.send_log("shop", log("two"));
+
+        let id = client.send_report(report());
+        open.store(true, Ordering::SeqCst);
+
+        assert_eq!(id, None);
     }
 
     #[test]
