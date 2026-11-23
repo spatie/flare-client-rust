@@ -30,17 +30,6 @@ where
         .find(|candidate| candidate.extensions().get::<SpanData>().is_some())
 }
 
-/// Returns the closest parent span of `span` that has Flare data. Unlike
-/// [`closest_span_with_data`], this skips `span` itself.
-pub(crate) fn closest_ancestor_with_data<'a, S>(span: &SpanRef<'a, S>) -> Option<SpanRef<'a, S>>
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-{
-    span.scope()
-        .skip(1)
-        .find(|candidate| candidate.extensions().get::<SpanData>().is_some())
-}
-
 /// The most spans a trace keeps, the same as the PHP and JS clients.
 const MAX_SPANS_PER_TRACE: usize = 1024;
 

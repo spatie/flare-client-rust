@@ -13,7 +13,7 @@ use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
-use crate::spans::{FLAG_SAMPLED, SpanData, closest_ancestor_with_data, closest_span_with_data};
+use crate::spans::{FLAG_SAMPLED, SpanData, closest_span_with_data};
 
 /// The parent span of an incoming request, read from its `traceparent` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +191,9 @@ pub fn current_traceparent() -> Option<String> {
 pub fn expect_sqlx_event(span: &Span, sql: &str) {
     with_registry_span(span, |span| {
         let span_id = span.extensions().get::<SpanData>()?.span_id;
-        let parent = closest_ancestor_with_data(&span)?;
+        let parent = span
+            .parent()
+            .and_then(|parent| closest_span_with_data(&parent))?;
         parent
             .extensions_mut()
             .get_mut::<SpanData>()?
