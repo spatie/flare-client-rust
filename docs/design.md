@@ -228,7 +228,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 - **Errors returned from `main`** are reported before the program exits. Rust only promises `Debug` for that error type, so the report uses the `Error` details when the type has them (`std` errors, `Box<dyn Error>`, `anyhow::Error`) and the `Debug` text otherwise. One trait, `ReportMainError`, is implemented for `&&MainError` (boxed and `anyhow` errors), `&MainError` (types that implement `Error`) and `MainError` (everything else); Rust's method lookup picks the most specific one ("autoref specialization"). The call lives in the `__report_main_error!` macro of `flareapp`, so the app's code gets no lint warnings from it. The error is still returned, so Rust prints it and exits with code 1. The guard is dropped first, so the report is sent before the process ends. A macro only sees the names of types. So the macro reports the error when the return type is named `Result`, like `io::Result<()>` or `anyhow::Result<()>`. An alias with another name, like `type AppResult = Result<(), E>`, hides the `Result`, and an `Err` from such a `main` is not reported.
 - **Panics** in `main` are already covered by the panic hook that `init` installs.
 - **Configuration**, from least to most specific:
-  1. `Config::new()` defaults, filled from environment variables: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`, `FLARE_ENDPOINT`, `FLARE_DEBUG`, and the standard `OTEL_EXPORTER_OTLP_PROTOCOL`. A variable that the environment does not set comes from the `.env` file (feature `dotenv`, on by default), found like `dotenvy` finds it: in the current folder or the nearest parent. Flare only reads the file, with `dotenvy::dotenv_iter()`. It never calls `set_var`, which is `unsafe` in Rust 2024 and would change the app's environment. Invalid values are ignored, with a debug message.
+  1. `Config::new()` defaults, filled from environment variables: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`, `FLARE_ENDPOINT`, `FLARE_DEBUG`, and the standard `OTEL_EXPORTER_OTLP_PROTOCOL`. A variable that the environment does not set comes from the `.env` file in the current folder (feature `dotenv`, on by default). Parent folders are not searched, because a `.env` file there could change where the API key goes. Flare only reads the file, with `dotenvy::from_path_iter()`. It never calls `set_var`, which is `unsafe` in Rust 2024 and would change the app's environment. Values are trimmed, and a blank value counts as not set. Invalid values are ignored, with a debug message that `init` prints, so `.debug(true)` in code also shows it.
   2. `config!()`: the crate's name, version and application path.
   3. Attribute arguments: `#[flareapp::main(environment = "production", traces_sample_rate = 0.1, debug = true)]`.
   4. `config = my_config`: a function `fn my_config() -> Config` that returns the starting config, instead of `config!()`. Use it for anything that needs code, like `before_send`. Start it with `flareapp::config!()`. The attribute arguments still apply on top.
@@ -249,7 +249,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 - Sends **synchronously**, with a timeout, because the process may end right after the hook returns.
 
 **`Result` errors**:
-- `report_error<E: Error + 'static>(&E)` uses `type_name::<E>()` for `exception.type`.
+- `report_error<E: Error + ?Sized>(&E)` uses `type_name::<E>()` for `exception.type`, without the `&` and `&mut` of a reference, so `report_error(&error)` and `report_error(&&error)` give the same class. A `dyn Error` has no type name, so it gets the name at the start of its `Debug` output.
 - The type name comes from the compiler and can change between Rust versions: `io::Error` is `std::io::error::Error` before Rust 1.99 and `core::io::error::Error` from 1.99. Flare groups errors by class, so a Rust upgrade can start new groups for some errors.
 - For `Box<dyn Error>`, the type is not known at runtime. We then use the name at the start of the error's `Debug` output: the struct or enum variant name for derived `Debug`, or a path like `reqwest::Error` that some crates print in their own `Debug`.
 - It returns `Option<ReportId>`: the tracking UUID, so an app can show "error id: …". It returns `None` when the Flare client is disabled or `before_send` dropped the report. It also returns `None` when the queue was full or the worker thread had stopped.
@@ -358,7 +358,7 @@ The resource is detected once at `init`.
 - **Response**: `http.response.status_code`.
 - **Span name**: the method and the route, like `GET /users/{id}`. Without a route, only the method, as OpenTelemetry asks: the path would give every user a span name of its own. An unknown method, like `PURGE`, becomes `_OTHER` in `http.request.method`, with the real one in `http.request.method_original`, and `HTTP` in the span name.
 - **Types that enforce the rules**: the `headers` field of `RequestDetails` is a `RedactedHeaders`, and only `redact_headers` creates that type. The `client_address` field is a `ClientAddress`, and only the function `client_address` creates that type. That function returns `None` when `censor_client_ips` is on. So a web integration cannot send raw headers, or an IP address that the app censors: that code does not compile.
-- **Span and scope**: `RequestDetails::into_span_and_scope` returns the root span and the scope of a request. It redacts the URL once, and both the span and the scope get that redacted URL.
+- **Span and scope**: `RequestDetails::into_span_and_scope` returns the root span and the scope of a request. It redacts the URL once, and both the span and the scope get that redacted URL. `RequestDetails::run_request` calls the inner service inside both, so the synchronous part of `Service::call`, like an inner middleware, changes the scope of the request and not the app-wide scope. `RequestDetails::set_url` builds the URL, the path and the query in one place, and leaves out an empty query.
 
 **Redaction**: we start from PHP's defaults:
 - headers: `Authorization`, `Cookie`, `Set-Cookie`, `API-KEY`, `X-CSRF-TOKEN`, `X-XSRF-TOKEN`
@@ -378,7 +378,7 @@ All of this happens on the worker thread.
 - **Success** is any 2xx. Flare answers **201**. Plain OTLP servers answer 200.
 - **Retries**, following OTLP/HTTP:
   - Retry only on **429, 502, 503, 504** and on connection errors.
-  - Use exponential backoff with jitter.
+  - Use exponential backoff with jitter, counted from the end of the failed request.
   - Honor `Retry-After` (seconds or an HTTP date).
   - Never retry other status codes or a partial success.
   - Each request times out after 10 seconds.
@@ -388,7 +388,7 @@ All of this happens on the worker thread.
   - traces: **15/min**
   - logs: 100/min
 
-  A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. When the buffer of a signal is full, the oldest record is dropped, with a warning in debug mode. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch. Only a flush sends the traces that wait right away.
+  A 429 from the edge sends `Retry-After: 60`. The worker **never sleeps** for that. It pauses only that signal ("not before" time) and keeps batching. When the buffer of a signal is full, the oldest record is dropped, with a warning in debug mode. Because traces allow only 15 requests a minute, we never send them more often than every 5 seconds, not even on a full batch or a retry: a failed request counts as a request too. Only a flush sends the traces that wait right away, unless a retry is planned.
 - **Partial success**: an OTLP server can accept a request and still reject some records, or send a warning. A transport returns the body of the response as bytes (`Response.body` is a `Vec<u8>`), so the worker thread reads the partial success from protobuf and from JSON responses. In debug mode, it prints the number of rejected records and the message. The ureq transport reads at most 16 KB of the body.
 - **Transport errors**: a transport returns a `TransportError` only when no HTTP response came back, like on a connection error. An HTTP error status is a `Response`. A `TransportError` shows the message of the wrapped error, and returns the cause of the wrapped error as its source. So a tool that prints the whole chain of causes shows each message once.
 - **Panics in the transport**: the worker thread catches a panic in the transport. The request then fails like a request with a connection error, and the worker thread keeps running.
@@ -405,8 +405,8 @@ A `Scope` holds the user, context, glows, log breadcrumbs, attributes (like requ
 
 - **App-wide**: `configure_scope` outside any other scope changes the scope every report gets.
 - **Sync code**: a thread-local stack. `with_scope(|scope| …, || work())` pushes a scope for one unit of work.
-- **Async code**: `future.with_flare_scope(scope)` (`ScopeFutureExt`) installs the scope on the current thread for every poll and takes it back after, so it follows the request across `.await` points and threads. It works with any runtime. The tower and actix middleware use it for every request.
-- **Changes**: `configure_scope` never holds a lock while its closure runs, so the closure can call the Flare client. On the app-wide scope, `configure_scope` runs the closure on a copy, and then applies only the changes. Two calls at the same time keep the changes of both calls. When both calls change the same field or key, the call that ends last wins. Inside a nested scope, what the closure adds in the meantime, like a glow or a nested `configure_scope` call, is kept too.
+- **Async code**: `future.with_flare_scope(scope)` (`ScopeFutureExt`) installs the scope on the current thread for every poll and takes it back after, so it follows the request across `.await` points and threads. It works with any runtime. The tower and actix middleware use `WithScope::build`, which also puts the scope on the stack while the inner service creates its future.
+- **Changes**: `configure_scope` never holds a lock while its closure runs, so the closure can call the Flare client. On the app-wide scope, `configure_scope` runs the closure on a copy, and then applies only the changes. Two calls at the same time keep the changes of both calls. When both calls change the same field or key, the call that ends last wins. A nested scope works the same way: the closure runs on a copy of its settings while the scope stays on the stack. So a report from inside the closure gets the whole scope, and a panic in the closure loses nothing. What other code adds in the meantime, like a glow or a nested `configure_scope` call, is kept too.
 
 ## 12. Crate layout
 
