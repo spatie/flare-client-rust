@@ -163,9 +163,7 @@ impl Config {
     ///
     /// Logs and traces need the private API key of your project.
     pub fn api_key<S: Into<String>>(mut self, api_key: S) -> Self {
-        let api_key = api_key.into();
-        let api_key = api_key.trim();
-        self.api_key = (!api_key.is_empty()).then(|| api_key.to_owned());
+        self.api_key = non_blank(&api_key.into()).map(str::to_owned);
 
         self
     }
@@ -173,12 +171,13 @@ impl Config {
     /// Sets the URL that data is sent to. The default is `https://ingress.flareapp.io`.
     ///
     /// Logs and traces can go to any server that accepts OTLP over HTTP, for
-    /// example a local OpenTelemetry Collector on `http://localhost:4318`. A slash
-    /// at the end of the URL is removed.
+    /// example a local OpenTelemetry Collector on `http://localhost:4318`. Spaces
+    /// and line breaks around the URL are removed, and so is a slash at the end. A
+    /// blank URL is ignored, so the endpoint stays as it was.
     pub fn endpoint<S: Into<String>>(mut self, endpoint: S) -> Self {
-        let mut endpoint = endpoint.into();
-        endpoint.truncate(endpoint.trim_end_matches('/').len());
-        self.endpoint = endpoint;
+        if let Some(endpoint) = non_blank(&endpoint.into()) {
+            self.endpoint = endpoint.trim_end_matches('/').to_owned();
+        }
 
         self
     }
@@ -221,16 +220,16 @@ impl Config {
     /// [`Config::application_path`] when it starts, if that folder exists. The
     /// Flare client then also sends the branch and the newest tag.
     pub fn git_hash<S: Into<String>>(mut self, hash: S) -> Self {
-        let hash = hash.into();
-        let hash = hash.trim();
-        self.git_hash = (!hash.is_empty()).then(|| hash.to_owned());
+        self.git_hash = non_blank(&hash.into()).map(str::to_owned);
 
         self
     }
 
     /// Sets the environment your application runs in, like `production` or `staging`.
+    /// Spaces and line breaks around the name are removed. A blank name removes the
+    /// environment.
     pub fn environment<S: Into<String>>(mut self, environment: S) -> Self {
-        self.environment = Some(environment.into());
+        self.environment = non_blank(&environment.into()).map(str::to_owned);
 
         self
     }
@@ -455,6 +454,13 @@ impl Config {
     }
 }
 
+/// Returns `value` without surrounding whitespace, or `None` when nothing is left.
+fn non_blank(value: &str) -> Option<&str> {
+    let value = value.trim();
+
+    (!value.is_empty()).then_some(value)
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self::new()
@@ -529,6 +535,47 @@ mod tests {
         let config = from([("FLARE_ENDPOINT", "http://localhost:4318/")]);
 
         assert_eq!(config.endpoint, "http://localhost:4318");
+    }
+
+    #[test]
+    fn trims_the_endpoint_and_ignores_a_blank_one() {
+        let default = Config::defaults().endpoint;
+
+        let trimmed = Config::defaults().endpoint(" http://localhost:4318/\n");
+        let blank = Config::defaults().endpoint(" \n");
+        let from_env = from([("FLARE_ENDPOINT", "http://localhost:4318\n")]);
+        let blank_env = from([("FLARE_ENDPOINT", "")]);
+
+        assert_eq!(trimmed.endpoint, "http://localhost:4318");
+        assert_eq!(blank.endpoint, default);
+        assert_eq!(from_env.endpoint, "http://localhost:4318");
+        assert_eq!(blank_env.endpoint, default);
+    }
+
+    #[test]
+    fn trims_the_environment_and_ignores_a_blank_one() {
+        let trimmed = Config::defaults().environment("\tproduction\n");
+        let blank = Config::defaults().environment("production").environment(" ");
+        let from_env = from([("FLARE_ENVIRONMENT", "production\n")]);
+        let blank_env = from([("FLARE_ENVIRONMENT", "\n")]);
+
+        assert_eq!(trimmed.environment.as_deref(), Some("production"));
+        assert_eq!(blank.environment, None);
+        assert_eq!(from_env.environment.as_deref(), Some("production"));
+        assert_eq!(blank_env.environment, None);
+    }
+
+    #[test]
+    fn trims_the_api_key_and_git_hash() {
+        let key = from([("FLARE_KEY", "secret\n")]);
+        let blank_key = from([("FLARE_KEY", " ")]);
+        let hash = Config::defaults().git_hash(" abc1234\n");
+        let blank_hash = Config::defaults().git_hash("abc1234").git_hash("\n");
+
+        assert_eq!(key.api_key.as_deref(), Some("secret"));
+        assert_eq!(blank_key.api_key, None);
+        assert_eq!(hash.git_hash.as_deref(), Some("abc1234"));
+        assert_eq!(blank_hash.git_hash, None);
     }
 
     #[test]
