@@ -616,6 +616,15 @@ fn reads_retry_after_as_seconds_or_a_date() {
 }
 
 #[test]
+fn the_debug_output_of_the_api_hides_the_key() {
+    let api = UreqApi::new("https://flareapp.io", "super-secret-key".to_owned());
+
+    let debug = format!("{api:?}");
+
+    assert!(!debug.contains("super-secret-key"), "{debug}");
+}
+
+#[test]
 fn a_request_that_can_never_work_fails_without_retries() {
     let api = FakeApi::default().fail_for_good(ureq::Error::BadUri("flareapp.io".to_owned()));
 

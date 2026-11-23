@@ -694,11 +694,20 @@ pub(crate) trait Api {
 }
 
 /// The real HTTP client, built on `ureq`.
-#[derive(Debug)]
 pub(crate) struct UreqApi {
     agent: ureq::Agent,
     endpoint: String,
     key: String,
+}
+
+impl fmt::Debug for UreqApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UreqApi")
+            .field("agent", &self.agent)
+            .field("endpoint", &self.endpoint)
+            .field("key", &"<hidden>")
+            .finish()
+    }
 }
 
 impl UreqApi {
