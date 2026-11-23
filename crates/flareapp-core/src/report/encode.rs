@@ -352,7 +352,7 @@ mod tests {
 
     /// Resolves the frames of the report, and returns the JSON that Flare gets.
     fn encode(report: Report) -> Value {
-        let body = report.resolve_frames().encode(&resource()).unwrap();
+        let body = report.resolve_frames(false).encode(&resource()).unwrap();
 
         serde_json::from_slice(&body).unwrap()
     }
@@ -647,7 +647,7 @@ mod tests {
         let mut report = report();
         report.set_frames(ManyFrames);
 
-        let body = report.resolve_frames().encode(&resource()).unwrap();
+        let body = report.resolve_frames(false).encode(&resource()).unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();
 
         assert!(body.len() <= MAX_REPORT_BYTES);
@@ -672,7 +672,7 @@ mod tests {
         let mut report = report();
         report.attach(scope, None, None);
 
-        let body = report.resolve_frames().encode(&resource()).unwrap();
+        let body = report.resolve_frames(false).encode(&resource()).unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();
 
         assert!(body.len() <= MAX_REPORT_BYTES);

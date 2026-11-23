@@ -8,7 +8,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 use std::mem;
-use std::panic::Location;
+use std::panic::{self, AssertUnwindSafe, Location};
 use std::slice;
 
 use serde_json::Value;
@@ -16,6 +16,7 @@ use serde_json::Value;
 use flareapp_otlp::now_unix_nanos;
 
 pub(crate) use self::encode::fields_to_json;
+use crate::debug::flare_debug;
 use crate::entry_point::{EntryPoint, current_span_entry_point, resolve_entry_point};
 use crate::level::Level;
 use crate::scope::Scope;
@@ -383,11 +384,27 @@ impl Report {
     /// Turns the captured stack trace into frames, and returns the report that
     /// the worker thread can encode. Resolving is slow, so only the worker thread
     /// calls this function.
-    pub(crate) fn resolve_frames(mut self) -> ResolvedReport {
+    ///
+    /// A [`ResolveFrames`] implementation can panic, and a panic would stop the
+    /// worker thread for good. So this function catches the panic and sends the
+    /// report with the report location as its only frame. With `debug` on, it
+    /// prints a warning.
+    pub(crate) fn resolve_frames(mut self, debug: bool) -> ResolvedReport {
         let stack_trace = self
             .frames
             .take()
-            .map_or_else(StackTrace::default, |frames| frames.resolve(&self.location));
+            .map_or_else(StackTrace::default, |frames| {
+                panic::catch_unwind(AssertUnwindSafe(|| frames.resolve(&self.location)))
+                    .unwrap_or_else(|_| {
+                        flare_debug!(
+                            debug,
+                            WARN,
+                            "resolving the stack trace panicked, sent the report without it"
+                        );
+
+                        StackTrace::default()
+                    })
+            });
 
         ResolvedReport {
             report: self,
@@ -509,6 +526,8 @@ mod tests {
 
     impl Error for OrderFailed {}
 
+    impl Error for &mut OrderFailed {}
+
     #[test]
     fn report_ids_are_uuid_v4() {
         let id = ReportId::random().to_string();
@@ -536,8 +555,6 @@ mod tests {
 
     #[test]
     fn a_mutable_reference_to_an_error_has_the_class_of_the_error() {
-        impl Error for &mut OrderFailed {}
-
         let mut error = OrderFailed { order_id: 7 };
         let expected = exception_class(&error);
         let by_mut = &mut error;
@@ -699,17 +716,53 @@ mod tests {
 
         let mut report = Report::new("Panic", "boom", Location::caller());
         report.set_frames(NoFrames);
-        let resolved = report.resolve_frames();
+        let resolved = report.resolve_frames(false);
 
         assert_eq!(resolved.frames().len(), 1);
         assert!(resolved.frames()[0].file.ends_with("mod.rs"));
     }
 
     #[test]
+    fn a_panic_while_resolving_frames_does_not_stop_the_worker_thread() {
+        #[derive(Debug)]
+        struct PanicsOnResolve;
+
+        impl ResolveFrames for PanicsOnResolve {
+            fn resolve(self: Box<Self>, _location: &Frame) -> StackTrace {
+                panic!("cannot read the debug info");
+            }
+        }
+
+        let transport = crate::test_support::run(
+            |config| config,
+            || {
+                let client = crate::current().unwrap();
+                let mut first = Report::new("First", "one", Location::caller());
+                first.set_frames(PanicsOnResolve);
+                client.send_report(first);
+                client.send_report(Report::new("Second", "two", Location::caller()));
+            },
+        );
+
+        let reports: Vec<Value> = transport
+            .requests()
+            .iter()
+            .filter(|request| request.signal == crate::transport::Signal::Errors)
+            .map(crate::test_support::json)
+            .collect();
+        let classes: Vec<&Value> = reports
+            .iter()
+            .map(|report| &report["exceptionClass"])
+            .collect();
+        assert_eq!(classes, ["First", "Second"]);
+        assert_eq!(reports[0]["stacktrace"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
     fn a_report_without_a_stack_trace_has_no_debug_images() {
         let report = Report::new("Panic", "boom", Location::caller());
 
-        assert_eq!(report.resolve_frames().debug_images(), []);
+        assert_eq!(report.resolve_frames(false).debug_images(), []);
     }
 
     fn located_at(file: &str, is_application_frame: bool) -> Report {
@@ -732,7 +785,7 @@ mod tests {
         let mut report = located_at("crates/app/src/main.rs", true);
 
         report.attach(Scope::default(), None, Some("/code/shop"));
-        let resolved = report.resolve_frames();
+        let resolved = report.resolve_frames(false);
 
         // `Path` compares components, so the `\` that Windows joins with matches `/`.
         assert_eq!(
@@ -747,7 +800,7 @@ mod tests {
 
         report.attach(Scope::default(), None, Some("/code/shop"));
 
-        assert_eq!(report.resolve_frames().frames()[0].file, "<unknown>");
+        assert_eq!(report.resolve_frames(false).frames()[0].file, "<unknown>");
     }
 
     #[test]
@@ -757,7 +810,7 @@ mod tests {
         report.attach(Scope::default(), None, Some("/code/shop"));
 
         assert_eq!(
-            report.resolve_frames().frames()[0].file,
+            report.resolve_frames(false).frames()[0].file,
             "/cargo/registry/src/axum-0.8.9/src/lib.rs"
         );
     }
