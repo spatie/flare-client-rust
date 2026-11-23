@@ -16,7 +16,9 @@
 //! - **Traces**: spans at INFO or above are sent as traces once you set
 //!   `Config::traces_sample_rate`. All spans of a trace go out together when its
 //!   root span closes, so keep one root span per unit of work: a request, a job,
-//!   a command. [`FlareLayer::spans`] changes the level.
+//!   a command. A child span that lives longer than the root span, like a spawned
+//!   task, delays the whole trace until the child span closes.
+//!   [`FlareLayer::spans`] changes the level.
 //! - **Span events**: events at INFO or above inside a sent span are added to that
 //!   span as `log` events. Errors reported inside a span become `exception`
 //!   events.
