@@ -336,15 +336,11 @@ impl LogLine {
 mod tests {
     use std::fmt;
 
-    use tracing_subscriber::Registry;
-    use tracing_subscriber::registry::LookupSpan;
-
     use flareapp_otlp::{AnyValue, Resource};
 
     use super::*;
-    use crate::entry_point::SpanEntryPoint;
     use crate::scope::with_scope;
-    use crate::test_support::{attribute, serial};
+    use crate::test_support::{attribute, in_queue_span, serial};
 
     fn line() -> LogLine {
         let mut line = LogLine::new("shop::checkout", "payment declined", Severity::Warn);
@@ -487,23 +483,6 @@ mod tests {
         let json = report_json(&line);
 
         assert_eq!(json["attributes"]["flare.entry_point.type"], "queue");
-    }
-
-    /// Runs `work` inside a span that has a queue `SpanEntryPoint`, with a
-    /// registry subscriber.
-    fn in_queue_span<R>(work: impl FnOnce() -> R) -> R {
-        tracing::subscriber::with_default(tracing_subscriber::registry(), || {
-            let span = tracing::info_span!("job");
-            span.with_subscriber(|(id, dispatch)| {
-                let registry = dispatch.downcast_ref::<Registry>().unwrap();
-                let span = registry.span(id).unwrap();
-                span.extensions_mut()
-                    .insert(SpanEntryPoint(EntryPoint::queue("send-invoice")));
-            });
-            let _entered = span.enter();
-
-            work()
-        })
     }
 
     #[test]

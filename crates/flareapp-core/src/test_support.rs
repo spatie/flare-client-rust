@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry};
 
 use flareapp_otlp::{
@@ -25,7 +26,7 @@ use flareapp_otlp::{
 };
 
 use crate::config::{Config, OtlpProtocol};
-use crate::entry_point::EntryPoint;
+use crate::entry_point::{EntryPoint, SpanEntryPoint};
 use crate::report::Report;
 use crate::scope::set_global_entry_point;
 use crate::transport::{Request, Response, Transport, TransportError};
@@ -305,6 +306,24 @@ pub fn global_entry_point(entry_point: EntryPoint) -> GlobalEntryPoint {
     set_global_entry_point(Some(entry_point));
 
     GlobalEntryPoint
+}
+
+/// Runs `work` inside a `tracing` span whose [`SpanEntryPoint`] is the queue
+/// entry point `send-invoice`. The span lives in a registry subscriber for the
+/// current thread only.
+pub fn in_queue_span<R, W: FnOnce() -> R>(work: W) -> R {
+    tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+        let span = tracing::info_span!("job");
+        span.with_subscriber(|(id, dispatch)| {
+            let registry = dispatch.downcast_ref::<Registry>().unwrap();
+            let span = registry.span(id).unwrap();
+            span.extensions_mut()
+                .insert(SpanEntryPoint(EntryPoint::queue("send-invoice")));
+        });
+        let _entered = span.enter();
+
+        work()
+    })
 }
 
 /// Starts the Flare client with a [`FakeTransport`], runs `work`, flushes, stops
