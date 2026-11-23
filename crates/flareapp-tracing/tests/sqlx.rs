@@ -49,9 +49,9 @@ static SPANS: LazyLock<Vec<Value>> = LazyLock::new(|| {
                 .instrument(tracing::info_span!("checkout"))
                 .await;
 
-                // The SQLite worker thread keeps a copy of the current span until the
-                // worker thread takes the next command. `close` runs outside `checkout`,
-                // so `checkout` closes before `close` returns and before the flush.
+                // The SQLite worker thread drops its copy of `checkout` just after the
+                // last answer. `close` waits for the worker thread, so `checkout`
+                // closes before the flush.
                 connection.close().await.unwrap();
             });
         },
