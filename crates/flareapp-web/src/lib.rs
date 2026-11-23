@@ -15,13 +15,15 @@
 //! [`redact_url`].
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::IpAddr;
 
 use serde_json::Value;
-use tracing::Span;
 use tracing::field::Empty;
+use tracing::instrument::Instrumented;
+use tracing::{Instrument, Span};
 
-use flareapp_core::{Scope, WebRequest, web_entry_point};
+use flareapp_core::{Scope, WebRequest, WithScope, web_entry_point};
 use flareapp_otlp::{AnyValue, ArrayValue};
 use flareapp_tracing::SpanExt;
 
@@ -196,14 +198,67 @@ impl RequestDetails {
         self.traceparent = traceparent.and_then(header_text);
     }
 
+    /// Sets `url`, `path`, `query`, `scheme` and `host` from the parts of the
+    /// request that a framework gives.
+    ///
+    /// `path_and_query` is the path with the query, like `/users/7?tab=orders`.
+    /// `host` is `None` when the host is unknown. The URL then has only
+    /// `path_and_query`. An empty query, like the one in `/users/7?`, is left out,
+    /// so `query` is `None`.
+    pub fn set_url(&mut self, scheme: String, host: Option<String>, path_and_query: &str) {
+        let (path, query) = match path_and_query.split_once('?') {
+            Some((path, query)) => (path, Some(query).filter(|query| !query.is_empty())),
+            None => (path_and_query, None),
+        };
+
+        self.url = match &host {
+            Some(host) => format!("{scheme}://{host}{path_and_query}"),
+            None => path_and_query.to_owned(),
+        };
+        path.clone_into(&mut self.path);
+        self.query = query.map(str::to_owned);
+        self.scheme = scheme;
+        self.host = host;
+    }
+
+    /// Calls the handler of the request inside the request span and the request
+    /// scope, and returns the span with the future of the request.
+    ///
+    /// `call` gets the request span, and returns the future of the request. The
+    /// synchronous code in `call`, like `Service::call` of the handler, runs with
+    /// the request scope on the scope stack. A `configure_scope`, `glow` or log
+    /// line in that code then changes the scope of the request, not the app-wide
+    /// scope. The returned future runs inside the span and the scope at each poll.
+    ///
+    /// To report or record something inside the span and the scope, like an
+    /// error after the response, put that code in an `async` block that `call`
+    /// returns. To record the response status, use [`record_status`] with the
+    /// returned span.
+    ///
+    /// The span and the scope are the ones that
+    /// [`RequestDetails::into_span_and_scope`] returns.
+    pub fn run_request<F, C>(self, call: C) -> (Span, WithScope<Instrumented<F>>)
+    where
+        F: Future,
+        C: FnOnce(&Span) -> F,
+    {
+        let (span, scope) = self.into_span_and_scope();
+        let future = WithScope::build(scope, || {
+            span.in_scope(|| call(&span)).instrument(span.clone())
+        });
+
+        (span, future)
+    }
+
     /// Returns the root span and the scope of the request. Both get the URL that
     /// [`redact_url`] returns, so neither has the user name, the password or the
     /// signature of the URL.
     ///
-    /// Call the handler inside the span, and run the future of the request with
-    /// the scope, through
-    /// [`with_flare_scope`](flareapp_core::ScopeFutureExt::with_flare_scope).
-    /// Record the response on the span with [`record_status`].
+    /// Most integrations call [`RequestDetails::run_request`] instead, which
+    /// runs the handler inside the span and the scope. To do it yourself, call the
+    /// handler inside the span, and run the future of the request with the scope,
+    /// through [`WithScope::build`](flareapp_core::WithScope::build). Record the
+    /// response on the span with [`record_status`].
     ///
     /// The span is a `request` span of kind `server`. It is always a root
     /// (`parent: None`), so a span around the whole server does not become the
@@ -546,6 +601,43 @@ mod tests {
         ]);
 
         assert_eq!(headers.0["accept"], "text/html, application/json");
+    }
+
+    #[test]
+    fn set_url_builds_the_url_path_and_query() {
+        let mut details = RequestDetails::default();
+
+        details.set_url(
+            "https".to_owned(),
+            Some("shop.test".to_owned()),
+            "/users/7?tab=orders",
+        );
+
+        assert_eq!(details.url, "https://shop.test/users/7?tab=orders");
+        assert_eq!(details.path, "/users/7");
+        assert_eq!(details.query.as_deref(), Some("tab=orders"));
+        assert_eq!(details.scheme, "https");
+        assert_eq!(details.host.as_deref(), Some("shop.test"));
+    }
+
+    #[test]
+    fn set_url_leaves_out_an_empty_query() {
+        let mut details = RequestDetails::default();
+
+        details.set_url("http".to_owned(), None, "/users/7?");
+
+        assert_eq!(details.path, "/users/7");
+        assert_eq!(details.query, None);
+    }
+
+    #[test]
+    fn set_url_without_a_host_has_only_the_path_and_query() {
+        let mut details = RequestDetails::default();
+
+        details.set_url("http".to_owned(), None, "/users/7?tab=orders");
+
+        assert_eq!(details.url, "/users/7?tab=orders");
+        assert_eq!(details.host, None);
     }
 
     #[test]

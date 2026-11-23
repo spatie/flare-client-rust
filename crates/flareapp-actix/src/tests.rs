@@ -266,3 +266,31 @@ fn reporting_server_errors_can_be_turned_off() {
 
     assert_eq!(recorder.bodies("/v1/errors"), Vec::<Value>::new());
 }
+
+#[test]
+fn the_scope_changes_of_an_inner_middleware_stay_in_the_request() {
+    let transport = run(|| async {
+        let app = actix_test::init_service(
+            App::new()
+                .wrap_fn(|request, service| {
+                    flareapp_core::configure_scope(|scope| {
+                        scope.set_user(flareapp_core::User::new("7"));
+                    });
+
+                    service.call(request)
+                })
+                .wrap(middleware())
+                .route("/users/{id}", web::get().to(show_user)),
+        )
+        .await;
+
+        let request = actix_test::TestRequest::get().uri("/users/7").to_request();
+        actix_test::call_service(&app, request).await;
+        show_user().await;
+    });
+
+    let reports = transport.bodies("/v1/errors");
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["attributes"]["user.id"], "7");
+    assert_eq!(reports[1]["attributes"].get("user.id"), None);
+}

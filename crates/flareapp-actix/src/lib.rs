@@ -45,9 +45,9 @@ use std::pin::Pin;
 
 use actix_web::Error;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
-use tracing::{Instrument, Span};
+use tracing::Span;
 
-use flareapp_core::{Report, ScopeFutureExt};
+use flareapp_core::Report;
 use flareapp_web::RequestDetails;
 
 /// Creates the Flare middleware. Add the middleware to your app with `App::wrap`.
@@ -137,23 +137,23 @@ where
     forward_ready!(service);
 
     fn call(&self, request: ServiceRequest) -> Self::Future {
-        let (span, scope) = request_details(&request).into_span_and_scope();
-        let future = span.in_scope(|| self.service.call(request));
         let report_server_errors = self.report_server_errors;
-        let request_span = span.clone();
 
         // The scope and the span are also active while a server error is reported,
         // so the report gets the request data and becomes a span event.
-        Box::pin(
+        let (_, future) = request_details(&request).run_request(|span| {
+            let future = self.service.call(request);
+            let span = span.clone();
+
             async move {
                 let result = future.await;
-                finish(&request_span, &result, report_server_errors);
+                finish(&span, &result, report_server_errors);
 
                 result
             }
-            .instrument(span)
-            .with_flare_scope(scope),
-        )
+        });
+
+        Box::pin(future)
     }
 }
 
@@ -170,15 +170,9 @@ fn request_details(request: &ServiceRequest) -> RequestDetails {
         .uri()
         .path_and_query()
         .map_or("/", |path_and_query| path_and_query.as_str());
-    let query = request.uri().query().filter(|query| !query.is_empty());
 
     let mut details = RequestDetails {
         method: request.method().as_str().to_owned(),
-        url: format!("{scheme}://{host}{path_and_query}"),
-        path: request.path().to_owned(),
-        query: query.map(str::to_owned),
-        scheme,
-        host: Some(host),
         route: request.match_pattern(),
         client_address: request
             .peer_addr()
@@ -186,6 +180,7 @@ fn request_details(request: &ServiceRequest) -> RequestDetails {
         framework: Some("actix"),
         ..RequestDetails::default()
     };
+    details.set_url(scheme, Some(host), path_and_query);
     details.read_headers(
         request
             .headers()

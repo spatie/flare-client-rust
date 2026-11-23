@@ -264,7 +264,7 @@ fn clone_entries(map: &BTreeMap<String, Value>) -> impl Iterator<Item = (String,
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
     match with_scope_stack(|stack| stack.last().map(Scope::settings)).flatten() {
-        Some(before) => configure_nested_scope(before, configure),
+        Some(before) => configure_nested_scope(&before, configure),
         None => configure_app_scope(configure),
     }
 }
@@ -277,12 +277,12 @@ pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
 /// scope. Changes that other code makes in the meantime, like a glow or a nested
 /// `configure_scope` call, are kept. When `configure` panics, the scope keeps its
 /// data.
-fn configure_nested_scope<F: FnOnce(&mut Scope)>(before: Scope, configure: F) {
+fn configure_nested_scope<F: FnOnce(&mut Scope)>(before: &Scope, configure: F) {
     let mut after = before.clone();
     configure(&mut after);
     with_scope_stack(|stack| {
         if let Some(innermost) = stack.last_mut() {
-            innermost.apply_changes(&before, after);
+            innermost.apply_changes(before, after);
         }
     });
 }
@@ -407,6 +407,43 @@ pin_project! {
         #[pin]
         future: F,
         scope: Option<Scope>,
+    }
+}
+
+impl<F> WithScope<F> {
+    /// Creates the future with `make_future`, which runs with `scope` on top of the
+    /// scope stack of this thread.
+    ///
+    /// Use this when the code that creates the future also runs code on the
+    /// current thread, like the synchronous part of `Service::call`. A plain
+    /// [`with_flare_scope`](ScopeFutureExt::with_flare_scope) puts the scope on
+    /// the stack only while the future is polled. Until then, a `configure_scope`,
+    /// [`glow`] or log line in that code changes the app-wide scope.
+    ///
+    /// What `make_future` adds to the scope stays in the scope of the returned
+    /// future. The scope is taken off the stack again when `make_future` returns,
+    /// also when it panics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flareapp_core::{Scope, User, WithScope};
+    ///
+    /// let future = WithScope::build(Scope::default(), || {
+    ///     // This change goes to the scope of the future, not the app-wide scope.
+    ///     flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
+    ///
+    ///     async { /* handle the request */ }
+    /// });
+    /// ```
+    pub fn build<M: FnOnce() -> F>(scope: Scope, make_future: M) -> Self {
+        with_scope_stack(|stack| stack.push(scope));
+        let mut scope = None;
+        let restore = RestoreScopeOnDrop { scope: &mut scope };
+        let future = make_future();
+        drop(restore);
+
+        Self { future, scope }
     }
 }
 
@@ -918,6 +955,51 @@ mod tests {
                 assert_eq!(user_id(&current_scope()), Some("42"));
             },
         );
+    }
+
+    #[test]
+    fn build_runs_the_closure_inside_the_scope() {
+        let mut scope = Scope::default();
+        scope.set_user(User::new("42"));
+
+        let future = WithScope::build(scope, || {
+            configure_scope(|scope| scope.set_context("step", "checkout"));
+            let seen = current_scope();
+
+            async move { seen }
+        });
+        let seen = block_on(future);
+
+        assert_eq!(user_id(&seen), Some("42"));
+        assert!(current_scope().user.is_none());
+        assert!(!current_scope().context.contains_key("step"));
+    }
+
+    #[test]
+    fn build_keeps_the_changes_of_the_closure_for_the_future() {
+        let future = WithScope::build(Scope::default(), || {
+            configure_scope(|scope| scope.set_context("step", "checkout"));
+            glow("built", Level::Info, Value::Null);
+
+            async { current_scope() }
+        });
+        let seen = block_on(future);
+
+        assert_eq!(seen.context.get("step"), Some(&json!("checkout")));
+        assert_eq!(glow_names(&seen), ["built"]);
+    }
+
+    #[test]
+    fn build_removes_the_scope_when_the_closure_panics() {
+        let result = std::panic::catch_unwind(|| {
+            let mut scope = Scope::default();
+            scope.set_context("doomed", true);
+
+            WithScope::build(scope, || -> std::future::Ready<()> { panic!("boom") })
+        });
+
+        assert!(result.is_err());
+        assert!(!current_scope().context.contains_key("doomed"));
     }
 
     #[test]
