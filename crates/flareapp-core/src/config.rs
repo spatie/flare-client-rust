@@ -108,9 +108,9 @@ impl Config {
     /// | `FLARE_DEBUG` | [`Config::debug`]: `true` or `1` |
     /// | `OTEL_EXPORTER_OTLP_PROTOCOL` | [`Config::otlp_protocol`]: `http/protobuf` or `http/json` |
     ///
-    /// The `.env` file is the one in the current folder, or in the nearest parent
-    /// folder that has one. The Flare client only reads the file. It does not
-    /// change the environment of your app. This needs the `dotenv` feature of the
+    /// The `.env` file is the one in the current folder. Parent folders are not
+    /// searched. The Flare client only reads the file. It does not change the
+    /// environment of your app. This needs the `dotenv` feature of the
     /// `flareapp` crate, which is on by default.
     ///
     /// An environment variable wins over the same variable in the `.env` file.

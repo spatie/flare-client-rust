@@ -1184,6 +1184,7 @@ dependencies = [
  "pin-project-lite",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]
