@@ -10,6 +10,7 @@
 )]
 
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry};
 
 use flareapp_otlp::{
@@ -24,7 +26,8 @@ use flareapp_otlp::{
 };
 
 use crate::config::{Config, OtlpProtocol};
-use crate::entry_point::EntryPoint;
+use crate::entry_point::{EntryPoint, SpanEntryPoint};
+use crate::report::Report;
 use crate::scope::set_global_entry_point;
 use crate::transport::{Request, Response, Transport, TransportError};
 
@@ -197,6 +200,38 @@ pub fn span_named<'a>(spans: &'a [Value], name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no span named {name} in {spans:#?}"))
 }
 
+/// A `traceparent` header of a sampled trace with the trace id
+/// `5b8efaf69a4d3c2b1e0f6a7b8c9daebf`. Tests send this header to continue a
+/// remote trace.
+pub const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
+
+/// The prefixes of the report attributes that hold the request data, like
+/// `url.full`.
+const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];
+
+/// Returns the attributes of a report that hold the request data, for a
+/// snapshot. The other attributes describe the process and the machine, which
+/// differ from one computer to the next.
+pub fn request_data(attributes: &Value) -> Value {
+    let data = attributes
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| REQUEST_DATA.iter().any(|prefix| key.starts_with(prefix)))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+
+    Value::Object(data)
+}
+
+/// Sends an error report with the class `my_app::Failed` to the Flare client that
+/// `init` started, like a handler that failed. Panics when no Flare client runs.
+#[track_caller]
+pub fn report_error() {
+    let client = crate::current().unwrap();
+    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
+}
+
 /// Polls `future` until it is ready, and returns its output.
 ///
 /// The waker does nothing, so this function only suits futures that finish
@@ -271,6 +306,24 @@ pub fn global_entry_point(entry_point: EntryPoint) -> GlobalEntryPoint {
     set_global_entry_point(Some(entry_point));
 
     GlobalEntryPoint
+}
+
+/// Runs `work` inside a `tracing` span whose [`SpanEntryPoint`] is the queue
+/// entry point `send-invoice`. The span lives in a registry subscriber for the
+/// current thread only.
+pub fn in_queue_span<R, W: FnOnce() -> R>(work: W) -> R {
+    tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+        let span = tracing::info_span!("job");
+        span.with_subscriber(|(id, dispatch)| {
+            let registry = dispatch.downcast_ref::<Registry>().unwrap();
+            let span = registry.span(id).unwrap();
+            span.extensions_mut()
+                .insert(SpanEntryPoint(EntryPoint::queue("send-invoice")));
+        });
+        let _entered = span.enter();
+
+        work()
+    })
 }
 
 /// Starts the Flare client with a [`FakeTransport`], runs `work`, flushes, stops

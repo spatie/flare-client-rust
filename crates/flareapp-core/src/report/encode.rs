@@ -320,7 +320,7 @@ mod tests {
     use super::*;
     use crate::report::{ResolveFrames, StackTrace};
     use crate::scope::{Breadcrumb, Glow, Scope, User};
-    use crate::test_support::{global_entry_point, serial};
+    use crate::test_support::{global_entry_point, in_queue_span, serial};
 
     fn resource() -> Resource {
         Resource::new(vec![
@@ -526,8 +526,7 @@ mod tests {
         let _serial = serial();
         let _global = global_entry_point(EntryPoint::cli("my-app worker"));
         let mut report = report();
-        report.set_span_entry_point(Some(EntryPoint::queue("send-invoice")));
-        report.resolve_entry_point();
+        in_queue_span(|| report.resolve_entry_point());
 
         let attributes = &encode(report)["attributes"];
 

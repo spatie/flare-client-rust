@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support::{self, FakeTransport, json_attribute, span_named, string_value};
+use flareapp_core::test_support::{
+    self, FakeTransport, TRACEPARENT, json_attribute, span_named, string_value,
+};
 
 use super::*;
 
@@ -25,6 +27,11 @@ fn run_sampled<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> Fak
         |config| config.traces_sample_rate(sample_rate),
         || flareapp_core::with_scope(|_| {}, work),
     )
+}
+
+/// Returns the names of `spans`, in the same order.
+fn span_names(spans: &[Value]) -> Vec<Value> {
+    spans.iter().map(|span| span["name"].clone()).collect()
 }
 
 /// Runs `work` in the `consumer` span of a job, as the OpenTelemetry messaging

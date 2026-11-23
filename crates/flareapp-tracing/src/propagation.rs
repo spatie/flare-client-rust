@@ -13,7 +13,7 @@ use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
-use crate::spans::{FLAG_SAMPLED, SpanData};
+use crate::spans::{FLAG_SAMPLED, SpanData, closest_span_with_data};
 
 /// The parent span of an incoming request, read from its `traceparent` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,9 +192,8 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
     with_registry_span(span, |span| {
         let span_id = span.extensions().get::<SpanData>()?.span_id;
         let parent = span
-            .scope()
-            .skip(1)
-            .find(|span| span.extensions().get::<SpanData>().is_some())?;
+            .parent()
+            .and_then(|parent| closest_span_with_data(&parent))?;
         parent
             .extensions_mut()
             .get_mut::<SpanData>()?
@@ -237,9 +236,7 @@ pub(crate) fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(
     f: F,
 ) -> Option<R> {
     with_registry_span(span, |span| {
-        let span = span
-            .scope()
-            .find(|span| span.extensions().get::<SpanData>().is_some())?;
+        let span = closest_span_with_data(&span)?;
 
         span.extensions_mut().get_mut::<SpanData>().map(f)
     })
@@ -247,10 +244,11 @@ pub(crate) fn with_closest_span_data<R, F: FnOnce(&mut SpanData) -> R>(
 
 /// Like [`with_closest_span_data`], but `f` only reads the data. This takes a read
 /// lock, so other threads can read the same span at the same time.
-fn read_closest_span_data<R, F: Fn(&SpanData) -> R>(span: &Span, f: F) -> Option<R> {
+fn read_closest_span_data<R, F: FnOnce(&SpanData) -> R>(span: &Span, f: F) -> Option<R> {
     with_registry_span(span, |span| {
-        span.scope()
-            .find_map(|span| span.extensions().get::<SpanData>().map(&f))
+        let span = closest_span_with_data(&span)?;
+
+        span.extensions().get::<SpanData>().map(f)
     })
 }
 
@@ -258,11 +256,9 @@ fn read_closest_span_data<R, F: Fn(&SpanData) -> R>(span: &Span, f: F) -> Option
 mod tests {
     use tracing_subscriber::prelude::*;
 
-    use flareapp_core::test_support;
+    use flareapp_core::test_support::{self, TRACEPARENT};
 
     use super::*;
-
-    const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
 
     /// Starts the Flare client with `sample_rate` and the Flare layer, and returns
     /// `true` when the layer records a new root span.

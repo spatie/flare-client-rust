@@ -18,12 +18,12 @@ use serde_json::{Value, json};
 use flareapp_otlp::{KeyValue, LogRecord, Severity, SpanId, TraceId};
 
 use crate::client::Client;
-use crate::entry_point::EntryPoint;
+use crate::entry_point::{EntryPoint, resolve_entry_point};
 use crate::level::Level;
 use crate::report::{
     FALLBACK_EXCEPTION_CLASS, Frame, Report, erased_exception_class, fields_to_json,
 };
-use crate::scope::{add_log_breadcrumb, scope_entry_points};
+use crate::scope::{add_log_breadcrumb, has_nested_entry_point};
 use crate::source_path::is_application_file;
 
 /// The trace and span a log line belongs to.
@@ -141,8 +141,8 @@ pub struct LogLine {
     /// again, because the current span can differ from the span of the line, for
     /// example for an event with `parent: None`. An integration can leave this
     /// field `None` when a nested scope has an entry point, because that entry
-    /// point wins over every span. `flareapp_core::has_nested_entry_point` checks
-    /// for a nested entry point.
+    /// point wins over every span. [`LogLine::search_entry_point`] sets this field
+    /// and skips the search in that case.
     pub entry_point: Option<EntryPoint>,
     /// The error the line logs, like the `error` field of a `tracing` event. When
     /// the line is sent as an error report, the report shows this error instead of
@@ -169,6 +169,22 @@ impl LogLine {
             trace: None,
             entry_point: None,
             error: None,
+        }
+    }
+
+    /// Sets [`LogLine::entry_point`] to the result of `search_spans`, which finds
+    /// the entry point of the closest `tracing` span around the line. This function
+    /// does not call `search_spans` when a nested scope has an entry point,
+    /// because that entry point wins over every span.
+    ///
+    /// Integrations call this function on the thread that made the line, for a
+    /// line that they send as a log record or as a report.
+    pub fn search_entry_point<F>(&mut self, search_spans: F)
+    where
+        F: FnOnce() -> Option<EntryPoint>,
+    {
+        if !has_nested_entry_point() {
+            self.entry_point = search_spans();
         }
     }
 
@@ -202,15 +218,17 @@ impl LogLine {
         }
     }
 
-    /// Turns the line into an OTLP log record, with the trace context, the source
-    /// location, the thread name and the entry point of the work.
-    pub fn to_log_record(&self) -> LogRecord {
+    /// Turns a copy of the line into an OTLP log record. Only the tests call this
+    /// function. [`LogLine::send`] moves the line into the record instead.
+    #[cfg(test)]
+    fn to_log_record(&self) -> LogRecord {
         self.clone().into_log_record()
     }
 
-    /// Turns the line into an OTLP log record, like [`LogLine::to_log_record`].
-    /// This function moves the message, the fields, the file and the entry point
-    /// into the record instead of copying them.
+    /// Turns the line into an OTLP log record, with the trace context, the source
+    /// location, the thread name and the entry point of the work. This function
+    /// moves the message, the fields, the file and the entry point into the record
+    /// instead of copying them.
     fn into_log_record(self) -> LogRecord {
         let mut record = LogRecord::new(self.severity, self.message);
         record.attributes = self.fields;
@@ -238,24 +256,14 @@ impl LogLine {
         }
         // Flare lists a log under the handler of its entry point, like the route
         // `GET /users/{id}`.
-        let scope = scope_entry_points();
-        let entry_point =
-            EntryPoint::pick(scope.nested, self.entry_point.map(Cow::Owned), scope.global);
         record.attributes.extend(
-            entry_point
-                .into_owned()
+            resolve_entry_point(|| self.entry_point)
                 .into_attributes()
                 .into_iter()
                 .map(|(key, value)| KeyValue::new(key, value)),
         );
 
         record
-    }
-
-    /// Records the line as a breadcrumb in the current scope.
-    pub fn record_breadcrumb(self) {
-        let level = self.level();
-        add_log_breadcrumb(self.message, level, self.fields);
     }
 
     /// Turns the line into an error report. The fields go into the report's context
@@ -286,7 +294,7 @@ impl LogLine {
         if !context.is_empty() {
             report.set_context("log", Value::Object(context.into_iter().collect()));
         }
-        report.set_span_entry_point(self.entry_point.clone());
+        report.entry_point = Some(resolve_entry_point(|| self.entry_point.clone()));
 
         report
     }
@@ -328,15 +336,11 @@ impl LogLine {
 mod tests {
     use std::fmt;
 
-    use tracing_subscriber::Registry;
-    use tracing_subscriber::registry::LookupSpan;
-
     use flareapp_otlp::{AnyValue, Resource};
 
     use super::*;
-    use crate::entry_point::SpanEntryPoint;
     use crate::scope::with_scope;
-    use crate::test_support::{attribute, serial};
+    use crate::test_support::{attribute, in_queue_span, serial};
 
     fn line() -> LogLine {
         let mut line = LogLine::new("shop::checkout", "payment declined", Severity::Warn);
@@ -479,23 +483,6 @@ mod tests {
         let json = report_json(&line);
 
         assert_eq!(json["attributes"]["flare.entry_point.type"], "queue");
-    }
-
-    /// Runs `work` inside a span that has a queue `SpanEntryPoint`, with a
-    /// registry subscriber.
-    fn in_queue_span<R>(work: impl FnOnce() -> R) -> R {
-        tracing::subscriber::with_default(tracing_subscriber::registry(), || {
-            let span = tracing::info_span!("job");
-            span.with_subscriber(|(id, dispatch)| {
-                let registry = dispatch.downcast_ref::<Registry>().unwrap();
-                let span = registry.span(id).unwrap();
-                span.extensions_mut()
-                    .insert(SpanEntryPoint(EntryPoint::queue("send-invoice")));
-            });
-            let _entered = span.enter();
-
-            work()
-        })
     }
 
     #[test]

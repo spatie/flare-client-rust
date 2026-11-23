@@ -6,17 +6,15 @@
 //! `flare.entry_point.*` attributes.
 //!
 //! The docs of [`EntryPoint`] list the four places that an entry point comes
-//! from, and their order. `EntryPoint::pick` applies that order, and all code that
-//! resolves an entry point calls it. The `tracing` integration stores the entry
+//! from, and their order. [`resolve_entry_point`] applies that order, and all code
+//! that resolves an entry point calls [`resolve_entry_point`]. The `tracing` integration stores the entry
 //! point of a span as a [`SpanEntryPoint`].
-
-use std::borrow::Cow;
 
 use tracing_subscriber::Registry;
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::process::executable_name;
-use crate::scope::scope_entry_points;
+use crate::scope::{app_entry_point, nested_entry_point};
 
 /// The handler type of the process entry point, for a binary without a handler
 /// of its own. Flare's protocol uses `php_script` for the same case in PHP.
@@ -115,25 +113,6 @@ impl EntryPoint {
     /// ```
     pub fn current_process() -> Self {
         Self::cli(crate::command_line())
-    }
-
-    /// Picks the entry point of a piece of work, in the order of the
-    /// [`EntryPoint`] docs: the innermost `nested` scope, the closest `tracing`
-    /// `span`, the `global` app-wide scope, and else the command line of this
-    /// process.
-    ///
-    /// All code that resolves an entry point calls this function, so the order is
-    /// in one place.
-    pub(crate) fn pick(
-        nested: Option<Self>,
-        span: Option<Cow<'_, Self>>,
-        global: Option<Self>,
-    ) -> Cow<'_, Self> {
-        nested
-            .map(Cow::Owned)
-            .or(span)
-            .or_else(|| global.map(Cow::Owned))
-            .unwrap_or_else(|| Cow::Owned(Self::current_process()))
     }
 
     fn new(kind: EntryPointKind, value: String) -> Self {
@@ -331,25 +310,30 @@ pub fn current_span_entry_point() -> Option<EntryPoint> {
 }
 
 /// Returns the entry point of the current work, in the order of the
-/// [`EntryPoint`] docs.
+/// [`EntryPoint`] docs: the innermost nested scope, the closest `tracing` span,
+/// the app-wide scope, and else the command line of the process.
 ///
-/// `span` is the entry point of the closest `tracing` span that has one, or
-/// `None`. The innermost nested scope wins over `span`, and `span` wins over the
-/// app-wide scope and the command line of the process.
+/// `search_spans` returns the entry point of the closest `tracing` span that has
+/// one. This function only calls `search_spans` when no nested scope has an entry
+/// point, because a nested scope wins over every span.
 ///
-/// The `tracing` integration calls this function when a root span closes.
-/// `Report::resolve_entry_point` calls it for each report.
-///
-/// The Flare integrations use this function. It is not part of the public API.
-pub fn resolve_entry_point(span: Option<EntryPoint>) -> EntryPoint {
-    let scope = scope_entry_points();
-
-    EntryPoint::pick(scope.nested, span.map(Cow::Owned), scope.global).into_owned()
+/// Call this function on the thread that made the work, because the nested scopes
+/// belong to that thread. The Flare integrations use this function. The function
+/// is not part of the public API.
+pub fn resolve_entry_point<F>(search_spans: F) -> EntryPoint
+where
+    F: FnOnce() -> Option<EntryPoint>,
+{
+    nested_entry_point()
+        .or_else(search_spans)
+        .or_else(app_entry_point)
+        .unwrap_or_else(EntryPoint::current_process)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scope::with_scope;
     use crate::test_support::{global_entry_point, serial};
 
     fn attribute(entry_point: &EntryPoint, key: &str) -> Option<String> {
@@ -474,50 +458,57 @@ mod tests {
 
     #[test]
     fn a_nested_scope_wins_over_a_span() {
-        let span = span();
+        let _serial = serial();
+        let _global = global_entry_point(global());
 
-        let picked = EntryPoint::pick(Some(nested()), Some(Cow::Borrowed(&span)), Some(global()));
+        let resolved = with_scope(
+            |scope| scope.set_entry_point(nested()),
+            || resolve_entry_point(|| Some(span())),
+        );
 
-        assert_eq!(*picked, nested());
+        assert_eq!(resolved, nested());
+    }
+
+    #[test]
+    fn a_nested_scope_skips_the_span_search() {
+        let searched = with_scope(
+            |scope| scope.set_entry_point(nested()),
+            || {
+                let mut searched = false;
+                let _ = resolve_entry_point(|| {
+                    searched = true;
+
+                    None
+                });
+
+                searched
+            },
+        );
+
+        assert!(!searched);
     }
 
     #[test]
     fn a_span_wins_over_the_global_scope() {
-        let span = span();
+        let _serial = serial();
+        let _global = global_entry_point(global());
 
-        let picked = EntryPoint::pick(None, Some(Cow::Borrowed(&span)), Some(global()));
-
-        assert_eq!(*picked, span);
+        assert_eq!(resolve_entry_point(|| Some(span())), span());
     }
 
     #[test]
     fn the_global_scope_wins_over_the_process() {
-        let picked = EntryPoint::pick(None, None, Some(global()));
+        let _serial = serial();
+        let _global = global_entry_point(global());
 
-        assert_eq!(*picked, global());
+        assert_eq!(resolve_entry_point(|| None), global());
     }
 
     #[test]
     fn the_process_is_the_fallback() {
-        let picked = EntryPoint::pick(None, None, None);
-
-        assert_eq!(*picked, EntryPoint::current_process());
-    }
-
-    #[test]
-    fn resolving_gives_a_span_before_the_global_scope() {
         let _serial = serial();
-        let _global = global_entry_point(global());
 
-        assert_eq!(resolve_entry_point(Some(span())), span());
-    }
-
-    #[test]
-    fn resolving_gives_the_global_scope_without_a_span() {
-        let _serial = serial();
-        let _global = global_entry_point(global());
-
-        assert_eq!(resolve_entry_point(None), global());
+        assert_eq!(resolve_entry_point(|| None), EntryPoint::current_process());
     }
 
     #[test]

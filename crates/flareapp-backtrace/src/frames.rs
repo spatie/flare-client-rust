@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use flareapp_core::{Frame, crate_folder, is_application_file, is_dependency, is_flare_crate};
+use flareapp_core::{Frame, file_crate_name, is_application_file, is_dependency, is_flare_crate};
 
 /// The file or function of a frame when it is not known.
 pub(crate) const UNKNOWN: &str = "<unknown>";
@@ -171,8 +171,7 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
 /// `debug = "line-tables-only"` need this check, because their function names
 /// have no module path.
 fn is_internal_file(file: &Path) -> bool {
-    is_dependency(file)
-        && crate_folder(file).is_some_and(|name| is_internal_crate(&name.replace('-', "_")))
+    is_dependency(file) && file_crate_name(file).is_some_and(|name| is_internal_crate(&name))
 }
 
 /// Returns whether a crate captures the stack trace or reports errors: a crate of

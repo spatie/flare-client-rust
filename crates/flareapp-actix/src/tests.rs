@@ -5,7 +5,7 @@ use actix_web::test as actix_test;
 use actix_web::{App, HttpResponse, ResponseError, web};
 use serde_json::{Value, json};
 
-use flareapp_core::test_support::{self, FakeTransport, json_attribute, string_value};
+use flareapp_core::test_support::{self, FakeTransport, TRACEPARENT, json_attribute, string_value};
 
 use super::*;
 
@@ -41,8 +41,7 @@ impl ResponseError for PaymentFailed {}
 
 /// Reports an error while it handles the request, and answers with 200.
 async fn show_user() -> HttpResponse {
-    let client = flareapp_core::current().unwrap();
-    client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
+    test_support::report_error();
 
     HttpResponse::Ok().finish()
 }
@@ -84,10 +83,7 @@ fn send(middleware: Middleware, method: Method, path: &str) -> FakeTransport {
             .insert_header(("user-agent", "curl/8.0"))
             .insert_header(("authorization", "Bearer secret"))
             .insert_header(("x-forwarded-for", "192.0.2.1"))
-            .insert_header((
-                "traceparent",
-                "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
-            ))
+            .insert_header(("traceparent", TRACEPARENT))
             .to_request();
         actix_test::call_service(&app, request).await;
     })
@@ -104,30 +100,11 @@ fn request_span(method: Method, path: &str) -> Value {
     send(middleware(), method, path).spans().remove(0)
 }
 
-/// The prefixes of the report attributes that hold the request data, like
-/// `url.full`.
-const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];
-
-/// Returns the attributes of a report that hold the request data, for a
-/// snapshot. The other attributes describe the process and the machine, which
-/// differ from one computer to the next.
-fn request_data(attributes: &Value) -> Value {
-    let data = attributes
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(key, _)| REQUEST_DATA.iter().any(|prefix| key.starts_with(prefix)))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-
-    Value::Object(data)
-}
-
 #[test]
 fn reports_get_the_request_data() {
     let attributes = report_attributes("/users/7?tab=orders");
 
-    insta::assert_json_snapshot!(request_data(&attributes));
+    insta::assert_json_snapshot!(test_support::request_data(&attributes));
 }
 
 #[test]
