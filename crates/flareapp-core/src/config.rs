@@ -329,10 +329,11 @@ impl Config {
         self
     }
 
-    /// Marks the frames of a crate as application code. Use the crate name with
-    /// underscores, like `my_app`. `flareapp::config!` adds your own crate.
+    /// Marks the frames of a crate as application code. Use the crate name as in
+    /// your `Cargo.toml`, like `my-billing`, or with underscores, like
+    /// `my_billing`. Both spellings work. `flareapp::config!` adds your own crate.
     pub fn app_crate<S: Into<String>>(mut self, name: S) -> Self {
-        self.app_crates.push(name.into());
+        self.app_crates.push(name.into().replace('-', "_"));
 
         self
     }
@@ -632,6 +633,19 @@ mod tests {
 
         assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
         assert!(config.warnings[0].contains("bad line"));
+    }
+
+    #[test]
+    fn app_crate_accepts_a_name_with_hyphens() {
+        let config = Config::defaults().app_crate("my-billing");
+        let file =
+            std::path::Path::new("/home/me/.cargo/registry/src/index/my-billing-1.0.0/src/lib.rs");
+
+        assert_eq!(config.app_crates, ["my_billing"]);
+        assert!(crate::source_path::is_application_file(
+            file,
+            &config.app_crates
+        ));
     }
 
     #[test]
