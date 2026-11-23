@@ -1,5 +1,7 @@
 # Send Rust errors, logs and traces to Flare
 
+[![Run tests](https://github.com/spatie/flare-client-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/spatie/flare-client-rust/actions/workflows/ci.yml)
+
 This repository contains the Rust client for [Flare](https://flareapp.io). It sends errors, panics, logs and traces to Flare, and works with Rust 1.94 and newer.
 
 ## Installation
