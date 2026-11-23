@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::dotenv::DotenvFile;
 use crate::report::Report;
+use crate::source_path::code_crate_name;
 use crate::transport::Transport;
 use crate::worker::RetryPolicy;
 
@@ -338,7 +339,7 @@ impl Config {
     /// `my_billing`. Both spellings work. The macro `flareapp::config!` adds your
     /// own crate.
     pub fn app_crate<S: Into<String>>(mut self, name: S) -> Self {
-        self.app_crates.push(name.into().replace('-', "_"));
+        self.app_crates.push(code_crate_name(&name.into()));
 
         self
     }
