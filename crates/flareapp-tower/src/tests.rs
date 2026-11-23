@@ -3,7 +3,9 @@ use std::convert::Infallible;
 use serde_json::{Value, json};
 use tower::service_fn;
 
-use flareapp_core::test_support::{self, FakeTransport, block_on, json_attribute, string_value};
+use flareapp_core::test_support::{
+    self, FakeTransport, TRACEPARENT, block_on, json_attribute, string_value,
+};
 
 use super::*;
 
@@ -44,10 +46,7 @@ fn request() -> Request<()> {
         .header("user-agent", "curl/8.0")
         .header("authorization", "Bearer secret")
         .header("x-forwarded-for", "192.0.2.1")
-        .header(
-            "traceparent",
-            "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
-        )
+        .header("traceparent", TRACEPARENT)
         .body(())
         .unwrap()
 }

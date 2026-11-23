@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use tracing_subscriber::prelude::*;
 
-use flareapp_core::test_support::{self, FakeTransport, json_attribute, span_named, string_value};
+use flareapp_core::test_support::{
+    self, FakeTransport, TRACEPARENT, json_attribute, span_named, string_value,
+};
 
 use super::*;
 
@@ -26,9 +28,6 @@ fn run_sampled<W: FnOnce()>(sample_rate: f64, layer: FlareLayer, work: W) -> Fak
         || flareapp_core::with_scope(|_| {}, work),
     )
 }
-
-/// A `traceparent` header of a sampled trace, for tests of remote parents.
-pub(crate) const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
 
 /// Returns the names of `spans`, in the same order.
 fn span_names(spans: &[Value]) -> Vec<Value> {

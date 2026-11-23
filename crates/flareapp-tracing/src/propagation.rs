@@ -254,10 +254,9 @@ fn read_closest_span_data<R, F: FnOnce(&SpanData) -> R>(span: &Span, f: F) -> Op
 mod tests {
     use tracing_subscriber::prelude::*;
 
-    use flareapp_core::test_support;
+    use flareapp_core::test_support::{self, TRACEPARENT};
 
     use super::*;
-    use crate::tests::TRACEPARENT;
 
     /// Starts the Flare client with `sample_rate` and the Flare layer, and returns
     /// `true` when the layer records a new root span.

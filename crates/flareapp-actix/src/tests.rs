@@ -5,7 +5,7 @@ use actix_web::test as actix_test;
 use actix_web::{App, HttpResponse, ResponseError, web};
 use serde_json::{Value, json};
 
-use flareapp_core::test_support::{self, FakeTransport, json_attribute, string_value};
+use flareapp_core::test_support::{self, FakeTransport, TRACEPARENT, json_attribute, string_value};
 
 use super::*;
 
@@ -83,10 +83,7 @@ fn send(middleware: Middleware, method: Method, path: &str) -> FakeTransport {
             .insert_header(("user-agent", "curl/8.0"))
             .insert_header(("authorization", "Bearer secret"))
             .insert_header(("x-forwarded-for", "192.0.2.1"))
-            .insert_header((
-                "traceparent",
-                "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01",
-            ))
+            .insert_header(("traceparent", TRACEPARENT))
             .to_request();
         actix_test::call_service(&app, request).await;
     })

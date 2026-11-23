@@ -199,6 +199,11 @@ pub fn span_named<'a>(spans: &'a [Value], name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no span named {name} in {spans:#?}"))
 }
 
+/// A `traceparent` header of a sampled trace with the trace id
+/// `5b8efaf69a4d3c2b1e0f6a7b8c9daebf`. Tests send this header to continue a
+/// remote trace.
+pub const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
+
 /// The prefixes of the report attributes that hold the request data, like
 /// `url.full`.
 const REQUEST_DATA: &[&str] = &["http.", "url.", "server.", "user_agent.", "client."];

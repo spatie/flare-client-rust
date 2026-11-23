@@ -140,12 +140,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use flareapp_core::test_support::{
-        self, json_attribute, json_attributes, span_named, string_value,
+        self, TRACEPARENT, json_attribute, json_attributes, span_named, string_value,
     };
 
     use super::*;
-
-    const TRACEPARENT: &str = "00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01";
 
     /// Answers one HTTP request with `status`. Returns the URL to call, and the
     /// server thread, which returns the `traceparent` header it got.

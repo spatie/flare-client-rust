@@ -793,12 +793,11 @@ mod tests {
 
     /// The span and the scope of a request, as the web integrations send them.
     mod into_span_and_scope {
-
         use serde_json::{Value, json};
         use tracing::Instrument;
 
         use flareapp_core::test_support::{
-            self, FakeTransport, block_on, json_attribute, string_value,
+            self, FakeTransport, TRACEPARENT, block_on, json_attribute, string_value,
         };
         use flareapp_core::{Config, ScopeFutureExt};
 
@@ -825,10 +824,7 @@ mod tests {
                 ("user-agent", b"curl/8.0".as_slice()),
                 ("authorization", b"Bearer secret".as_slice()),
                 ("x-forwarded-for", b"192.0.2.1".as_slice()),
-                (
-                    "traceparent",
-                    b"00-5b8efaf69a4d3c2b1e0f6a7b8c9daebf-051a2b3c4d5e6f70-01".as_slice(),
-                ),
+                ("traceparent", TRACEPARENT.as_bytes()),
             ]);
 
             details
