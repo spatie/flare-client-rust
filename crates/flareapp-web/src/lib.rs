@@ -202,18 +202,24 @@ impl RequestDetails {
     /// request that the web framework gives.
     ///
     /// `path_and_query` is the path with the query, like `/users/7?tab=orders`.
-    /// `host` is `None` when the host is unknown. The URL then has only
-    /// `path_and_query`. This function leaves out an empty query, like the query
+    /// `host` is `None` when the host is unknown. The URL then has only the path
+    /// and the query. This function leaves out an empty query, like the query
     /// in `/users/7?`. Then `query` is `None`.
+    ///
+    /// An empty path becomes `/`, in the path and in the URL. A request like
+    /// `GET http://shop.test?tab=1` has an empty path. The URL of that request
+    /// is then `http://shop.test/?tab=1`.
     pub fn set_url(&mut self, scheme: String, host: Option<String>, path_and_query: &str) {
-        let (path, query) = match path_and_query.split_once('?') {
-            Some((path, query)) => (path, Some(query).filter(|query| !query.is_empty())),
-            None => (path_and_query, None),
-        };
+        let query_start = path_and_query.find('?').unwrap_or(path_and_query.len());
+        let (path, after_path) = path_and_query.split_at(query_start);
+        let query = after_path
+            .strip_prefix('?')
+            .filter(|query| !query.is_empty());
+        let path = if path.is_empty() { "/" } else { path };
 
         self.url = match &host {
-            Some(host) => format!("{scheme}://{host}{path_and_query}"),
-            None => path_and_query.to_owned(),
+            Some(host) => format!("{scheme}://{host}{path}{after_path}"),
+            None => format!("{path}{after_path}"),
         };
         path.clone_into(&mut self.path);
         self.query = query.map(str::to_owned);
@@ -629,6 +635,17 @@ mod tests {
 
         assert_eq!(details.path, "/users/7");
         assert_eq!(details.query, None);
+    }
+
+    #[test]
+    fn set_url_turns_an_empty_path_into_a_slash() {
+        let mut details = RequestDetails::default();
+
+        details.set_url("http".to_owned(), Some("shop.test".to_owned()), "?tab=1");
+
+        assert_eq!(details.url, "http://shop.test/?tab=1");
+        assert_eq!(details.path, "/");
+        assert_eq!(details.query.as_deref(), Some("tab=1"));
     }
 
     #[test]

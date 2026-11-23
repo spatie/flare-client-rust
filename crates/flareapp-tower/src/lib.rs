@@ -159,11 +159,9 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         .or_else(|| first_value(headers, "x-forwarded-proto"))
         .or_else(|| uri.scheme_str().map(str::to_owned))
         .unwrap_or_else(|| "http".to_owned());
-    // `PathAndQuery` prints an empty path as `/`, like `http://shop.test/?tab=1`.
-    // Its `as_str` does not.
     let path_and_query = uri
         .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), ToString::to_string);
+        .map_or("/", |path_and_query| path_and_query.as_str());
 
     let mut details = RequestDetails {
         method: request.method().as_str().to_owned(),
@@ -172,7 +170,7 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         framework,
         ..RequestDetails::default()
     };
-    details.set_url(scheme, host, &path_and_query);
+    details.set_url(scheme, host, path_and_query);
     details.read_headers(
         headers
             .iter()

@@ -166,9 +166,10 @@ fn the_url_has_a_slash_when_the_path_is_empty() {
         .body(())
         .unwrap();
 
-    let url = request_details(&request, None).url;
+    let details = request_details(&request, None);
 
-    assert_eq!(url, "http://shop.test/?tab=orders");
+    assert_eq!(details.url, "http://shop.test/?tab=orders");
+    assert_eq!(details.path, "/");
 }
 
 #[test]

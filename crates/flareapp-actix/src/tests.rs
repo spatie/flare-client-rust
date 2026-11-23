@@ -138,6 +138,17 @@ fn reports_of_a_url_with_an_empty_query_have_no_query() {
 }
 
 #[test]
+fn request_spans_of_a_url_without_a_path_get_a_slash() {
+    let span = request_span(Method::GET, "http://shop.test?tab=orders");
+
+    assert_eq!(json_attribute(&span, "url.path"), Some(&string_value("/")));
+    assert_eq!(
+        json_attribute(&span, "url.full"),
+        Some(&string_value("http://shop.test/?tab=orders"))
+    );
+}
+
+#[test]
 fn the_resource_gets_the_framework() {
     let traces = send(middleware(), Method::GET, "/users/7").bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
