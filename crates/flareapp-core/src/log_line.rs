@@ -219,8 +219,10 @@ impl LogLine {
     }
 
     /// Turns the line into an OTLP log record, with the trace context, the source
-    /// location, the thread name and the entry point of the work.
-    pub fn to_log_record(&self) -> LogRecord {
+    /// location, the thread name and the entry point of the work. Only the tests
+    /// call this function, because [`LogLine::send`] moves the line instead.
+    #[cfg(test)]
+    fn to_log_record(&self) -> LogRecord {
         self.clone().into_log_record()
     }
 
@@ -262,12 +264,6 @@ impl LogLine {
         );
 
         record
-    }
-
-    /// Records the line as a breadcrumb in the current scope.
-    pub fn record_breadcrumb(self) {
-        let level = self.level();
-        add_log_breadcrumb(self.message, level, self.fields);
     }
 
     /// Turns the line into an error report. The fields go into the report's context
