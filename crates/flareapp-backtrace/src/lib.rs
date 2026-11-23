@@ -51,6 +51,10 @@ pub use text::{TextBacktrace, has_source_locations};
 /// The worker thread later uses the settings of `client` to decide which frames
 /// are application code.
 ///
+/// After a panic inside the `backtrace` crate, this function returns an empty
+/// stack trace, because the `backtrace` crate then panics on each capture. The
+/// report then has the report location as its only frame.
+///
 /// # Examples
 ///
 /// ```no_run
@@ -65,8 +69,14 @@ pub use text::{TextBacktrace, has_source_locations};
 /// }
 /// ```
 pub fn capture(client: &Client) -> Backtrace {
+    let inner = if native::backtrace_panicked() {
+        backtrace::Backtrace::from(Vec::new())
+    } else {
+        backtrace::Backtrace::new_unresolved()
+    };
+
     Backtrace {
-        inner: backtrace::Backtrace::new_unresolved(),
+        inner,
         frame_builder: FrameBuilder::new(client.app_crates()),
         in_panic_hook: false,
     }

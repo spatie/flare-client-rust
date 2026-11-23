@@ -138,6 +138,17 @@ fn reports_of_a_url_with_an_empty_query_have_no_query() {
 }
 
 #[test]
+fn request_spans_of_a_url_without_a_path_get_a_slash() {
+    let span = request_span(Method::GET, "http://shop.test?tab=orders");
+
+    assert_eq!(json_attribute(&span, "url.path"), Some(&string_value("/")));
+    assert_eq!(
+        json_attribute(&span, "url.full"),
+        Some(&string_value("http://shop.test/?tab=orders"))
+    );
+}
+
+#[test]
 fn the_resource_gets_the_framework() {
     let traces = send(middleware(), Method::GET, "/users/7").bodies("/v1/traces");
     let resource = &traces[0]["resourceSpans"][0]["resource"];
@@ -265,4 +276,32 @@ fn reporting_server_errors_can_be_turned_off() {
     );
 
     assert_eq!(recorder.bodies("/v1/errors"), Vec::<Value>::new());
+}
+
+#[test]
+fn the_scope_changes_of_an_inner_middleware_stay_in_the_request() {
+    let transport = run(|| async {
+        let app = actix_test::init_service(
+            App::new()
+                .wrap_fn(|request, service| {
+                    flareapp_core::configure_scope(|scope| {
+                        scope.set_user(flareapp_core::User::new("7"));
+                    });
+
+                    service.call(request)
+                })
+                .wrap(middleware())
+                .route("/users/{id}", web::get().to(show_user)),
+        )
+        .await;
+
+        let request = actix_test::TestRequest::get().uri("/users/7").to_request();
+        actix_test::call_service(&app, request).await;
+        show_user().await;
+    });
+
+    let reports = transport.bodies("/v1/errors");
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["attributes"]["user.id"], "7");
+    assert_eq!(reports[1]["attributes"].get("user.id"), None);
 }

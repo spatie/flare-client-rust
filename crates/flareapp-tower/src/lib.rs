@@ -42,10 +42,10 @@ use http::{HeaderMap, Request, Response};
 use pin_project_lite::pin_project;
 use tower_layer::Layer;
 use tower_service::Service;
+use tracing::Span;
 use tracing::instrument::Instrumented;
-use tracing::{Instrument, Span};
 
-use flareapp_core::{ScopeFutureExt, WithScope};
+use flareapp_core::WithScope;
 use flareapp_web::{ClientAddress, RequestDetails};
 
 /// Creates the Flare middleware, a tower layer.
@@ -103,13 +103,10 @@ where
     }
 
     fn call(&mut self, request: Request<B>) -> Self::Future {
-        let (span, scope) = request_details(&request, self.framework).into_span_and_scope();
-        let future = span.in_scope(|| self.inner.call(request));
+        let details = request_details(&request, self.framework);
+        let (span, future) = details.run_request(|_| self.inner.call(request));
 
-        ResponseFuture {
-            future: future.instrument(span.clone()).with_flare_scope(scope),
-            span,
-        }
+        ResponseFuture { future, span }
     }
 }
 
@@ -162,27 +159,18 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
         .or_else(|| first_value(headers, "x-forwarded-proto"))
         .or_else(|| uri.scheme_str().map(str::to_owned))
         .unwrap_or_else(|| "http".to_owned());
-    // `PathAndQuery` prints an empty path as `/`, like `http://shop.test/?tab=1`.
-    // Its `as_str` does not.
-    let url = match (&host, uri.path_and_query()) {
-        (Some(host), Some(path_and_query)) => format!("{scheme}://{host}{path_and_query}"),
-        (Some(host), None) => format!("{scheme}://{host}{}", uri.path()),
-        (None, Some(path_and_query)) => path_and_query.to_string(),
-        (None, None) => uri.path().to_owned(),
-    };
+    let path_and_query = uri
+        .path_and_query()
+        .map_or("/", |path_and_query| path_and_query.as_str());
 
     let mut details = RequestDetails {
         method: request.method().as_str().to_owned(),
-        url,
-        path: uri.path().to_owned(),
-        query: uri.query().map(str::to_owned),
-        scheme,
-        host,
         route: route(request),
         client_address: client_address(request),
         framework,
         ..RequestDetails::default()
     };
+    details.set_url(scheme, host, path_and_query);
     details.read_headers(
         headers
             .iter()

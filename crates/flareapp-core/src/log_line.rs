@@ -353,7 +353,7 @@ mod tests {
         report.resolve_entry_point();
         let resource = Resource::new(Vec::new());
 
-        let body = report.resolve_frames().encode(&resource).unwrap();
+        let body = report.resolve_frames(false).encode(&resource).unwrap();
 
         serde_json::from_slice(&body).unwrap()
     }

@@ -165,7 +165,12 @@ impl Worker {
             Message::Log(record) => enqueue(&mut self.logs, record, now, self.debug),
             Message::Trace(spans) => enqueue(&mut self.traces, Trace(spans), now, self.debug),
             Message::Report(report) => {
-                enqueue(&mut self.reports, report.resolve_frames(), now, self.debug);
+                enqueue(
+                    &mut self.reports,
+                    report.resolve_frames(self.debug),
+                    now,
+                    self.debug,
+                );
             }
             Message::Framework(name, version) => self.exporter.set_framework(name, version),
             Message::Flush(waiter) => self.flush_waiters.push(PendingFlush {

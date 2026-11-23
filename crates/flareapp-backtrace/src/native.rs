@@ -3,6 +3,8 @@
 //! and line of each address.
 
 use std::borrow::Cow;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use backtrace::BacktraceSymbol;
 
@@ -30,6 +32,22 @@ const PANIC_START_PREFIXES: &[&str] = &[
     "__rustc::rust_begin_unwind",
 ];
 
+/// Whether the `backtrace` crate panicked while the worker thread resolved a stack
+/// trace.
+///
+/// The `backtrace` crate holds a global lock while the crate captures or resolves
+/// a stack trace. A panic at that moment poisons the lock. After the panic, each
+/// capture and each resolve of the `backtrace` crate panics, also on the app
+/// threads. A panic in a panic hook stops the process. So after the first panic,
+/// the Flare client no longer calls the `backtrace` crate.
+static BACKTRACE_PANICKED: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` after the `backtrace` crate panicked. See
+/// [`BACKTRACE_PANICKED`].
+pub(crate) fn backtrace_panicked() -> bool {
+    BACKTRACE_PANICKED.load(Ordering::Relaxed)
+}
+
 /// A captured stack trace that is not resolved yet.
 #[derive(Debug)]
 pub struct Backtrace {
@@ -42,7 +60,7 @@ pub struct Backtrace {
 
 impl ResolveFrames for Backtrace {
     fn resolve(mut self: Box<Self>, location: &Frame) -> StackTrace {
-        self.inner.resolve();
+        resolve_symbols(&mut self.inner);
 
         let mut functions = stack_functions(&self.inner);
         if self.in_panic_hook {
@@ -58,6 +76,23 @@ impl ResolveFrames for Backtrace {
             debug_images: debug_images(&instruction_addresses(&frames)),
             frames: with_location_on_top(frames, self.frame_builder.location_frame(location)),
         }
+    }
+}
+
+/// Finds the function, file and line of each address of `backtrace`.
+///
+/// After a panic in the `backtrace` crate, this function leaves the addresses
+/// unresolved. See [`BACKTRACE_PANICKED`]. Flare can still resolve the addresses
+/// with an uploaded debug file.
+fn resolve_symbols(backtrace: &mut backtrace::Backtrace) {
+    if backtrace_panicked() {
+        return;
+    }
+
+    if let Err(panic) = panic::catch_unwind(AssertUnwindSafe(|| backtrace.resolve())) {
+        BACKTRACE_PANICKED.store(true, Ordering::Relaxed);
+        // The worker thread catches the panic again, and logs the panic.
+        panic::resume_unwind(panic);
     }
 }
 

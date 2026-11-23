@@ -8,14 +8,16 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 use std::mem;
-use std::panic::Location;
+use std::panic::{self, AssertUnwindSafe, Location};
 use std::slice;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use flareapp_otlp::now_unix_nanos;
 
 pub(crate) use self::encode::fields_to_json;
+use crate::debug::flare_debug;
 use crate::entry_point::{EntryPoint, current_span_entry_point, resolve_entry_point};
 use crate::level::Level;
 use crate::scope::Scope;
@@ -383,11 +385,28 @@ impl Report {
     /// Turns the captured stack trace into frames, and returns the report that
     /// the worker thread can encode. Resolving is slow, so only the worker thread
     /// calls this function.
-    pub(crate) fn resolve_frames(mut self) -> ResolvedReport {
+    ///
+    /// A [`ResolveFrames`] implementation can panic. A panic that nothing catches
+    /// ends the worker thread, and the Flare client does not start a new worker
+    /// thread. So this function catches the panic. The report then has the
+    /// report location as its only frame. When `debug` is `true`, this function
+    /// also prints a warning.
+    pub(crate) fn resolve_frames(mut self, debug: bool) -> ResolvedReport {
         let stack_trace = self
             .frames
             .take()
-            .map_or_else(StackTrace::default, |frames| frames.resolve(&self.location));
+            .map_or_else(StackTrace::default, |frames| {
+                panic::catch_unwind(AssertUnwindSafe(|| frames.resolve(&self.location)))
+                    .unwrap_or_else(|_| {
+                        flare_debug!(
+                            debug,
+                            WARN,
+                            "resolving the stack trace panicked, so the only frame is the report location"
+                        );
+
+                        StackTrace::default()
+                    })
+            });
 
         ResolvedReport {
             report: self,
@@ -428,12 +447,16 @@ pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
 /// Returns the exception class for an error: its Rust type name.
 ///
-/// A `dyn Error` has no type name at runtime. In that case, this function uses
-/// the name at the start of the `Debug` output, like [`erased_exception_class`]
-/// does.
+/// A reference, a `Box` or an `Arc` around an error has the same class as the
+/// error. So `report_error(&error)`, `report_error(&&error)` and
+/// `report_error(&Arc::new(error))` give the same class. [`inner_type_name`]
+/// removes these types from the type name.
+///
+/// A `dyn Error` has no type name at runtime, like the error in an
+/// `Arc<dyn Error + Send + Sync>`. In that case, this function uses the name at
+/// the start of the `Debug` output, like [`erased_exception_class`] does.
 fn exception_class<E: Error + ?Sized>(error: &E) -> String {
-    let type_name = type_name::<E>();
-
+    let type_name = inner_type_name(type_name::<E>());
     if !type_name.starts_with("dyn ") {
         return type_name.to_owned();
     }
@@ -441,6 +464,29 @@ fn exception_class<E: Error + ?Sized>(error: &E) -> String {
     debug_name(&format!("{error:?}"))
         .unwrap_or(FALLBACK_EXCEPTION_CLASS)
         .to_owned()
+}
+
+/// Removes every `&`, `Box` and `Arc` around a type name. For example,
+/// `&alloc::sync::Arc<my_app::OrderFailed>` becomes `my_app::OrderFailed`.
+///
+/// The standard library implements [`Error`] for `&T`, `Box<T>` and `Arc<T>`, and
+/// passes each call to `T`. Other types around an error, like `Rc<T>` and
+/// `&mut T`, do not implement [`Error`].
+fn inner_type_name(mut name: &str) -> &str {
+    // The output of `type_name` can change between Rust versions, so the prefixes
+    // come from `type_name` too, like `alloc::sync::Arc<`.
+    let wrappers =
+        [type_name::<Box<()>>(), type_name::<Arc<()>>()].map(|wrapper| wrapper.strip_suffix("()>"));
+    while let Some(inner) = name.strip_prefix('&').or_else(|| {
+        wrappers
+            .iter()
+            .flatten()
+            .find_map(|prefix| name.strip_prefix(prefix)?.strip_suffix('>'))
+    }) {
+        name = inner;
+    }
+
+    name
 }
 
 /// Returns the exception class for an error whose type is hidden, like the error
@@ -514,6 +560,53 @@ mod tests {
             exception_class(&OrderFailed { order_id: 7 }),
             "flareapp_core::report::tests::OrderFailed"
         );
+    }
+
+    #[test]
+    fn a_reference_to_an_error_has_the_class_of_the_error() {
+        let error = OrderFailed { order_id: 7 };
+
+        assert_eq!(exception_class(&&error), exception_class(&error));
+        assert_eq!(exception_class(&&&error), exception_class(&error));
+    }
+
+    #[test]
+    fn an_error_in_a_box_or_an_arc_has_the_class_of_the_error() {
+        let expected = exception_class(&OrderFailed { order_id: 7 });
+
+        let boxed = Box::new(OrderFailed { order_id: 7 });
+        let shared = Arc::new(OrderFailed { order_id: 7 });
+        let both = Arc::new(Box::new(OrderFailed { order_id: 7 }));
+        assert_eq!(exception_class(&boxed), expected);
+        assert_eq!(exception_class(&shared), expected);
+        assert_eq!(exception_class(&&both), expected);
+    }
+
+    #[test]
+    fn an_arc_of_a_dyn_error_has_the_debug_name() {
+        let error: Arc<dyn Error + Send + Sync> = Arc::new(OrderFailed { order_id: 7 });
+
+        assert_eq!(exception_class(&error), "OrderFailed");
+    }
+
+    #[test]
+    fn a_reference_to_a_dyn_error_has_the_debug_name() {
+        let error: &dyn Error = &OrderFailed { order_id: 7 };
+
+        assert_eq!(exception_class(&error), "OrderFailed");
+    }
+
+    #[test]
+    fn from_error_ignores_the_references_around_the_error() {
+        let error = OrderFailed { order_id: 7 };
+        let as_dyn: &dyn Error = &error;
+
+        let by_value = Report::from_error(&error, Location::caller());
+        let by_reference = Report::from_error(&&error, Location::caller());
+        let by_dyn = Report::from_error(&as_dyn, Location::caller());
+
+        assert_eq!(by_reference.exception_class(), by_value.exception_class());
+        assert_eq!(by_dyn.exception_class(), "OrderFailed");
     }
 
     #[test]
@@ -650,17 +743,53 @@ mod tests {
 
         let mut report = Report::new("Panic", "boom", Location::caller());
         report.set_frames(NoFrames);
-        let resolved = report.resolve_frames();
+        let resolved = report.resolve_frames(false);
 
         assert_eq!(resolved.frames().len(), 1);
         assert!(resolved.frames()[0].file.ends_with("mod.rs"));
     }
 
     #[test]
+    fn a_panic_while_resolving_frames_does_not_stop_the_worker_thread() {
+        #[derive(Debug)]
+        struct PanicsOnResolve;
+
+        impl ResolveFrames for PanicsOnResolve {
+            fn resolve(self: Box<Self>, _location: &Frame) -> StackTrace {
+                panic!("cannot read the debug info");
+            }
+        }
+
+        let transport = crate::test_support::run(
+            |config| config,
+            || {
+                let client = crate::current().unwrap();
+                let mut first = Report::new("First", "one", Location::caller());
+                first.set_frames(PanicsOnResolve);
+                client.send_report(first);
+                client.send_report(Report::new("Second", "two", Location::caller()));
+            },
+        );
+
+        let reports: Vec<Value> = transport
+            .requests()
+            .iter()
+            .filter(|request| request.signal == crate::transport::Signal::Errors)
+            .map(crate::test_support::json)
+            .collect();
+        let classes: Vec<&Value> = reports
+            .iter()
+            .map(|report| &report["exceptionClass"])
+            .collect();
+        assert_eq!(classes, ["First", "Second"]);
+        assert_eq!(reports[0]["stacktrace"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
     fn a_report_without_a_stack_trace_has_no_debug_images() {
         let report = Report::new("Panic", "boom", Location::caller());
 
-        assert_eq!(report.resolve_frames().debug_images(), []);
+        assert_eq!(report.resolve_frames(false).debug_images(), []);
     }
 
     fn located_at(file: &str, is_application_frame: bool) -> Report {
@@ -683,7 +812,7 @@ mod tests {
         let mut report = located_at("crates/app/src/main.rs", true);
 
         report.attach(Scope::default(), None, Some("/code/shop"));
-        let resolved = report.resolve_frames();
+        let resolved = report.resolve_frames(false);
 
         // `Path` compares components, so the `\` that Windows joins with matches `/`.
         assert_eq!(
@@ -698,7 +827,7 @@ mod tests {
 
         report.attach(Scope::default(), None, Some("/code/shop"));
 
-        assert_eq!(report.resolve_frames().frames()[0].file, "<unknown>");
+        assert_eq!(report.resolve_frames(false).frames()[0].file, "<unknown>");
     }
 
     #[test]
@@ -708,7 +837,7 @@ mod tests {
         report.attach(Scope::default(), None, Some("/code/shop"));
 
         assert_eq!(
-            report.resolve_frames().frames()[0].file,
+            report.resolve_frames(false).frames()[0].file,
             "/cargo/registry/src/axum-0.8.9/src/lib.rs"
         );
     }

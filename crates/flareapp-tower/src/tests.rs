@@ -166,9 +166,10 @@ fn the_url_has_a_slash_when_the_path_is_empty() {
         .body(())
         .unwrap();
 
-    let url = request_details(&request, None).url;
+    let details = request_details(&request, None);
 
-    assert_eq!(url, "http://shop.test/?tab=orders");
+    assert_eq!(details.url, "http://shop.test/?tab=orders");
+    assert_eq!(details.path, "/");
 }
 
 #[test]
@@ -333,4 +334,37 @@ fn axum_connect_info_becomes_the_client_address() {
 
     let report = &recorder.bodies("/v1/errors")[0]["attributes"];
     assert_eq!(report["client.address"], "192.0.2.1");
+}
+
+#[test]
+fn reports_of_a_url_with_an_empty_query_have_no_query() {
+    let request = Request::builder()
+        .uri("/users/7?")
+        .header("host", "shop.test")
+        .body(())
+        .unwrap();
+
+    let transport = send_request(|_| report_and_answer(200), request);
+
+    let attributes = &transport.bodies("/v1/errors")[0]["attributes"];
+    assert_eq!(attributes.get("url.query"), None);
+}
+
+#[test]
+fn the_scope_changes_of_the_inner_call_stay_in_the_request() {
+    let transport = run(|| {
+        let inner = service_fn(|_request: Request<()>| {
+            flareapp_core::configure_scope(|scope| scope.set_user(flareapp_core::User::new("7")));
+
+            report_and_answer(200)
+        });
+        let mut service = layer().layer(inner);
+        block_on(service.call(request())).unwrap();
+        report_error();
+    });
+
+    let reports = transport.bodies("/v1/errors");
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["attributes"]["user.id"], "7");
+    assert_eq!(reports[1]["attributes"].get("user.id"), None);
 }

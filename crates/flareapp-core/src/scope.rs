@@ -11,7 +11,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::mem;
 use std::pin::Pin;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Poll};
@@ -264,26 +263,26 @@ fn clone_entries(map: &BTreeMap<String, Value>) -> impl Iterator<Item = (String,
 /// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
-    let innermost = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten();
-
-    match innermost {
-        Some(scope) => configure_nested_scope(scope, configure),
+    match with_scope_stack(|stack| stack.last().map(Scope::settings)).flatten() {
+        Some(before) => configure_nested_scope(&before, configure),
         None => configure_app_scope(configure),
     }
 }
 
-/// Runs `configure` on `innermost`, the innermost nested scope that
-/// [`configure_scope`] took out of the stack, and puts the scope back.
+/// Runs `configure` on a copy of `before`, the settings of the innermost nested
+/// scope. Then the function applies the changes to that scope.
 ///
-/// The stack is not borrowed while `configure` runs, so `configure` can call the
-/// Flare client. What that code adds to the scope in the meantime, like a glow or a
-/// nested `configure_scope` call, is kept.
-fn configure_nested_scope<F: FnOnce(&mut Scope)>(mut innermost: Scope, configure: F) {
-    configure(&mut innermost);
+/// The scope stays on the stack while `configure` runs, and the code does not
+/// borrow the stack. So `configure` can call the Flare client, and a report
+/// that `configure` sends has the whole scope. The scope keeps the changes that
+/// other code makes in the meantime, like a glow or a nested `configure_scope`
+/// call. When `configure` panics, the scope keeps its data.
+fn configure_nested_scope<F: FnOnce(&mut Scope)>(before: &Scope, configure: F) {
+    let mut after = before.clone();
+    configure(&mut after);
     with_scope_stack(|stack| {
-        if let Some(slot) = stack.last_mut() {
-            let added_meanwhile = mem::replace(slot, innermost);
-            slot.merge(&added_meanwhile);
+        if let Some(innermost) = stack.last_mut() {
+            innermost.apply_changes(before, after);
         }
     });
 }
@@ -408,6 +407,45 @@ pin_project! {
         #[pin]
         future: F,
         scope: Option<Scope>,
+    }
+}
+
+impl<F> WithScope<F> {
+    /// Creates the future by calling `make_future` with `scope` on top of the
+    /// scope stack of the current thread.
+    ///
+    /// Use this function when the code that creates the future also runs other
+    /// code on the current thread, like the synchronous part of `Service::call`.
+    /// [`with_flare_scope`](ScopeFutureExt::with_flare_scope) puts the scope on
+    /// the stack only while the future is polled. Before the first poll, a
+    /// `configure_scope`, [`glow`] or log line in that other code changes the
+    /// app-wide scope.
+    ///
+    /// The scope of the returned future keeps what `make_future` adds to the
+    /// scope. This function takes the scope off the stack when `make_future`
+    /// returns. This function also takes the scope off the stack when `make_future`
+    /// panics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flareapp_core::{Scope, User, WithScope};
+    ///
+    /// let future = WithScope::build(Scope::default(), || {
+    ///     // This change goes to the scope of the future, not to the app-wide scope.
+    ///     flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
+    ///
+    ///     async { /* handle the request */ }
+    /// });
+    /// ```
+    pub fn build<M: FnOnce() -> F>(scope: Scope, make_future: M) -> Self {
+        with_scope_stack(|stack| stack.push(scope));
+        let mut scope = None;
+        let restore = RestoreScopeOnDrop { scope: &mut scope };
+        let future = make_future();
+        drop(restore);
+
+        Self { future, scope }
     }
 }
 
@@ -861,6 +899,109 @@ mod tests {
         scope.apply_changes(&before, Scope::default());
 
         assert!(scope.context.is_empty());
+    }
+
+    fn user_id(scope: &Scope) -> Option<&str> {
+        scope.user.as_ref().map(|user| user.id.as_str())
+    }
+
+    #[test]
+    fn the_nested_scope_is_visible_while_configure_scope_runs() {
+        let seen = with_scope(
+            |scope| scope.set_user(User::new("42")),
+            || {
+                let mut seen = None;
+                configure_scope(|scope| {
+                    scope.set_context("step", "checkout");
+                    seen = Some(current_scope());
+                });
+
+                seen
+            },
+        );
+
+        let seen = seen.unwrap();
+        assert_eq!(user_id(&seen), Some("42"));
+    }
+
+    #[test]
+    fn nested_configure_scope_calls_keep_both_changes() {
+        let inside = with_scope(
+            |_| {},
+            || {
+                configure_scope(|scope| {
+                    scope.set_context("outer", true);
+                    configure_scope(|scope| scope.set_context("inner", true));
+                });
+
+                current_scope()
+            },
+        );
+
+        assert_eq!(
+            inside.context.keys().collect::<Vec<_>>(),
+            ["inner", "outer"]
+        );
+    }
+
+    #[test]
+    fn a_panic_in_configure_scope_keeps_the_nested_scope() {
+        with_scope(
+            |scope| scope.set_user(User::new("42")),
+            || {
+                let result = std::panic::catch_unwind(|| {
+                    configure_scope(|_| panic!("boom"));
+                });
+
+                assert!(result.is_err());
+                assert_eq!(user_id(&current_scope()), Some("42"));
+            },
+        );
+    }
+
+    #[test]
+    fn build_runs_the_closure_inside_the_scope() {
+        let mut scope = Scope::default();
+        scope.set_user(User::new("42"));
+
+        let future = WithScope::build(scope, || {
+            configure_scope(|scope| scope.set_context("step", "checkout"));
+            let seen = current_scope();
+
+            async move { seen }
+        });
+        let seen = block_on(future);
+
+        assert_eq!(user_id(&seen), Some("42"));
+        assert!(current_scope().user.is_none());
+        assert!(!current_scope().context.contains_key("step"));
+    }
+
+    #[test]
+    fn build_keeps_the_changes_of_the_closure_for_the_future() {
+        let future = WithScope::build(Scope::default(), || {
+            configure_scope(|scope| scope.set_context("step", "checkout"));
+            glow("built", Level::Info, Value::Null);
+
+            async { current_scope() }
+        });
+        let seen = block_on(future);
+
+        assert_eq!(seen.context.get("step"), Some(&json!("checkout")));
+        assert_eq!(glow_names(&seen), ["built"]);
+    }
+
+    #[test]
+    fn build_removes_the_scope_when_the_closure_panics() {
+        let result = std::panic::catch_unwind(|| {
+            let mut scope = Scope::default();
+            scope.set_context("doomed", true);
+
+            WithScope::build(scope, || -> std::future::Ready<()> { panic!("boom") })
+        });
+
+        assert!(result.is_err());
+        assert!(!current_scope().context.contains_key("doomed"));
     }
 
     #[test]
