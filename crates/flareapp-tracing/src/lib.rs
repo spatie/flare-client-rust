@@ -430,11 +430,12 @@ where
         }
 
         let exceptions = capture_reports(|| line.send(&client, targets));
-        if let Some(span) = event_span.as_ref().and_then(closest_span_with_data) {
+        if !exceptions.is_empty()
+            && let Some(span) = event_span.as_ref().and_then(closest_span_with_data)
+            && let Some(data) = span.extensions_mut().get_mut::<SpanData>()
+        {
             for exception in &exceptions {
-                if let Some(data) = span.extensions_mut().get_mut::<SpanData>() {
-                    data.add_exception(exception);
-                }
+                data.add_exception(exception);
             }
         }
     }
