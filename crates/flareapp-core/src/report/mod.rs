@@ -179,8 +179,9 @@ pub struct Report {
     attributes: BTreeMap<String, Value>,
     scope: Scope,
     /// The entry point the report is filed under, set by
-    /// [`Report::resolve_entry_point`] or by the code that made the report from a
-    /// log line. Without one, the report gets the command line of the process.
+    /// [`Report::resolve_entry_point`] or by
+    /// [`LogLine::to_report`](crate::LogLine::to_report). Without one, the report
+    /// gets the command line of the process.
     pub(crate) entry_point: Option<EntryPoint>,
     application_path: Option<String>,
 }
