@@ -532,6 +532,44 @@ fn error_events_with_a_parent_put_the_exception_on_that_span() {
 }
 
 #[test]
+fn a_report_that_did_not_fit_in_a_full_queue_adds_no_exception_event() {
+    let _serial = test_support::serial();
+    let transport = FakeTransport::default();
+    let gate = GatedTransport::new(&transport);
+    let flare = flareapp_core::init(
+        flareapp_core::Config::new()
+            .api_key("secret")
+            .otlp_protocol(flareapp_core::OtlpProtocol::HttpJson)
+            .traces_sample_rate(1.0)
+            .queue_capacity(1)
+            .batch_size(1)
+            .transport(gate.clone()),
+    );
+    let client = flareapp_core::current().unwrap();
+    let subscriber = tracing_subscriber::registry().with(layer());
+
+    let id = tracing::subscriber::with_default(subscriber, || {
+        let _root = tracing::info_span!("checkout").entered();
+        // The worker thread is stuck on the first log, and the second log fills the queue.
+        client.send_log("shop", test_support::log("one"));
+        transport.wait_for_requests(1, secs(2));
+        client.send_log("shop", test_support::log("two"));
+        let id = send(payment_failed());
+        // The queue needs room for the trace of `checkout`.
+        gate.open();
+        assert!(flareapp_core::flush(secs(2)));
+
+        id
+    });
+    assert!(flareapp_core::flush(secs(2)));
+    drop(flare);
+
+    let spans = transport.spans();
+    assert_eq!(id, None);
+    assert_eq!(exception_events(span_named(&spans, "checkout")).len(), 0);
+}
+
+#[test]
 fn unhandled_reports_mark_the_span_as_failed() {
     let (span, _) = span_with_unhandled_report();
 
