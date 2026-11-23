@@ -84,7 +84,7 @@ impl Exporter {
     }
 
     /// Sends batches from `batcher`, one after the other, for as long as a batch is due.
-    pub(super) fn send_due<T: Batchable>(&self, batcher: &mut Batcher<T>, now: Instant) {
+    pub(super) fn send_due<T: Batchable>(&self, batcher: &mut Batcher<T>, mut now: Instant) {
         while batcher.next_send_at().is_some_and(|send_at| send_at <= now) {
             let (body, count) = match self.encode(batcher.batch()) {
                 Encoded::Body { body, count } => (body, count),
@@ -101,6 +101,8 @@ impl Exporter {
             };
 
             let outcome = self.send(T::SIGNAL, T::content_type(self.protocol), body);
+            // The request can take seconds. Plan the retry from the time it ended.
+            now = Instant::now();
             if let Outcome::Retry(retry_after) = outcome {
                 if batcher.schedule_retry(now, retry_after) {
                     continue;
@@ -238,9 +240,24 @@ impl Exporter {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::test_support::{FakeTransport, log as record};
     use crate::worker::batcher::{Log, Trace};
+    use crate::worker::retry::RetryPolicy;
+
+    /// A transport that takes some time and then fails.
+    #[derive(Debug)]
+    struct SlowFailure(Duration);
+
+    impl Transport for SlowFailure {
+        fn send(&self, _request: &Request) -> Result<Response, TransportError> {
+            std::thread::sleep(self.0);
+
+            Err(TransportError::new("broken"))
+        }
+    }
 
     fn log(body: &str) -> Log {
         Log {
@@ -342,5 +359,25 @@ mod tests {
             exporter().encode(&records),
             Encoded::Skip { count: 1, .. }
         ));
+    }
+
+    #[test]
+    fn plans_a_retry_from_the_end_of_a_slow_request() {
+        let config = Config::new().retry(RetryPolicy {
+            max_retries: 3,
+            base_delay: Duration::from_millis(100),
+            max_delay: Duration::from_millis(100),
+        });
+        let transport = Arc::new(SlowFailure(Duration::from_millis(300)));
+        let exporter = Exporter::new(&config, transport, "key".to_owned());
+        let mut batcher = Batcher::new(&config);
+        let started = Instant::now();
+        batcher.push(log("one"), started);
+        batcher.flush();
+
+        exporter.send_due(&mut batcher, started);
+
+        let retry_at = batcher.next_send_at().unwrap();
+        assert!(retry_at >= started + Duration::from_millis(350));
     }
 }
