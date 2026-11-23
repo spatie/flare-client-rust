@@ -206,7 +206,7 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
     });
 }
 
-/// What a span needs to know about a report to add an `exception` event for it.
+/// The data of a report that a span needs to add an `exception` event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exception {
     pub(crate) class: String,
@@ -227,18 +227,19 @@ impl From<&Report> for Exception {
 }
 
 thread_local! {
-    /// The reports that the layer waits for on this thread, or `None` when the
-    /// layer waits for none.
+    /// The reports that [`record_report`] kept on this thread, or `None` when no
+    /// capture is running on this thread.
     ///
     /// The layer sends the report of an `error!` event from inside `on_event`.
-    /// There, `tracing` hands out no subscriber to nested calls such as
-    /// [`Span::current`]. So [`record_report`] cannot find a span, and it keeps
-    /// the report here instead. See [`capture_reports`].
+    /// In that place, `tracing` gives no subscriber to nested calls such as
+    /// [`Span::current`]. So [`record_report`] cannot find a span. [`record_report`] stores the
+    /// report in this value, and the layer adds the report to the span later.
+    /// See [`capture_reports`].
     static CAPTURED: RefCell<Option<Vec<Exception>>> = const { RefCell::new(None) };
 }
 
-/// Puts back the previous value of [`CAPTURED`] when it is dropped, also when the
-/// code in between panics.
+/// Restores the previous value of [`CAPTURED`] when the guard is dropped. The
+/// restore also happens when the code in between panics.
 struct CaptureGuard(Option<Vec<Exception>>);
 
 impl Drop for CaptureGuard {
@@ -247,10 +248,12 @@ impl Drop for CaptureGuard {
     }
 }
 
-/// Runs `f` with the reports that [`capture_reports`] keeps on this thread.
+/// Runs `f` with the value of [`CAPTURED`] on this thread.
+///
 /// Returns `None` when the thread is shutting down and [`CAPTURED`] is already
-/// gone. A layer callback must not panic, so this function does not use
-/// `LocalKey::with`, which panics in that case.
+/// gone. Returns `None` also when another call on this thread already borrows
+/// [`CAPTURED`]. A layer callback must not panic, so this function does not use
+/// `LocalKey::with`, which panics when the thread-local value is gone.
 fn with_captured<R, F: FnOnce(&mut Option<Vec<Exception>>) -> R>(f: F) -> Option<R> {
     CAPTURED
         .try_with(|captured| {
@@ -263,11 +266,13 @@ fn with_captured<R, F: FnOnce(&mut Option<Vec<Exception>>) -> R>(f: F) -> Option
         .flatten()
 }
 
-/// Runs `f`, and returns the reports that code made on this thread while `f` ran.
+/// Runs `f` and returns the reports that `f` made on this thread.
 ///
-/// [`record_report`] does not add these reports to a span. The caller does that,
-/// because the caller knows which span owns them. A nested call is safe: it
-/// takes the reports of its own `f`, and the outer call sees none of them.
+/// While `f` runs, [`record_report`] does not add the reports to a span. The caller
+/// adds them, because the caller knows which span owns the reports.
+///
+/// A nested call is safe. The inner call returns the reports of its own `f`. The
+/// outer call does not see these reports.
 pub(crate) fn capture_reports<F: FnOnce()>(f: F) -> Vec<Exception> {
     let previous = with_captured(|captured| captured.replace(Vec::new())).flatten();
     let guard = CaptureGuard(previous);
@@ -284,7 +289,9 @@ pub(crate) fn capture_reports<F: FnOnce()>(f: F) -> Vec<Exception> {
 /// [`layer`](crate::layer) registers this function with
 /// `flareapp_core::set_report_listener`.
 ///
-/// Inside [`capture_reports`], the function only keeps the report.
+/// While [`capture_reports`] runs on this thread, this function does not look for a
+/// span. This function only stores the report, and the caller of [`capture_reports`] adds the
+/// report to the span.
 pub(crate) fn record_report(report: &Report) {
     let mut exception = Some(Exception::from(report));
     with_captured(|captured| {

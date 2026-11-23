@@ -471,15 +471,15 @@ fn exception_events_have_the_report_id() {
     );
 }
 
-/// Logs an `error!` event with `report_errors` on. Returns the spans and the
-/// reports Flare got.
+/// Runs `work` with a layer that reports `error!` events. Returns the spans and
+/// the error reports that Flare received.
 fn error_event_in_spans<W: FnOnce()>(work: W) -> (Vec<Value>, Vec<Value>) {
     let recorder = run_sampled(1.0, layer().report_errors(true), work);
 
     (recorder.spans(), recorder.bodies("/v1/errors"))
 }
 
-/// Returns the `exception` events of `span`.
+/// Returns the events of `span` that have the type `exception`.
 fn exception_events(span: &Value) -> Vec<&Value> {
     span["events"]
         .as_array()

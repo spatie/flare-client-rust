@@ -52,12 +52,15 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
 /// Returns the start address and the size of a loaded binary, as Flare needs them.
 ///
 /// Flare symbolicates a frame with `instruction address - image address`. On Windows,
-/// that must be the offset from the module base. The library crate gives the address
-/// of the first code section instead, usually 4 KiB above the module base. So on
-/// Windows, this function starts the image at the module base (`bias`) and makes it
-/// larger by the same amount, so that it ends at the same address.
+/// the image address must be the module base. The `findshlibs` crate gives the
+/// address of the first code section instead. That address is usually 4 KiB above
+/// the module base.
 ///
-/// On other platforms, the load address is already right.
+/// On Windows, this function moves the start of the image down to the module base
+/// (`bias`). The size grows by the same amount, so the image ends at the same address.
+///
+/// On other platforms, the load address is already correct, and this function
+/// returns the load address and the size unchanged.
 fn image_range(load_addr: usize, bias: usize, size: usize, windows: bool) -> (usize, usize) {
     if !windows {
         return (load_addr, size);
