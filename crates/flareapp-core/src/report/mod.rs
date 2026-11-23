@@ -428,11 +428,21 @@ pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
 /// Returns the exception class for an error: its Rust type name.
 ///
+/// References do not count. `&T` implements [`Error`] when `T` does, so
+/// `report_error(&error)` can make the type `&T` or `&&T`. This function removes
+/// every leading `&` and `&mut`, so the same error always gets the same class.
+///
 /// A `dyn Error` has no type name at runtime. In that case, this function uses
 /// the name at the start of the `Debug` output, like [`erased_exception_class`]
 /// does.
 fn exception_class<E: Error + ?Sized>(error: &E) -> String {
-    let type_name = type_name::<E>();
+    let mut type_name = type_name::<E>();
+    while let Some(inner) = type_name
+        .strip_prefix("&mut ")
+        .or_else(|| type_name.strip_prefix('&'))
+    {
+        type_name = inner;
+    }
 
     if !type_name.starts_with("dyn ") {
         return type_name.to_owned();
@@ -514,6 +524,45 @@ mod tests {
             exception_class(&OrderFailed { order_id: 7 }),
             "flareapp_core::report::tests::OrderFailed"
         );
+    }
+
+    #[test]
+    fn a_reference_to_an_error_has_the_class_of_the_error() {
+        let error = OrderFailed { order_id: 7 };
+
+        assert_eq!(exception_class(&&error), exception_class(&error));
+        assert_eq!(exception_class(&&&error), exception_class(&error));
+    }
+
+    #[test]
+    fn a_mutable_reference_to_an_error_has_the_class_of_the_error() {
+        impl Error for &mut OrderFailed {}
+
+        let mut error = OrderFailed { order_id: 7 };
+        let expected = exception_class(&error);
+        let by_mut = &mut error;
+
+        assert_eq!(exception_class(&by_mut), expected);
+    }
+
+    #[test]
+    fn a_reference_to_a_dyn_error_has_the_debug_name() {
+        let error: &dyn Error = &OrderFailed { order_id: 7 };
+
+        assert_eq!(exception_class(&error), "OrderFailed");
+    }
+
+    #[test]
+    fn from_error_ignores_the_references_around_the_error() {
+        let error = OrderFailed { order_id: 7 };
+        let as_dyn: &dyn Error = &error;
+
+        let by_value = Report::from_error(&error, Location::caller());
+        let by_reference = Report::from_error(&&error, Location::caller());
+        let by_dyn = Report::from_error(&as_dyn, Location::caller());
+
+        assert_eq!(by_reference.exception_class(), by_value.exception_class());
+        assert_eq!(by_dyn.exception_class(), "OrderFailed");
     }
 
     #[test]
