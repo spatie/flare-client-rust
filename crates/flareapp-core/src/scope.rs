@@ -11,7 +11,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::mem;
 use std::pin::Pin;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Poll};
@@ -264,26 +263,26 @@ fn clone_entries(map: &BTreeMap<String, Value>) -> impl Iterator<Item = (String,
 /// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
-    let innermost = with_scope_stack(|stack| stack.last_mut().map(mem::take)).flatten();
-
-    match innermost {
-        Some(scope) => configure_nested_scope(scope, configure),
+    match with_scope_stack(|stack| stack.last().map(Scope::settings)).flatten() {
+        Some(before) => configure_nested_scope(before, configure),
         None => configure_app_scope(configure),
     }
 }
 
-/// Runs `configure` on `innermost`, the innermost nested scope that
-/// [`configure_scope`] took out of the stack, and puts the scope back.
+/// Runs `configure` on a copy of the settings of the innermost nested scope,
+/// `before`, and then applies the changes to that scope.
 ///
-/// The stack is not borrowed while `configure` runs, so `configure` can call the
-/// Flare client. What that code adds to the scope in the meantime, like a glow or a
-/// nested `configure_scope` call, is kept.
-fn configure_nested_scope<F: FnOnce(&mut Scope)>(mut innermost: Scope, configure: F) {
-    configure(&mut innermost);
+/// The scope stays on the stack, and the stack is not borrowed while `configure`
+/// runs. So `configure` can call the Flare client, and the report sees the whole
+/// scope. Changes that other code makes in the meantime, like a glow or a nested
+/// `configure_scope` call, are kept. When `configure` panics, the scope keeps its
+/// data.
+fn configure_nested_scope<F: FnOnce(&mut Scope)>(before: Scope, configure: F) {
+    let mut after = before.clone();
+    configure(&mut after);
     with_scope_stack(|stack| {
-        if let Some(slot) = stack.last_mut() {
-            let added_meanwhile = mem::replace(slot, innermost);
-            slot.merge(&added_meanwhile);
+        if let Some(innermost) = stack.last_mut() {
+            innermost.apply_changes(&before, after);
         }
     });
 }
@@ -861,6 +860,64 @@ mod tests {
         scope.apply_changes(&before, Scope::default());
 
         assert!(scope.context.is_empty());
+    }
+
+    fn user_id(scope: &Scope) -> Option<&str> {
+        scope.user.as_ref().map(|user| user.id.as_str())
+    }
+
+    #[test]
+    fn the_nested_scope_is_visible_while_configure_scope_runs() {
+        let seen = with_scope(
+            |scope| scope.set_user(User::new("42")),
+            || {
+                let mut seen = None;
+                configure_scope(|scope| {
+                    scope.set_context("step", "checkout");
+                    seen = Some(current_scope());
+                });
+
+                seen
+            },
+        );
+
+        let seen = seen.unwrap();
+        assert_eq!(user_id(&seen), Some("42"));
+    }
+
+    #[test]
+    fn nested_configure_scope_calls_keep_both_changes() {
+        let inside = with_scope(
+            |_| {},
+            || {
+                configure_scope(|scope| {
+                    scope.set_context("outer", true);
+                    configure_scope(|scope| scope.set_context("inner", true));
+                });
+
+                current_scope()
+            },
+        );
+
+        assert_eq!(
+            inside.context.keys().collect::<Vec<_>>(),
+            ["inner", "outer"]
+        );
+    }
+
+    #[test]
+    fn a_panic_in_configure_scope_keeps_the_nested_scope() {
+        with_scope(
+            |scope| scope.set_user(User::new("42")),
+            || {
+                let result = std::panic::catch_unwind(|| {
+                    configure_scope(|_| panic!("boom"));
+                });
+
+                assert!(result.is_err());
+                assert_eq!(user_id(&current_scope()), Some("42"));
+            },
+        );
     }
 
     #[test]
