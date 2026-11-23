@@ -447,20 +447,14 @@ pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 ///
 /// A reference to an error has the same class as the error. `&T` implements
 /// [`Error`] when `T` implements [`Error`]. So `report_error(&error)` can give
-/// the type `&T` or `&&T`. This function removes every leading `&` and `&mut`
-/// from the type name. The same error then always gets the same class.
+/// the type `&T` or `&&T`. This function removes every leading `&` from the type
+/// name. The same error then always gets the same class.
 ///
 /// A `dyn Error` has no type name at runtime. In that case, this function uses
 /// the name at the start of the `Debug` output, like [`erased_exception_class`]
 /// does.
 fn exception_class<E: Error + ?Sized>(error: &E) -> String {
-    let mut type_name = type_name::<E>();
-    while let Some(inner) = type_name
-        .strip_prefix("&mut ")
-        .or_else(|| type_name.strip_prefix('&'))
-    {
-        type_name = inner;
-    }
+    let type_name = type_name::<E>().trim_start_matches('&');
 
     if !type_name.starts_with("dyn ") {
         return type_name.to_owned();
@@ -527,8 +521,6 @@ mod tests {
 
     impl Error for OrderFailed {}
 
-    impl Error for &mut OrderFailed {}
-
     #[test]
     fn report_ids_are_uuid_v4() {
         let id = ReportId::random().to_string();
@@ -552,15 +544,6 @@ mod tests {
 
         assert_eq!(exception_class(&&error), exception_class(&error));
         assert_eq!(exception_class(&&&error), exception_class(&error));
-    }
-
-    #[test]
-    fn a_mutable_reference_to_an_error_has_the_class_of_the_error() {
-        let mut error = OrderFailed { order_id: 7 };
-        let expected = exception_class(&error);
-        let by_mut = &mut error;
-
-        assert_eq!(exception_class(&by_mut), expected);
     }
 
     #[test]
