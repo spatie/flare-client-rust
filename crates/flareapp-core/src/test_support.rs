@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::panic::Location;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -135,6 +136,43 @@ impl Transport for FakeTransport {
             Some(Err(error)) => Err(TransportError::new(error)),
             None => Ok(Response::new(201)),
         }
+    }
+}
+
+/// A transport that holds each request until [`GatedTransport::open`] runs.
+///
+/// The [`FakeTransport`] inside stores each request first, and then this
+/// transport waits. Tests use this transport to keep the worker thread busy, so
+/// that the queue fills up.
+#[derive(Debug, Clone)]
+pub struct GatedTransport {
+    inner: FakeTransport,
+    open: Arc<AtomicBool>,
+}
+
+impl GatedTransport {
+    /// Creates a closed gate in front of `inner`.
+    pub fn new(inner: &FakeTransport) -> Self {
+        Self {
+            inner: inner.clone(),
+            open: Arc::default(),
+        }
+    }
+
+    /// Lets every request through, also the request that waits now.
+    pub fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Transport for GatedTransport {
+    fn send(&self, request: &Request) -> Result<Response, TransportError> {
+        let response = self.inner.send(request);
+        while !self.open.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        response
     }
 }
 

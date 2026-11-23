@@ -537,7 +537,9 @@ mod tests {
 
     use super::*;
     use crate::config::OtlpProtocol;
-    use crate::test_support::{FakeTransport, json, json_attribute, log, serial, span};
+    use crate::test_support::{
+        FakeTransport, GatedTransport, json, json_attribute, log, serial, span,
+    };
     use crate::transport::{Request, Response, Signal, Transport, TransportError};
     use crate::worker::RetryPolicy;
 
@@ -918,35 +920,13 @@ mod tests {
         assert_eq!(transport.requests()[1].signal, Signal::Errors);
     }
 
-    /// Wraps a [`FakeTransport`] and holds every request until `open` is set.
-    #[derive(Debug, Clone)]
-    struct GatedTransport {
-        inner: FakeTransport,
-        open: Arc<AtomicBool>,
-    }
-
-    impl Transport for GatedTransport {
-        fn send(&self, request: &Request) -> Result<Response, TransportError> {
-            let response = self.inner.send(request);
-            while !self.open.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(1));
-            }
-
-            response
-        }
-    }
-
     #[test]
     fn a_report_waits_for_room_in_a_full_queue() {
         let transport = FakeTransport::default();
-        let open = Arc::new(AtomicBool::new(false));
-        let gated = GatedTransport {
-            inner: transport.clone(),
-            open: Arc::clone(&open),
-        };
+        let gate = GatedTransport::new(&transport);
         let client = Client::start(
             config(&transport)
-                .transport(gated)
+                .transport(gate.clone())
                 .queue_capacity(1)
                 .batch_size(1),
         )
@@ -959,7 +939,7 @@ mod tests {
 
         let opener = thread::spawn(move || {
             thread::sleep(Duration::from_millis(50));
-            open.store(true, Ordering::SeqCst);
+            gate.open();
         });
         let id = client.send_report_and_wait(report());
         opener.join().unwrap();
@@ -976,14 +956,10 @@ mod tests {
     #[test]
     fn a_report_that_did_not_fit_in_a_full_queue_has_no_id() {
         let transport = FakeTransport::default();
-        let open = Arc::new(AtomicBool::new(false));
-        let gated = GatedTransport {
-            inner: transport.clone(),
-            open: Arc::clone(&open),
-        };
+        let gate = GatedTransport::new(&transport);
         let client = Client::start(
             config(&transport)
-                .transport(gated)
+                .transport(gate.clone())
                 .queue_capacity(1)
                 .batch_size(1),
         )
@@ -993,7 +969,7 @@ mod tests {
         client.send_log("shop", log("two"));
 
         let id = client.send_report(report());
-        open.store(true, Ordering::SeqCst);
+        gate.open();
 
         assert_eq!(id, None);
     }
@@ -1001,12 +977,9 @@ mod tests {
     #[test]
     fn reports_go_before_logs_that_wait() {
         let transport = FakeTransport::default();
-        let open = Arc::new(AtomicBool::new(false));
-        let gated = GatedTransport {
-            inner: transport.clone(),
-            open: Arc::clone(&open),
-        };
-        let client = Client::start(config(&transport).transport(gated).batch_size(10)).unwrap();
+        let gate = GatedTransport::new(&transport);
+        let client =
+            Client::start(config(&transport).transport(gate.clone()).batch_size(10)).unwrap();
 
         // The worker thread is stuck on the first report while logs and a second
         // report queue up behind it.
@@ -1016,7 +989,7 @@ mod tests {
             client.send_log("shop", log(&index.to_string()));
         }
         client.send_report(report());
-        open.store(true, Ordering::SeqCst);
+        gate.open();
 
         assert!(client.flush(WAIT));
         let signals: Vec<Signal> = transport
