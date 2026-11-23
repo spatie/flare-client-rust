@@ -43,7 +43,7 @@ const FLARE_CRATES: &[&str] = &[
 /// `Config::app_crate` sets, is application code.
 #[doc(hidden)]
 pub fn is_application_file(file: &Path, app_crates: &[String]) -> bool {
-    let crate_name = crate_folder(file).map(|folder| folder.replace('-', "_"));
+    let crate_name = file_crate_name(file);
     if crate_name.as_deref().is_some_and(is_flare_crate) {
         return false;
     }
@@ -110,11 +110,17 @@ fn is_in_standard_library(parts: &[&str]) -> bool {
     })
 }
 
-/// Returns the name of the crate folder that `file` is in, without the version,
-/// like `tokio` for `…/registry/src/index/tokio-1.54.1/src/runtime/park.rs`. Not
-/// part of the public API.
+/// Returns the name of the crate that `file` belongs to, with `-` written as `_`
+/// like in a path in code: `md_5` for `…/registry/src/index/md-5-0.10.6/src/lib.rs`.
+/// Not part of the public API.
 #[doc(hidden)]
-pub fn crate_folder(file: &Path) -> Option<&str> {
+pub fn file_crate_name(file: &Path) -> Option<String> {
+    crate_folder(file).map(|folder| folder.replace('-', "_"))
+}
+
+/// Returns the name of the crate folder that `file` is in, without the version,
+/// like `tokio` for `…/registry/src/index/tokio-1.54.1/src/runtime/park.rs`.
+fn crate_folder(file: &Path) -> Option<&str> {
     // From the end, `find` stops after the last `src`, so `next` returns the folder
     // above it.
     let mut parts = file.iter().rev().filter_map(OsStr::to_str);

@@ -54,7 +54,7 @@ pub use scope::{
 };
 #[doc(hidden)]
 pub use source_path::{
-    crate_folder, is_application_file, is_dependency, is_flare_crate, workspace_root,
+    file_crate_name, is_application_file, is_dependency, is_flare_crate, workspace_root,
 };
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 
