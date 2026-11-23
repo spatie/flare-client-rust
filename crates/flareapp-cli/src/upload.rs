@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, anyhow, bail};
 use debugid::DebugId;
@@ -45,12 +45,17 @@ const MAX_FILES_PER_REQUEST: usize = 100;
 const MAX_DEBUG_IDS_PER_FILE: usize = 32;
 
 /// How long to wait before each new try of a request that failed for a temporary
-/// reason. Three retries, like the SDK.
+/// reason. Three retries, like the SDK. A `Retry-After` header on a 429 or 503
+/// answer replaces the wait for that try.
 const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(4),
 ];
+
+/// The longest wait that a `Retry-After` header can ask for. A longer request
+/// waits this long, so a deploy is never held up for minutes.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// The zstd level of the compressed copies. Level 3, the default of zstd, makes
 /// debug files 4 to 5 times smaller in a fraction of a second. Higher levels gain
@@ -444,7 +449,7 @@ fn put_with_retries<A: Api>(
 
     retry(api, || {
         match api.put_file(&target.upload_url, source, size) {
-            Ok(status) => attempt_from_status(status, (), |()| {
+            Ok(status) => attempt_from_status(status, (), None, |()| {
                 anyhow!(
                     "the storage refused the upload of {path} with status {status}. Run the upload again"
                 )
@@ -477,8 +482,9 @@ enum Attempt<T> {
     /// The request worked.
     Done(T),
     /// The request failed for a reason that a later try can fix, like a server
-    /// error.
-    Temporary(String),
+    /// error. Holds the reason, and how long the server asked to wait with a
+    /// `Retry-After` header.
+    Temporary(String, Option<Duration>),
 }
 
 /// How a request ended after all its tries.
@@ -507,7 +513,9 @@ impl<T> Reply<T> {
 /// temporary failure.
 ///
 /// The first try runs at once. Each retry first waits for its delay from
-/// [`RETRY_DELAYS`], so the last try does not wait after it fails.
+/// [`RETRY_DELAYS`], so the last try does not wait after it fails. When the
+/// failed try has a `Retry-After` wait, that wait replaces the delay. It is at
+/// most [`MAX_RETRY_AFTER`].
 ///
 /// # Errors
 ///
@@ -522,13 +530,17 @@ where
         if let Attempt::Done(_) = attempt {
             break;
         }
+        let delay = match &attempt {
+            Attempt::Temporary(_, Some(retry_after)) => (*retry_after).min(MAX_RETRY_AFTER),
+            _ => delay,
+        };
         thread::sleep(api.retry_delay(delay));
         attempt = request()?;
     }
 
     Ok(match attempt {
         Attempt::Done(value) => Reply::Done(value),
-        Attempt::Temporary(reason) => Reply::Unreachable(reason),
+        Attempt::Temporary(reason, _) => Reply::Unreachable(reason),
     })
 }
 
@@ -543,9 +555,13 @@ fn post<A: Api, B: Serialize>(api: &A, path: &str, body: &B) -> anyhow::Result<R
     let body = serde_json::to_vec(body)?;
 
     let reply = retry(api, || match api.post(path, &body) {
-        Ok(response) => attempt_from_status(response.status, response, |response| {
-            anyhow!("Flare refused the request: {}", refusal(&response))
-        }),
+        Ok(response) => {
+            let retry_after = response.retry_after;
+
+            attempt_from_status(response.status, response, retry_after, |response| {
+                anyhow!("Flare refused the request: {}", refusal(&response))
+            })
+        }
         Err(error) => attempt_from_error(error, "cannot send the request to Flare"),
     })?;
 
@@ -553,7 +569,8 @@ fn post<A: Api, B: Serialize>(api: &A, path: &str, body: &B) -> anyhow::Result<R
 }
 
 /// Turns the status of an answer into one try. A 2xx status gives `value`, and a
-/// status that a later try can fix is temporary.
+/// status that a later try can fix is temporary. `retry_after` is the wait that
+/// the server asked for. Only a 429 or 503 status keeps it.
 ///
 /// # Errors
 ///
@@ -562,12 +579,15 @@ fn post<A: Api, B: Serialize>(api: &A, path: &str, body: &B) -> anyhow::Result<R
 fn attempt_from_status<T>(
     status: u16,
     value: T,
+    retry_after: Option<Duration>,
     refused: impl FnOnce(T) -> anyhow::Error,
 ) -> anyhow::Result<Attempt<T>> {
     if is_success(status) {
         Ok(Attempt::Done(value))
     } else if is_temporary(status) {
-        Ok(Attempt::Temporary(format!("status {status}")))
+        let retry_after = retry_after.filter(|_| matches!(status, 429 | 503));
+
+        Ok(Attempt::Temporary(format!("status {status}"), retry_after))
     } else {
         Err(refused(value))
     }
@@ -584,7 +604,7 @@ where
     C: fmt::Display + Send + Sync + 'static,
 {
     if is_temporary_error(&error) {
-        Ok(Attempt::Temporary(format!("{error:#}")))
+        Ok(Attempt::Temporary(format!("{error:#}"), None))
     } else {
         Err(error.context(context))
     }
@@ -638,6 +658,23 @@ fn refusal(response: &HttpResponse) -> String {
 pub(crate) struct HttpResponse {
     pub(crate) status: u16,
     pub(crate) body: String,
+    /// The wait from the `Retry-After` header, when the answer has a valid one.
+    pub(crate) retry_after: Option<Duration>,
+}
+
+/// Turns the value of a `Retry-After` header into a wait. The value is a number
+/// of seconds or an HTTP date. Returns `None` for any other value. A date in the
+/// past means no wait.
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+
+    let date = httpdate::parse_http_date(value).ok()?;
+
+    Some(date.duration_since(SystemTime::now()).unwrap_or_default())
 }
 
 /// The HTTP requests of an upload. Tests replace it with a fake.
@@ -704,9 +741,16 @@ impl Api for UreqApi {
             .header("content-type", "application/json")
             .send(body)?;
 
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_retry_after);
+
         Ok(HttpResponse {
             status: response.status().as_u16(),
             body: response.body_mut().read_to_string()?,
+            retry_after,
         })
     }
 
