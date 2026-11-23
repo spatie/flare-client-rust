@@ -39,10 +39,12 @@ thread_local! {
     /// capture is running on this thread.
     ///
     /// The layer sends the report of an `error!` event from inside `on_event`.
-    /// In that place, `tracing` gives no subscriber to nested calls such as
-    /// [`Span::current`]. So [`record_report`] cannot find a span. [`record_report`] stores the
-    /// report in this value, and the layer adds the report to the span later.
-    /// See [`capture_reports`].
+    /// In that place, [`Span::current`] does not return the span of the event.
+    /// With a subscriber from `with_default`, [`Span::current`] returns no span.
+    /// With a global subscriber, [`Span::current`] can return the current span of
+    /// the thread, and not the parent of the event. So [`record_report`] stores the
+    /// report in this value, and the layer adds the report to the span of the
+    /// event later. See [`capture_reports`].
     static CAPTURED: RefCell<Option<Vec<Exception>>> = const { RefCell::new(None) };
 }
 
@@ -97,9 +99,9 @@ pub(crate) fn capture_reports<F: FnOnce()>(f: F) -> Vec<Exception> {
 /// [`layer`](crate::layer) registers this function with
 /// `flareapp_core::set_report_listener`.
 ///
-/// While [`capture_reports`] runs on this thread, this function does not look for a
-/// span. This function only stores the report, and the caller of [`capture_reports`] adds the
-/// report to the span.
+/// While [`capture_reports`] runs on this thread, this function does not look for
+/// a span. This function only stores the report, and the caller of
+/// [`capture_reports`] adds the report to the span.
 pub(crate) fn record_report(report: &Report) {
     let mut exception = Some(Exception::from(report));
     with_captured(|captured| {
