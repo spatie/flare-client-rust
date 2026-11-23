@@ -112,7 +112,7 @@ fn is_in_standard_library(parts: &[&str]) -> bool {
 
 /// Returns the name of the crate that `file` belongs to, with `-` written as `_`
 /// like in a path in code: `md_5` for `…/registry/src/index/md-5-0.10.6/src/lib.rs`.
-/// Not part of the public API.
+/// This function is not part of the public API.
 #[doc(hidden)]
 pub fn file_crate_name(file: &Path) -> Option<String> {
     crate_folder(file).map(|folder| folder.replace('-', "_"))

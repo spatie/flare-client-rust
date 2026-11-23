@@ -235,9 +235,9 @@ impl FlareLayer {
         *metadata.level() <= self.spans
     }
 
-    /// Returns `span`, or its closest parent span that is part of a trace. This
-    /// span can lack data when tracing was off as it started, so it differs from
-    /// [`closest_span_with_data`].
+    /// Returns `span`, or its closest parent span that is part of a trace. The
+    /// returned span can lack data when tracing was off as the span started. So
+    /// this function differs from [`closest_span_with_data`].
     fn closest_traced<'a, S>(&self, span: &SpanRef<'a, S>) -> Option<SpanRef<'a, S>>
     where
         S: Subscriber + for<'lookup> LookupSpan<'lookup>,
@@ -286,8 +286,8 @@ where
             return;
         };
 
-        // The level decides here, not the data: a traced ancestor without data keeps
-        // its children out of traces, see below.
+        // The level decides here, not the data. A traced ancestor without data
+        // keeps its children out of traces, as the code below shows.
         let traced_ancestor = span
             .scope()
             .skip(1)

@@ -173,9 +173,9 @@ impl LogLine {
     }
 
     /// Sets [`LogLine::entry_point`] to the result of `search_spans`, which finds
-    /// the entry point of the closest `tracing` span around the line. Does not
-    /// run `search_spans` when a nested scope has an entry point, because that
-    /// entry point wins over every span.
+    /// the entry point of the closest `tracing` span around the line. This function
+    /// does not call `search_spans` when a nested scope has an entry point,
+    /// because that entry point wins over every span.
     ///
     /// Integrations call this function on the thread that made the line, for a
     /// line that they send as a log record or as a report.
@@ -220,7 +220,7 @@ impl LogLine {
 
     /// Turns the line into an OTLP log record, with the trace context, the source
     /// location, the thread name and the entry point of the work. Only the tests
-    /// call this function, because [`LogLine::send`] moves the line instead.
+    /// call this function. [`LogLine::send`] moves the line into the record instead.
     #[cfg(test)]
     fn to_log_record(&self) -> LogRecord {
         self.clone().into_log_record()

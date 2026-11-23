@@ -525,8 +525,8 @@ pub(crate) fn has_nested_entry_point() -> bool {
 
 /// Returns the entry point of the innermost nested scope that has one.
 ///
-/// Resolving an entry point reads it first, because a nested scope wins over
-/// every span and the app-wide scope.
+/// The function that resolves an entry point calls this function first, because a
+/// nested scope wins over every span and the app-wide scope.
 pub(crate) fn nested_entry_point() -> Option<EntryPoint> {
     with_scope_stack(|stack| {
         stack

@@ -338,8 +338,8 @@ impl Report {
     }
 
     /// Decides which entry point the report is filed under, in the order of the
-    /// [`EntryPoint`] docs. Keeps the entry point that a log line already
-    /// resolved.
+    /// [`EntryPoint`] docs. This function keeps the entry point that a log
+    /// line already resolved.
     ///
     /// Call this function on the thread that made the report, because the nested
     /// scopes and the `tracing` spans belong to that thread. The merged scope from

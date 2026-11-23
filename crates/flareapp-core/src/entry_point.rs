@@ -7,7 +7,7 @@
 //!
 //! The docs of [`EntryPoint`] list the four places that an entry point comes
 //! from, and their order. [`resolve_entry_point`] applies that order, and all code
-//! that resolves an entry point calls it. The `tracing` integration stores the entry
+//! that resolves an entry point calls [`resolve_entry_point`]. The `tracing` integration stores the entry
 //! point of a span as a [`SpanEntryPoint`].
 
 use tracing_subscriber::Registry;
@@ -314,12 +314,12 @@ pub fn current_span_entry_point() -> Option<EntryPoint> {
 /// the app-wide scope, and else the command line of the process.
 ///
 /// `search_spans` returns the entry point of the closest `tracing` span that has
-/// one. It only runs when no nested scope has an entry point, because a nested
-/// scope wins over every span.
+/// one. This function only calls `search_spans` when no nested scope has an entry
+/// point, because a nested scope wins over every span.
 ///
 /// Call this function on the thread that made the work, because the nested scopes
-/// belong to that thread. The Flare integrations use this function. It is not
-/// part of the public API.
+/// belong to that thread. The Flare integrations use this function. The function
+/// is not part of the public API.
 pub fn resolve_entry_point<F>(search_spans: F) -> EntryPoint
 where
     F: FnOnce() -> Option<EntryPoint>,
