@@ -218,17 +218,17 @@ impl LogLine {
         }
     }
 
-    /// Turns the line into an OTLP log record, with the trace context, the source
-    /// location, the thread name and the entry point of the work. Only the tests
-    /// call this function. [`LogLine::send`] moves the line into the record instead.
+    /// Turns a copy of the line into an OTLP log record. Only the tests call this
+    /// function. [`LogLine::send`] moves the line into the record instead.
     #[cfg(test)]
     fn to_log_record(&self) -> LogRecord {
         self.clone().into_log_record()
     }
 
-    /// Turns the line into an OTLP log record, like [`LogLine::to_log_record`].
-    /// This function moves the message, the fields, the file and the entry point
-    /// into the record instead of copying them.
+    /// Turns the line into an OTLP log record, with the trace context, the source
+    /// location, the thread name and the entry point of the work. This function
+    /// moves the message, the fields, the file and the entry point into the record
+    /// instead of copying them.
     fn into_log_record(self) -> LogRecord {
         let mut record = LogRecord::new(self.severity, self.message);
         record.attributes = self.fields;
