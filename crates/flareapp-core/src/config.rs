@@ -180,7 +180,9 @@ impl Config {
     /// blank URL is ignored, so the endpoint stays as it was.
     pub fn endpoint<S: Into<String>>(mut self, endpoint: S) -> Self {
         if let Some(endpoint) = non_blank(&endpoint.into()) {
-            self.endpoint = endpoint.trim_end_matches('/').to_owned();
+            endpoint
+                .trim_end_matches('/')
+                .clone_into(&mut self.endpoint);
         }
 
         self
@@ -650,11 +652,9 @@ mod tests {
 
     #[test]
     fn valid_variables_give_no_warnings() {
-        assert!(
-            from([("FLARE_TRACES_SAMPLE_RATE", "0.5")])
-                .warnings
-                .is_empty()
-        );
+        let config = from([("FLARE_TRACES_SAMPLE_RATE", "0.5")]);
+
+        assert_eq!(config.warnings.len(), 0);
     }
 
     #[test]
