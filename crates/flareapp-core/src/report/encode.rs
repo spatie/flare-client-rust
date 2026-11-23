@@ -318,6 +318,7 @@ mod tests {
     use flareapp_otlp::KeyValue;
 
     use super::*;
+    use crate::entry_point::resolve_entry_point;
     use crate::report::{ResolveFrames, StackTrace};
     use crate::scope::{Breadcrumb, Glow, Scope, User};
     use crate::test_support::{global_entry_point, serial};
@@ -526,8 +527,9 @@ mod tests {
         let _serial = serial();
         let _global = global_entry_point(EntryPoint::cli("my-app worker"));
         let mut report = report();
-        report.set_span_entry_point(Some(EntryPoint::queue("send-invoice")));
-        report.resolve_entry_point();
+        report.entry_point = Some(resolve_entry_point(|| {
+            Some(EntryPoint::queue("send-invoice"))
+        }));
 
         let attributes = &encode(report)["attributes"];
 

@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io;
-use std::mem;
 use std::panic::{self, AssertUnwindSafe, Location};
 use std::slice;
 use std::sync::Arc;
@@ -22,23 +21,6 @@ use crate::entry_point::{EntryPoint, current_span_entry_point, resolve_entry_poi
 use crate::level::Level;
 use crate::scope::Scope;
 use crate::source_path;
-
-/// Records whether the code that made the report already searched the `tracing`
-/// spans for an entry point.
-///
-/// The `tracing` and `log` integrations search when they capture a log line. That
-/// search can find no span on purpose, for example for an event with
-/// `parent: None`. A report from such a line must not search the current span
-/// again. A report that app code makes has not searched yet.
-#[derive(Debug, Clone)]
-enum SpanLookup {
-    /// No code searched the spans yet. [`Report::resolve_entry_point`] searches
-    /// the spans around the current code.
-    NotSearched,
-    /// A logging integration searched the spans around a log line. `None` means
-    /// that no span around the line has an entry point.
-    Searched(Option<EntryPoint>),
-}
 
 /// The id of one report, a random UUID. Flare calls it the tracking UUID.
 ///
@@ -196,12 +178,9 @@ pub struct Report {
     context: BTreeMap<String, Value>,
     attributes: BTreeMap<String, Value>,
     scope: Scope,
-    /// What the code that made the report knows about the entry point of the
-    /// closest `tracing` span around it.
-    span_lookup: SpanLookup,
     /// The entry point the report is filed under, set by
-    /// [`Report::resolve_entry_point`]. Without one, the report gets the command
-    /// line of the process.
+    /// [`Report::resolve_entry_point`] or by the code that made the report from a
+    /// log line. Without one, the report gets the command line of the process.
     pub(crate) entry_point: Option<EntryPoint>,
     application_path: Option<String>,
 }
@@ -252,7 +231,6 @@ impl Report {
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
-            span_lookup: SpanLookup::NotSearched,
             entry_point: None,
             application_path: None,
         }
@@ -360,7 +338,8 @@ impl Report {
     }
 
     /// Decides which entry point the report is filed under, in the order of the
-    /// [`EntryPoint`] docs.
+    /// [`EntryPoint`] docs. Keeps the entry point that a log line already
+    /// resolved.
     ///
     /// Call this function on the thread that made the report, because the nested
     /// scopes and the `tracing` spans belong to that thread. The merged scope from
@@ -368,18 +347,9 @@ impl Report {
     /// spans and the app-wide scope comes after them, but the merged scope mixes
     /// the two.
     pub(crate) fn resolve_entry_point(&mut self) {
-        let span = match mem::replace(&mut self.span_lookup, SpanLookup::NotSearched) {
-            SpanLookup::Searched(span) => span,
-            SpanLookup::NotSearched => current_span_entry_point(),
-        };
-        self.entry_point = Some(resolve_entry_point(span));
-    }
-
-    /// Records the entry point that a logging integration found in the spans
-    /// around a log line. `None` means that no span around the line has an entry
-    /// point. [`Report::resolve_entry_point`] then does not search the spans again.
-    pub(crate) fn set_span_entry_point(&mut self, entry_point: Option<EntryPoint>) {
-        self.span_lookup = SpanLookup::Searched(entry_point);
+        if self.entry_point.is_none() {
+            self.entry_point = Some(resolve_entry_point(current_span_entry_point));
+        }
     }
 
     /// Turns the captured stack trace into frames, and returns the report that

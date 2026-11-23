@@ -512,57 +512,22 @@ pub(crate) fn current_scope() -> Scope {
     scope
 }
 
-/// The entry points of the nested scopes and of the app-wide scope, in two
-/// fields. A `tracing` span comes between the two in the order of the
-/// [`EntryPoint`] docs, so the caller needs both.
-#[derive(Debug, Default)]
-pub(crate) struct ScopeEntryPoints {
-    /// The entry point of the innermost nested scope that has one.
-    pub(crate) nested: Option<EntryPoint>,
-    /// The entry point of the app-wide scope. [`scope_entry_points`] reads this
-    /// entry point only when `nested` is `None`, because `nested` wins.
-    pub(crate) global: Option<EntryPoint>,
-}
-
-/// Returns the entry points of the nested scopes and the app-wide scope.
-///
-/// This clones only the entry points, not the whole scope like [`current_scope`],
-/// so it is cheap enough for every log line.
-pub(crate) fn scope_entry_points() -> ScopeEntryPoints {
-    let nested = nested_entry_point();
-    if nested.is_some() {
-        return ScopeEntryPoints {
-            nested,
-            global: None,
-        };
-    }
-
-    ScopeEntryPoints {
-        nested: None,
-        global: read_app_scope().entry_point.clone(),
-    }
+/// Returns the entry point of the app-wide scope.
+pub(crate) fn app_entry_point() -> Option<EntryPoint> {
+    read_app_scope().entry_point.clone()
 }
 
 /// Returns `true` when a nested scope on this thread has an entry point. This
 /// function does not clone the entry point.
-///
-/// A nested entry point wins over any `tracing` span, so callers can skip the
-/// search through the spans.
-///
-/// Used by the Flare integrations. Not part of the public API.
-#[doc(hidden)]
-pub fn has_nested_entry_point() -> bool {
+pub(crate) fn has_nested_entry_point() -> bool {
     with_scope_stack(|stack| stack.iter().any(|scope| scope.entry_point.is_some())).unwrap_or(false)
 }
 
 /// Returns the entry point of the innermost nested scope that has one.
 ///
-/// The `tracing` layer reads this entry point each time a root span exits,
-/// because the nested scope is usually gone when the root span closes.
-///
-/// Used by the Flare integrations. Not part of the public API.
-#[doc(hidden)]
-pub fn nested_entry_point() -> Option<EntryPoint> {
+/// Resolving an entry point reads it first, because a nested scope wins over
+/// every span and the app-wide scope.
+pub(crate) fn nested_entry_point() -> Option<EntryPoint> {
     with_scope_stack(|stack| {
         stack
             .iter()
@@ -803,7 +768,7 @@ mod tests {
                     configure_scope(|scope| scope.set_entry_point(entry_point.clone()));
                 });
 
-                scope_entry_points().nested
+                nested_entry_point()
             },
         );
 
@@ -833,10 +798,10 @@ mod tests {
         let (between, inside) = with_scope(
             |scope| scope.set_entry_point(outer.clone()),
             || {
-                let between = with_scope(|_| {}, || scope_entry_points().nested);
+                let between = with_scope(|_| {}, nested_entry_point);
                 let inside = with_scope(
                     |scope| scope.set_entry_point(inner.clone()),
-                    || scope_entry_points().nested,
+                    nested_entry_point,
                 );
 
                 (between, inside)
@@ -1013,9 +978,6 @@ mod tests {
             configure_scope(|scope| scope.set_entry_point(EntryPoint::queue("send-invoice")));
         });
 
-        assert_eq!(
-            scope_entry_points().global,
-            Some(EntryPoint::queue("send-invoice"))
-        );
+        assert_eq!(app_entry_point(), Some(EntryPoint::queue("send-invoice")));
     }
 }

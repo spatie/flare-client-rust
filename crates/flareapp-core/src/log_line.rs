@@ -18,12 +18,12 @@ use serde_json::{Value, json};
 use flareapp_otlp::{KeyValue, LogRecord, Severity, SpanId, TraceId};
 
 use crate::client::Client;
-use crate::entry_point::EntryPoint;
+use crate::entry_point::{EntryPoint, resolve_entry_point};
 use crate::level::Level;
 use crate::report::{
     FALLBACK_EXCEPTION_CLASS, Frame, Report, erased_exception_class, fields_to_json,
 };
-use crate::scope::{add_log_breadcrumb, scope_entry_points};
+use crate::scope::{add_log_breadcrumb, has_nested_entry_point};
 use crate::source_path::is_application_file;
 
 /// The trace and span a log line belongs to.
@@ -141,8 +141,8 @@ pub struct LogLine {
     /// again, because the current span can differ from the span of the line, for
     /// example for an event with `parent: None`. An integration can leave this
     /// field `None` when a nested scope has an entry point, because that entry
-    /// point wins over every span. `flareapp_core::has_nested_entry_point` checks
-    /// for a nested entry point.
+    /// point wins over every span. [`LogLine::search_entry_point`] sets this field
+    /// and skips the search in that case.
     pub entry_point: Option<EntryPoint>,
     /// The error the line logs, like the `error` field of a `tracing` event. When
     /// the line is sent as an error report, the report shows this error instead of
@@ -169,6 +169,22 @@ impl LogLine {
             trace: None,
             entry_point: None,
             error: None,
+        }
+    }
+
+    /// Sets [`LogLine::entry_point`] to the result of `search_spans`, which finds
+    /// the entry point of the closest `tracing` span around the line. Does not
+    /// run `search_spans` when a nested scope has an entry point, because that
+    /// entry point wins over every span.
+    ///
+    /// Integrations call this function on the thread that made the line, for a
+    /// line that they send as a log record or as a report.
+    pub fn search_entry_point<F>(&mut self, search_spans: F)
+    where
+        F: FnOnce() -> Option<EntryPoint>,
+    {
+        if !has_nested_entry_point() {
+            self.entry_point = search_spans();
         }
     }
 
@@ -238,12 +254,8 @@ impl LogLine {
         }
         // Flare lists a log under the handler of its entry point, like the route
         // `GET /users/{id}`.
-        let scope = scope_entry_points();
-        let entry_point =
-            EntryPoint::pick(scope.nested, self.entry_point.map(Cow::Owned), scope.global);
         record.attributes.extend(
-            entry_point
-                .into_owned()
+            resolve_entry_point(|| self.entry_point)
                 .into_attributes()
                 .into_iter()
                 .map(|(key, value)| KeyValue::new(key, value)),
@@ -286,7 +298,7 @@ impl LogLine {
         if !context.is_empty() {
             report.set_context("log", Value::Object(context.into_iter().collect()));
         }
-        report.set_span_entry_point(self.entry_point.clone());
+        report.entry_point = Some(resolve_entry_point(|| self.entry_point.clone()));
 
         report
     }

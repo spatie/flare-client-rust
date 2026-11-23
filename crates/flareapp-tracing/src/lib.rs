@@ -369,12 +369,9 @@ where
 
         // The nested scope of the request usually ends before the root span
         // closes. So the entry point that `on_exit` kept comes first.
-        let entry_point = data
-            .take_nested_entry_point()
-            .or_else(flareapp_core::nested_entry_point)
-            .unwrap_or_else(|| {
-                flareapp_core::resolve_entry_point(entry_spans::closest_entry_point(&span))
-            });
+        let entry_point = data.take_nested_entry_point().unwrap_or_else(|| {
+            flareapp_core::resolve_entry_point(|| entry_spans::closest_entry_point(&span))
+        });
         data.finish(Some(&entry_point));
 
         if let Some(client) = flareapp_core::current() {
@@ -414,13 +411,13 @@ where
         };
 
         let mut line = log_line(event, targets.report);
-        // Breadcrumbs and span events do not carry an entry point. When a nested
-        // scope has an entry point, that entry point wins, so the layer skips the
-        // walk up the spans. See the docs of `LogLine::entry_point`.
-        if (targets.log || targets.report) && !flareapp_core::has_nested_entry_point() {
-            line.entry_point = event_span
-                .as_ref()
-                .and_then(entry_spans::closest_entry_point);
+        // Breadcrumbs and span events do not carry an entry point.
+        if targets.log || targets.report {
+            line.search_entry_point(|| {
+                event_span
+                    .as_ref()
+                    .and_then(entry_spans::closest_entry_point)
+            });
         }
 
         // `update_span` releases the lock of the span before the report below runs
