@@ -21,8 +21,12 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
     let mut images = Vec::new();
 
     TargetSharedLibrary::each(|library| {
-        let start = library.actual_load_addr().0;
-        let size = library.len();
+        let (start, size) = image_range(
+            library.actual_load_addr().0,
+            library.virtual_memory_bias().0,
+            library.len(),
+            cfg!(windows),
+        );
 
         // An address before `start` wraps around to a huge number, so it does not match.
         if !addresses
@@ -43,6 +47,23 @@ pub fn debug_images(addresses: &[usize]) -> Vec<DebugImage> {
     });
 
     images
+}
+
+/// Returns the start address and the size of a loaded binary, as Flare needs them.
+///
+/// Flare symbolicates a frame with `instruction address - image address`. On Windows,
+/// that must be the offset from the module base. The library crate gives the address
+/// of the first code section instead, usually 4 KiB above the module base. So on
+/// Windows, this function starts the image at the module base (`bias`) and makes it
+/// larger by the same amount, so that it ends at the same address.
+///
+/// On other platforms, the load address is already right.
+fn image_range(load_addr: usize, bias: usize, size: usize, windows: bool) -> (usize, usize) {
+    if !windows {
+        return (load_addr, size);
+    }
+
+    (bias, size.saturating_add(load_addr.saturating_sub(bias)))
 }
 
 /// Returns the path of a loaded binary, or `None` when the path is empty.
@@ -146,6 +167,29 @@ mod tests {
             code_file(OsStr::new("/usr/lib/libc.so.6")).as_deref(),
             Some("/usr/lib/libc.so.6")
         );
+    }
+
+    #[test]
+    fn outside_windows_the_load_address_is_the_image_start() {
+        assert_eq!(
+            image_range(0x7ff6_0000_1000, 0x7ff6_0000_0000, 0x5000, false),
+            (0x7ff6_0000_1000, 0x5000)
+        );
+    }
+
+    #[test]
+    fn on_windows_the_module_base_is_the_image_start() {
+        assert_eq!(
+            image_range(0x7ff6_0000_1000, 0x7ff6_0000_0000, 0x5000, true),
+            (0x7ff6_0000_0000, 0x6000)
+        );
+    }
+
+    #[test]
+    fn on_windows_the_image_ends_at_the_same_address() {
+        let (start, size) = image_range(0x7ff6_0000_1000, 0x7ff6_0000_0000, 0x5000, true);
+
+        assert_eq!(start + size, 0x7ff6_0000_1000 + 0x5000);
     }
 
     #[test]
