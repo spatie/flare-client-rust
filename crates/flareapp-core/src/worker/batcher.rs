@@ -252,7 +252,10 @@ impl<T> Batcher<T> {
             .is_some_and(|waiting| waiting.retry.is_some());
 
         self.is_flushed(mark)
-            || (retry_planned && self.next_send_at().is_some_and(|send_at| send_at >= deadline))
+            || (retry_planned
+                && self
+                    .next_send_at()
+                    .is_some_and(|send_at| send_at >= deadline))
     }
 
     /// Returns when the next batch can be sent, or `None` when nothing waits.
@@ -262,9 +265,9 @@ impl<T> Batcher<T> {
         let waiting = self.waiting.as_ref()?;
 
         if let Some(retry) = &waiting.retry {
-            let allowed_at = self
-                .last_attempt
-                .map_or(retry.not_before, |attempt| later(attempt, self.min_interval));
+            let allowed_at = self.last_attempt.map_or(retry.not_before, |attempt| {
+                later(attempt, self.min_interval)
+            });
 
             return Some(retry.not_before.max(allowed_at));
         }

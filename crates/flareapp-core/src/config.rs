@@ -3,7 +3,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::debug::flare_debug;
 use crate::dotenv::DotenvFile;
 use crate::report::Report;
 use crate::transport::Transport;
@@ -88,6 +87,12 @@ pub struct Config {
     pub(crate) traces_sample_rate: f64,
     pub(crate) censor_client_ips: bool,
     pub(crate) framework: Option<(String, Option<String>)>,
+    /// Problems found while reading the environment and the `.env` file. [`init`]
+    /// prints them when debug is on at that time, so `.debug(true)` in code also
+    /// shows them.
+    ///
+    /// [`init`]: crate::init
+    pub(crate) warnings: Vec<String>,
 }
 
 impl Config {
@@ -118,14 +123,12 @@ impl Config {
     /// reads, and the `.env` file. Tests pass their own `lookup`, so they do not
     /// change the real environment.
     fn from_sources<F: Fn(&str) -> Option<String>>(lookup: F, dotenv: &DotenvFile) -> Self {
-        let config =
+        let mut config =
             Self::defaults().with_environment(|name| lookup(name).or_else(|| dotenv.get(name)));
         if let Some(error) = dotenv.error() {
-            flare_debug!(
-                config.debug,
-                WARN,
+            config.warnings.push(format!(
                 "the .env file has an error, Flare ignored the rest of it: {error}"
-            );
+            ));
         }
 
         config
@@ -155,6 +158,7 @@ impl Config {
             traces_sample_rate: 0.0,
             censor_client_ips: false,
             framework: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -424,29 +428,23 @@ impl Config {
         if let Some(endpoint) = lookup("FLARE_ENDPOINT") {
             self = self.endpoint(endpoint);
         }
-        // Read `FLARE_DEBUG` before the variables below, because their warnings only
-        // print when debug is on.
         if let Some(debug) = lookup("FLARE_DEBUG") {
             self.debug = matches!(debug.trim(), "true" | "1");
         }
         if let Some(name) = lookup("OTEL_EXPORTER_OTLP_PROTOCOL") {
             match OtlpProtocol::from_name(&name) {
                 Some(protocol) => self.otlp_protocol = protocol,
-                None => flare_debug!(
-                    self.debug,
-                    WARN,
+                None => self.warnings.push(format!(
                     "OTEL_EXPORTER_OTLP_PROTOCOL is not http/protobuf or http/json, ignored: {name}"
-                ),
+                )),
             }
         }
         if let Some(rate) = lookup("FLARE_TRACES_SAMPLE_RATE") {
             match rate.trim().parse::<f64>() {
                 Ok(rate) => self = self.traces_sample_rate(rate),
-                Err(_) => flare_debug!(
-                    self.debug,
-                    WARN,
+                Err(_) => self.warnings.push(format!(
                     "FLARE_TRACES_SAMPLE_RATE is not a number, ignored: {rate}"
-                ),
+                )),
             }
         }
 
@@ -555,7 +553,9 @@ mod tests {
     #[test]
     fn trims_the_environment_and_ignores_a_blank_one() {
         let trimmed = Config::defaults().environment("\tproduction\n");
-        let blank = Config::defaults().environment("production").environment(" ");
+        let blank = Config::defaults()
+            .environment("production")
+            .environment(" ");
         let from_env = from([("FLARE_ENVIRONMENT", "production\n")]);
         let blank_env = from([("FLARE_ENVIRONMENT", "\n")]);
 
@@ -609,6 +609,38 @@ mod tests {
         let rate = from([("FLARE_TRACES_SAMPLE_RATE", "often")]).traces_sample_rate;
 
         assert!(rate.abs() < f64::EPSILON, "{rate}");
+    }
+
+    #[test]
+    fn keeps_warnings_when_debug_is_set_later() {
+        let config = from([
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+            ("FLARE_TRACES_SAMPLE_RATE", "often"),
+        ])
+        .debug(true);
+
+        assert_eq!(config.warnings.len(), 2, "{:?}", config.warnings);
+        assert!(config.warnings[0].contains("OTEL_EXPORTER_OTLP_PROTOCOL"));
+        assert!(config.warnings[1].contains("FLARE_TRACES_SAMPLE_RATE"));
+    }
+
+    #[test]
+    fn keeps_the_error_of_the_dotenv_file_as_a_warning() {
+        let dotenv = DotenvFile::with_error("bad line");
+
+        let config = Config::from_sources(|_| None, &dotenv).debug(true);
+
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(config.warnings[0].contains("bad line"));
+    }
+
+    #[test]
+    fn valid_variables_give_no_warnings() {
+        assert!(
+            from([("FLARE_TRACES_SAMPLE_RATE", "0.5")])
+                .warnings
+                .is_empty()
+        );
     }
 
     #[test]

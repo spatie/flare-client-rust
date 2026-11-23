@@ -427,7 +427,9 @@ pub fn active_client() -> Option<Arc<Client>> {
 ///
 /// Without an API key, the Flare client stays disabled. All functions still work,
 /// but they do nothing. With [`Config::debug`] on, this function prints why the
-/// Flare client did not start.
+/// Flare client did not start. It also prints the warnings about the environment
+/// variables and the `.env` file, because they can only be shown once the final
+/// debug setting is known.
 ///
 /// Keep the guard until your program ends. When the guard is dropped, it sends
 /// the queued data and stops the Flare client.
@@ -436,6 +438,9 @@ pub fn active_client() -> Option<Arc<Client>> {
 /// its default HTTP client before it calls this function.
 pub fn init(config: Config) -> Guard {
     let debug = config.debug;
+    for warning in &config.warnings {
+        flare_debug!(debug, WARN, "{warning}");
+    }
     let client = match Client::start(config) {
         Ok(client) => Some(Arc::new(client)),
         Err(StartError::Spawn(error)) => {

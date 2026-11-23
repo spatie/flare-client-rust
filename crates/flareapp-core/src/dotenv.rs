@@ -78,6 +78,14 @@ impl DotenvFile {
             error: None,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_error(error: &str) -> Self {
+        Self {
+            variables: Vec::new(),
+            error: Some(error.to_owned()),
+        }
+    }
 }
 
 #[cfg(all(test, feature = "dotenv"))]
