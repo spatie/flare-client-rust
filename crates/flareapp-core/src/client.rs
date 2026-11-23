@@ -173,12 +173,19 @@ impl Error for StartError {
 impl Client {
     /// Starts the worker thread and returns a client that sends to it.
     ///
+    /// With [`Config::debug`] on, this function first prints the warnings about
+    /// the environment variables and the `.env` file. The warnings also print when
+    /// the client does not start, for example without an API key.
+    ///
     /// # Errors
     ///
     /// Returns a [`StartError`] when the Flare client cannot send anything: when
     /// no API key is set, when no transport is set, or when the operating system
     /// does not start the worker thread.
     pub fn start(mut config: Config) -> Result<Self, StartError> {
+        for warning in &config.warnings {
+            flare_debug!(config.debug, WARN, "{warning}");
+        }
         let api_key = config.api_key.take().ok_or(StartError::NoApiKey)?;
         let transport = config.transport.take().ok_or(StartError::NoTransport)?;
 
@@ -488,10 +495,9 @@ pub fn active_client() -> Option<Arc<Client>> {
 /// Starts the Flare client and returns a guard that keeps it running.
 ///
 /// Without an API key, the Flare client stays disabled. All functions still work,
-/// but they do nothing. With [`Config::debug`] on, this function prints why the
-/// Flare client did not start. This function also prints the warnings about the
-/// environment variables and the `.env` file. The warnings wait for this
-/// function, because only here is the final debug setting known.
+/// but they do nothing. With [`Config::debug`] on, this function prints the
+/// warnings about the environment variables and the `.env` file, and why the Flare
+/// client did not start.
 ///
 /// Keep the guard until your program ends. When the guard is dropped, it sends
 /// the queued data and stops the Flare client.
@@ -500,9 +506,6 @@ pub fn active_client() -> Option<Arc<Client>> {
 /// its default HTTP client before it calls this function.
 pub fn init(config: Config) -> Guard {
     let debug = config.debug;
-    for warning in &config.warnings {
-        flare_debug!(debug, WARN, "{warning}");
-    }
     let client = match Client::start(config) {
         Ok(client) => Some(Arc::new(client)),
         Err(StartError::Spawn(error)) => {

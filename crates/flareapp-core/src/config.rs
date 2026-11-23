@@ -88,11 +88,11 @@ pub struct Config {
     pub(crate) censor_client_ips: bool,
     pub(crate) framework: Option<(String, Option<String>)>,
     /// Problems that the config found in the environment variables and in
-    /// the `.env` file. The function [`init`] prints these warnings when debug is
-    /// on at that time. So the warnings also print when you call `.debug(true)`
-    /// in code.
+    /// the `.env` file. [`Client::start`] prints these warnings when debug is on
+    /// at that time. So the warnings also print when you call `.debug(true)` in
+    /// code.
     ///
-    /// [`init`]: crate::init
+    /// [`Client::start`]: crate::Client::start
     pub(crate) warnings: Vec<String>,
 }
 
