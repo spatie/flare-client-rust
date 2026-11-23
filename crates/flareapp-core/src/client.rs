@@ -201,8 +201,9 @@ impl Client {
     /// Queues an error report for sending. Returns right away.
     ///
     /// Adds the current scope first, then runs the `before_send` hook. Returns the
-    /// tracking id, or `None` when the hook dropped the report, or when the queue
-    /// was full or the worker thread had stopped, so the report was not queued.
+    /// tracking id. Returns `None` when the hook dropped the report. Also returns
+    /// `None` when the queue was full or the worker thread had stopped, because
+    /// the client then did not queue the report.
     pub fn send_report(&self, report: Report) -> Option<ReportId> {
         let report = self.prepare_report(report)?;
         let id = report.id();
@@ -268,7 +269,7 @@ impl Client {
     /// When the queue is full, or the worker thread has stopped, the message is
     /// dropped. That way, a slow network never slows down the application.
     ///
-    /// Returns `true` when the message was queued.
+    /// Returns `true` when the client queued the message.
     fn send(&self, message: Message) -> bool {
         if let Err(error) = self.sender.try_send(message) {
             let error = QueueError::from(error);
@@ -427,9 +428,9 @@ pub fn active_client() -> Option<Arc<Client>> {
 ///
 /// Without an API key, the Flare client stays disabled. All functions still work,
 /// but they do nothing. With [`Config::debug`] on, this function prints why the
-/// Flare client did not start. It also prints the warnings about the environment
-/// variables and the `.env` file, because they can only be shown once the final
-/// debug setting is known.
+/// Flare client did not start. This function also prints the warnings about the
+/// environment variables and the `.env` file. The warnings wait for this
+/// function, because only here is the final debug setting known.
 ///
 /// Keep the guard until your program ends. When the guard is dropped, it sends
 /// the queued data and stops the Flare client.

@@ -17,16 +17,16 @@ pub(crate) struct DotenvFile {
 
 impl DotenvFile {
     /// Reads the `.env` file in the current folder. Returns an empty file when
-    /// there is no `.env` file.
+    /// the folder has no `.env` file.
     ///
-    /// Parent folders are not searched. A `.env` file in a parent folder could
-    /// otherwise change where the Flare client sends the API key.
+    /// This function does not search parent folders. A `.env` file in a parent
+    /// folder can change the host that receives the API key of the Flare client.
     #[cfg(feature = "dotenv")]
     pub(crate) fn find() -> Self {
         Self::in_folder(Path::new("."))
     }
 
-    /// Reads the `.env` file in `folder`, and only that file.
+    /// Reads the `.env` file in `folder`. This function reads no other file.
     #[cfg(feature = "dotenv")]
     fn in_folder(folder: &Path) -> Self {
         match dotenvy::from_path_iter(folder.join(".env")) {

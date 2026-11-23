@@ -45,16 +45,18 @@ const MAX_FILES_PER_REQUEST: usize = 100;
 const MAX_DEBUG_IDS_PER_FILE: usize = 32;
 
 /// How long to wait before each new try of a request that failed for a temporary
-/// reason. Three retries, like the SDK. A `Retry-After` header on a 429 or 503
-/// answer replaces the wait for that try.
+/// reason. The tool makes three retries, as the SDK does. When Flare answers
+/// with status 429 or 503 and a `Retry-After` header, the tool waits as long as
+/// the header says. That wait replaces the delay for that retry.
 const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(4),
 ];
 
-/// The longest wait that a `Retry-After` header can ask for. A longer request
-/// waits this long, so a deploy is never held up for minutes.
+/// The longest wait that the tool accepts from a `Retry-After` header. When the
+/// header asks for more, the tool waits this long. This limit stops a deploy
+/// from waiting for minutes.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// The zstd level of the compressed copies. Level 3, the default of zstd, makes
@@ -482,8 +484,8 @@ enum Attempt<T> {
     /// The request worked.
     Done(T),
     /// The request failed for a reason that a later try can fix, like a server
-    /// error. Holds the reason, and how long the server asked to wait with a
-    /// `Retry-After` header.
+    /// error. The value holds the reason for the failure. The value also holds the wait
+    /// that the server asked for in a `Retry-After` header, if the answer had one.
     Temporary(String, Option<Duration>),
 }
 
@@ -513,9 +515,9 @@ impl<T> Reply<T> {
 /// temporary failure.
 ///
 /// The first try runs at once. Each retry first waits for its delay from
-/// [`RETRY_DELAYS`], so the last try does not wait after it fails. When the
-/// failed try has a `Retry-After` wait, that wait replaces the delay. It is at
-/// most [`MAX_RETRY_AFTER`].
+/// [`RETRY_DELAYS`]. No wait follows the last try. When the failed try has a
+/// `Retry-After` wait, that wait replaces the delay. The wait
+/// is never longer than [`MAX_RETRY_AFTER`].
 ///
 /// # Errors
 ///
@@ -570,7 +572,8 @@ fn post<A: Api, B: Serialize>(api: &A, path: &str, body: &B) -> anyhow::Result<R
 
 /// Turns the status of an answer into one try. A 2xx status gives `value`, and a
 /// status that a later try can fix is temporary. `retry_after` is the wait that
-/// the server asked for. Only a 429 or 503 status keeps it.
+/// the server asked for. A temporary status keeps this wait only when the status
+/// is 429 or 503.
 ///
 /// # Errors
 ///
@@ -658,13 +661,14 @@ fn refusal(response: &HttpResponse) -> String {
 pub(crate) struct HttpResponse {
     pub(crate) status: u16,
     pub(crate) body: String,
-    /// The wait from the `Retry-After` header, when the answer has a valid one.
+    /// The wait from the `Retry-After` header. This is `None` when the answer has
+    /// no header, or when the header value is not valid.
     pub(crate) retry_after: Option<Duration>,
 }
 
-/// Turns the value of a `Retry-After` header into a wait. The value is a number
-/// of seconds or an HTTP date. Returns `None` for any other value. A date in the
-/// past means no wait.
+/// Turns the value of a `Retry-After` header into a wait. The value must be a
+/// number of seconds or an HTTP date. For any other value, the function returns
+/// `None`. A date in the past gives a wait of zero.
 fn parse_retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
 

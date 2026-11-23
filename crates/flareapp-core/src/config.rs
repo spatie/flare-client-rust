@@ -87,9 +87,10 @@ pub struct Config {
     pub(crate) traces_sample_rate: f64,
     pub(crate) censor_client_ips: bool,
     pub(crate) framework: Option<(String, Option<String>)>,
-    /// Problems found while reading the environment and the `.env` file. [`init`]
-    /// prints them when debug is on at that time, so `.debug(true)` in code also
-    /// shows them.
+    /// Problems that the config found in the environment variables and in
+    /// the `.env` file. The function [`init`] prints these warnings when debug is
+    /// on at that time. So the warnings also print when you call `.debug(true)`
+    /// in code.
     ///
     /// [`init`]: crate::init
     pub(crate) warnings: Vec<String>,
@@ -108,9 +109,9 @@ impl Config {
     /// | `FLARE_DEBUG` | [`Config::debug`]: `true` or `1` |
     /// | `OTEL_EXPORTER_OTLP_PROTOCOL` | [`Config::otlp_protocol`]: `http/protobuf` or `http/json` |
     ///
-    /// The `.env` file is the one in the current folder. Parent folders are not
-    /// searched. The Flare client only reads the file. It does not change the
-    /// environment of your app. This needs the `dotenv` feature of the
+    /// The `.env` file is the file in the current folder. The Flare client does
+    /// not search parent folders. The Flare client only reads the file. The Flare
+    /// client does not change the environment of your app. This feature needs the `dotenv` feature of the
     /// `flareapp` crate, which is on by default.
     ///
     /// An environment variable wins over the same variable in the `.env` file.
@@ -175,9 +176,10 @@ impl Config {
     /// Sets the URL that data is sent to. The default is `https://ingress.flareapp.io`.
     ///
     /// Logs and traces can go to any server that accepts OTLP over HTTP, for
-    /// example a local OpenTelemetry Collector on `http://localhost:4318`. Spaces
-    /// and line breaks around the URL are removed, and so is a slash at the end. A
-    /// blank URL is ignored, so the endpoint stays as it was.
+    /// example a local OpenTelemetry Collector on `http://localhost:4318`. The
+    /// config removes spaces and line breaks around the URL. The config also removes a
+    /// slash at the end. The config ignores a blank URL, so the endpoint stays
+    /// the same.
     pub fn endpoint<S: Into<String>>(mut self, endpoint: S) -> Self {
         if let Some(endpoint) = non_blank(&endpoint.into()) {
             endpoint
@@ -232,8 +234,8 @@ impl Config {
     }
 
     /// Sets the environment your application runs in, like `production` or `staging`.
-    /// Spaces and line breaks around the name are removed. A blank name removes the
-    /// environment.
+    /// The config removes spaces and line breaks around the name. A blank name
+    /// removes the environment.
     pub fn environment<S: Into<String>>(mut self, environment: S) -> Self {
         self.environment = non_blank(&environment.into()).map(str::to_owned);
 
@@ -331,9 +333,10 @@ impl Config {
         self
     }
 
-    /// Marks the frames of a crate as application code. Use the crate name as in
+    /// Marks the frames of a crate as application code. Write the crate name as in
     /// your `Cargo.toml`, like `my-billing`, or with underscores, like
-    /// `my_billing`. Both spellings work. `flareapp::config!` adds your own crate.
+    /// `my_billing`. Both spellings work. The macro `flareapp::config!` adds your
+    /// own crate.
     pub fn app_crate<S: Into<String>>(mut self, name: S) -> Self {
         self.app_crates.push(name.into().replace('-', "_"));
 
@@ -455,7 +458,7 @@ impl Config {
     }
 }
 
-/// Returns `value` without surrounding whitespace, or `None` when nothing is left.
+/// Removes the whitespace around `value`. Returns `None` when no text is left.
 fn non_blank(value: &str) -> Option<&str> {
     let value = value.trim();
 

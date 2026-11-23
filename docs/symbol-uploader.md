@@ -48,7 +48,7 @@ The API key is the private key of the project, in `FLARE_KEY`. There is no flag 
 Exit codes:
 
 - **1**: no debug files found, no `FLARE_KEY`, a request that can't be sent (like an endpoint without `https://`), or Flare refused a request (a wrong key, an expired upload, or a file that doesn't match its description). A CI job with a wrong path or key then fails, instead of passing without an upload.
-- **0 with a warning**: Flare or the storage can't be reached after 3 retries (1, 2 and 4 seconds), so an outage of Flare doesn't stop a deploy. A 5xx, 408, 429 or connection error counts as temporary. On a 429 or 503 answer from Flare, the tool waits for the `Retry-After` header instead of the usual delay, at most 60 seconds.
+- **0 with a warning**: Flare or the storage can't be reached after 3 retries (1, 2 and 4 seconds), so an outage of Flare doesn't stop a deploy. A 5xx, 408, 429 or connection error counts as temporary. When Flare answers with status 429 or 503 and a `Retry-After` header, the tool waits as long as the header says. The tool waits 60 seconds at most.
 
 ### `flareapp check <FILE>`
 

@@ -156,7 +156,7 @@ pub(super) struct Batcher<T> {
     /// When the records started to wait, and the planned retry of the current
     /// batch. `None` when no records wait.
     waiting: Option<Waiting>,
-    /// When the last request ended, whether it succeeded or failed.
+    /// When the last request ended. A request that failed also counts.
     last_attempt: Option<Instant>,
     /// How many times, and how long after, a failed batch is tried again.
     retry_policy: RetryPolicy,
@@ -314,8 +314,8 @@ impl<T> Batcher<T> {
 
     /// Plans a new try of the current batch.
     ///
-    /// `now` is the time the failed request ended. It counts as an attempt, so a
-    /// retry also keeps the minimum time between two requests.
+    /// `now` is the time that the failed request ended. This time counts as an
+    /// attempt. So a retry also keeps the minimum time between two requests.
     ///
     /// Returns `false` when no records wait, or when all retries are used up. The
     /// caller then drops the batch.

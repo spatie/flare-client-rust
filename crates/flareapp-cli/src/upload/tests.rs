@@ -33,8 +33,8 @@ impl FakeApi {
         self
     }
 
-    /// Answers the next request with `status` and a `Retry-After` header of
-    /// `seconds`.
+    /// Queues an answer with `status` and a `Retry-After` header of `seconds`.
+    /// The next request receives this answer.
     fn answer_retry_after(self, status: u16, seconds: u64) -> Self {
         self.post_answers.borrow_mut().push_back(Ok(HttpResponse {
             status,

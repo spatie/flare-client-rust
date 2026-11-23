@@ -188,9 +188,9 @@ fn wrap_body(sig: &Signature, block: &Block, krate: &Path, config: &TokenStream2
     // and skip it.
     let span = Span::mixed_site();
 
-    // The body can stay as it is when there is no return type, or when the app
-    // cannot return an `Err`. Types like `impl Termination` and `!` are not
-    // allowed in a closure or a `let`.
+    // Keep the body unchanged when the function has no return type, or when the
+    // return type cannot hold an `Err`. Rust does not allow types like
+    // `impl Termination` and `!` in a closure or in a `let`.
     let result_type = match &sig.output {
         ReturnType::Type(_, return_type) if returns_result(return_type) => Some(return_type),
         _ => None,

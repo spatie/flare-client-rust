@@ -101,7 +101,8 @@ impl Exporter {
             };
 
             let outcome = self.send(T::SIGNAL, T::content_type(self.protocol), body);
-            // The request can take seconds. Plan the retry from the time it ended.
+            // The request can take seconds. Plan the retry from the time that the
+            // request ended.
             now = Instant::now();
             if let Outcome::Retry(retry_after) = outcome {
                 if batcher.schedule_retry(now, retry_after) {
@@ -247,7 +248,7 @@ mod tests {
     use crate::worker::batcher::{Log, Trace};
     use crate::worker::retry::RetryPolicy;
 
-    /// A transport that takes some time and then fails.
+    /// A transport that waits for some time and then returns an error.
     #[derive(Debug)]
     struct SlowFailure(Duration);
 
