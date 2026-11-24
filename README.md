@@ -8,7 +8,7 @@ This repository contains the Rust client for [Flare](https://flareapp.io). It se
 
 ```toml
 [dependencies]
-flareapp = { git = "https://github.com/spatie/flare-client-rust" }
+flareapp = "0.1"
 ```
 
 Set `FLARE_KEY` to the API key of your Flare project, in the environment or in a `.env` file. Without a key, Flare is disabled.
@@ -24,7 +24,7 @@ Turn on a feature for each integration that you use: `tracing`, `log`, `tower`, 
 
 ## Documentation
 
-The documentation can be found [here](https://flareapp.io/docs/rust/getting-started/quick-start). If you rather read the crate documentation, you can read it by running `cargo doc --open --all-features` in this repository.
+The documentation can be found [here](https://flareapp.io/docs/rust/getting-started/quick-start). If you rather read the crate documentation, you can read it on [docs.rs](https://docs.rs/flareapp).
 
 ## Testing
 

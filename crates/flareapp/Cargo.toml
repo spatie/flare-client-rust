@@ -50,5 +50,8 @@ ureq = { workspace = true, optional = true }
 flareapp-core = { workspace = true, features = ["testing"] }
 flareapp-otlp.workspace = true
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true
