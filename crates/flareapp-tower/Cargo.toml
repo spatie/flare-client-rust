@@ -32,5 +32,8 @@ serde_json.workspace = true
 axum = { workspace = true, features = ["tokio"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true

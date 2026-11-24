@@ -33,5 +33,8 @@ sqlx = { workspace = true, features = ["sqlite", "postgres", "mysql", "runtime-t
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true
