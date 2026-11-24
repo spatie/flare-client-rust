@@ -18,11 +18,11 @@ use std::path::Path;
 /// remove the frames of the Flare client from the top of a stack trace. Add each
 /// new Flare crate here.
 const FLARE_CRATES: &[&str] = &[
+    "cargo_flareapp",
     "flareapp",
     "flareapp_actix",
     "flareapp_anyhow",
     "flareapp_backtrace",
-    "flareapp_cli",
     "flareapp_core",
     "flareapp_log",
     "flareapp_macros",

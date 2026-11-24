@@ -563,6 +563,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cargo-flareapp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "debugid",
+ "flareapp-backtrace",
+ "httpdate",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "symbolic-common",
+ "symbolic-debuginfo",
+ "tempfile",
+ "ureq",
+ "walkdir",
+ "zstd 0.14.4",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1149,26 +1169,6 @@ dependencies = [
  "findshlibs",
  "flareapp-core",
  "uuid",
-]
-
-[[package]]
-name = "flareapp-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "debugid",
- "flareapp-backtrace",
- "httpdate",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "symbolic-common",
- "symbolic-debuginfo",
- "tempfile",
- "ureq",
- "walkdir",
- "zstd 0.14.4",
 ]
 
 [[package]]

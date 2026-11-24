@@ -735,7 +735,7 @@ impl UreqApi {
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(Duration::from_secs(120)))
             .http_status_as_error(false)
-            .user_agent(concat!("flareapp-cli/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("cargo-flareapp/", env!("CARGO_PKG_VERSION")))
             .tls_config(tls)
             .build()
             .new_agent();
