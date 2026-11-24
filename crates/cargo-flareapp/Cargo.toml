@@ -1,6 +1,6 @@
 [package]
-name = "flareapp-cli"
-description = "Uploads the debug files of Rust builds to Flare."
+name = "cargo-flareapp"
+description = "Cargo subcommand that uploads the debug files of Rust builds to Flare."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,7 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
-categories.workspace = true
-
-[[bin]]
-name = "flareapp"
-path = "src/main.rs"
+categories = ["development-tools::cargo-plugins", "development-tools::debugging"]
 
 [dependencies]
 anyhow.workspace = true

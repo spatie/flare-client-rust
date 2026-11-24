@@ -1,4 +1,4 @@
-//! The `flareapp` command-line tool. It finds the debug files of a Rust build and
+//! The `cargo flareapp` command. It finds the debug files of a Rust build and
 //! uploads them, so Flare can resolve the stack traces of a stripped binary.
 //!
 //! See `docs/symbol-uploader.md` for the plan.
@@ -15,6 +15,8 @@ mod discover;
 mod fixture;
 mod upload;
 
+use std::env;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,7 +29,8 @@ use crate::discover::Found;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "flareapp",
+    name = "cargo-flareapp",
+    bin_name = "cargo flareapp",
     version,
     about = "Uploads the debug files of Rust builds to Flare."
 )]
@@ -60,7 +63,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
+    let args = without_cargo_argument(env::args_os().collect());
+    let result = match Cli::parse_from(args).command {
         Command::Check { file } => check(&file),
         Command::UploadDebugFiles {
             paths,
@@ -76,6 +80,18 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Removes the `flareapp` argument that Cargo adds.
+///
+/// Cargo runs `cargo flareapp check app` as `cargo-flareapp flareapp check app`.
+/// A direct run of the binary, like `cargo-flareapp check app`, has no such argument.
+fn without_cargo_argument(mut args: Vec<OsString>) -> Vec<OsString> {
+    if args.get(1).is_some_and(|arg| arg == "flareapp") {
+        args.remove(1);
+    }
+
+    args
 }
 
 fn check(path: &Path) -> anyhow::Result<()> {
@@ -174,7 +190,7 @@ fn print_planned(objects: &[DebugObject]) {
 ///
 /// Fails when `FLARE_KEY` is not set, or holds only spaces.
 fn api_key() -> anyhow::Result<String> {
-    std::env::var("FLARE_KEY")
+    env::var("FLARE_KEY")
         .ok()
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty())
@@ -189,6 +205,27 @@ mod tests {
     use crate::fixture;
 
     const DEBUG_ID: &str = "1c877035-9424-3a67-aa37-a2c7360781ed";
+
+    fn os_args(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn cargo_flareapp_removes_the_argument_that_cargo_adds() {
+        let args = os_args(&["cargo-flareapp", "flareapp", "check", "app"]);
+
+        assert_eq!(
+            without_cargo_argument(args),
+            os_args(&["cargo-flareapp", "check", "app"])
+        );
+    }
+
+    #[test]
+    fn a_direct_run_keeps_all_arguments() {
+        let args = os_args(&["cargo-flareapp", "check", "flareapp"]);
+
+        assert_eq!(without_cargo_argument(args.clone()), args);
+    }
 
     /// Runs [`print_details`] for `object` and returns what it wrote.
     fn details(object: &DebugObject) -> String {

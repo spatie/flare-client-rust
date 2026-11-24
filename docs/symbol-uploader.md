@@ -19,14 +19,14 @@ The tool lives in this workspace, because it must stay in sync with the SDK payl
 
 ## 3. Crate and binary
 
-- One new crate: `crates/flareapp-cli`, with only a binary. The tests are unit tests in the binary.
-- Proposed binary name: `flareapp`. The PHP CLI installs a binary named `flare`, so the two do not clash.
+- One new crate: `crates/cargo-flareapp`, with only a binary. The tests are unit tests in the binary.
+- Binary name: `cargo-flareapp`, a Cargo subcommand. Users run `cargo flareapp`, so nobody mistakes the tool for the PHP CLI, which installs a binary named `flare`. The binary also runs without Cargo, as `cargo-flareapp`.
 - The SDK crates do not depend on this crate. `symbolic` is too large for every app.
 - The debug ID is the contract between the SDK and this tool. Both use the string form of the `debugid` crate. A contract test checks that both read the same ID from the same binary (section 9).
 
 ## 4. Commands
 
-### `flareapp upload-debug-files [PATH]...`
+### `cargo flareapp upload-debug-files [PATH]...`
 
 `PATH` defaults to `target/release`. The command:
 
@@ -50,7 +50,7 @@ Exit codes:
 - **1**: no debug files found, no `FLARE_KEY`, a request that can't be sent (like an endpoint without `https://`), or Flare refused a request (a wrong key, an expired upload, or a file that doesn't match its description). A CI job with a wrong path or key then fails, instead of passing without an upload.
 - **0 with a warning**: Flare or the storage can't be reached after 3 retries (1, 2 and 4 seconds), so an outage of Flare doesn't stop a deploy. A 5xx, 408, 429 or connection error counts as temporary. When Flare answers with status 429 or 503 and a `Retry-After` header, the tool waits as long as the header says. The tool waits 60 seconds at most.
 
-### `flareapp check <FILE>`
+### `cargo flareapp check <FILE>`
 
 This command prints what Flare will see for one file: the format, the architecture, the debug ID, the code ID, and whether the file has symbols, debug information, unwind information and sources. It also prints warnings for the problems in section 5, like an ELF file without a build ID. It does not use the network.
 
@@ -79,7 +79,7 @@ Points that the plan depends on:
 
 ## 6. Upload protocol
 
-Done. The protocol is in "Uploading debug files" in `docs/rust-errors.md` of the Flare app, which replaces the first proposal here. Compressed uploads are in its section "Compressed uploads" (flareapp.io PR #3003). The code is in `crates/flareapp-cli/src/upload.rs`.
+Done. The protocol is in "Uploading debug files" in `docs/rust-errors.md` of the Flare app, which replaces the first proposal here. Compressed uploads are in its section "Compressed uploads" (flareapp.io PR #3003). The code is in `crates/cargo-flareapp/src/upload.rs`.
 
 1. `POST /api/debug-files/uploads` describes up to 100 files: the debug IDs of each file (a universal macOS binary has one per CPU type), its SHA-256 and its size. Flare answers with an `upload_token` and a signed `upload_url` for each file that it does not have yet, or `null`.
 2. The tool sends each missing file with one `PUT` to its `upload_url`, with `Content-Length` and no chunked body. The URL only signs the host, so the request has no API key. The file goes straight to object storage, up to 2 GiB.
@@ -132,7 +132,7 @@ A source bundle is a zip file with the source files that one debug file refers t
 
 ## 9. Testing
 
-- **Fixtures.** A small fixture crate in `crates/flareapp-cli/tests/fixtures`. CI builds it on Linux, macOS and Windows with the settings from section 5. The repo does not hold built binaries.
+- **Fixtures.** A small fixture crate in `crates/cargo-flareapp/tests/fixtures`. CI builds it on Linux, macOS and Windows with the settings from section 5. The repo does not hold built binaries.
 - **Discovery.** Tests that check which files the walk keeps and skips, and that duplicates go away.
 - **Contract.** A test that reads the debug ID of the running test binary with the SDK's reader and with this tool, and checks that both are equal. It runs on all three platforms.
 - **Upload.** Tests against a local mock server for each response: nothing missing, some files missing, a part that fails once, and an invalid key.
@@ -143,13 +143,12 @@ A source bundle is a zip file with the source files that one debug file refers t
 2. **`check` and discovery.** Done.
 3. **Upload.** Done, against Flare's routes on a local Flare. Not tested on a real Space yet.
 4. **Source bundles.**
-5. **Release.** Prebuilt binaries on GitHub releases for Linux (x86_64 and aarch64, static musl), macOS (arm64 and x86_64) and Windows (x86_64), and `cargo install flareapp-cli`. A user guide with the Cargo profile, the `RUSTFLAGS` and the `objcopy` commands per platform.
+5. **Release.** Prebuilt binaries on GitHub releases for Linux (x86_64 and aarch64, static musl), macOS (arm64 and x86_64) and Windows (x86_64), and `cargo install cargo-flareapp`. A user guide with the Cargo profile, the `RUSTFLAGS` and the `objcopy` commands per platform.
 
 The end-to-end test (upload, then a report from the stripped binary that Flare resolves) waits for the upload in milestone 3.
 
 ## 11. Open questions
 
-- The binary name: `flareapp`, or a name that says what it does, like `flare-debug-files`.
 - The token: the project key, like sourcemaps, or a separate token that can only upload.
 - The upload target: presigned object-storage URLs, or chunks through the Flare API.
 - The size limit and the retention for debug files and source bundles.

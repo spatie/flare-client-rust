@@ -27,7 +27,7 @@ set +a
 
 cd "$root"
 mkdir -p "$server"
-cli=(cargo run -q -p flareapp-cli --)
+cli=(cargo run -q -p cargo-flareapp --)
 
 echo "==> Building the release binary and its debug file"
 case "$(uname -s)" in
