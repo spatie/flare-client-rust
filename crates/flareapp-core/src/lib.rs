@@ -45,7 +45,8 @@ pub use log_line::{LogLine, LoggedError, Targets, TraceContext};
 pub use process::executable_name;
 pub use process::{command_args, command_line};
 pub use report::{
-    DebugImage, Frame, Report, ReportId, ResolveFrames, StackTrace, erased_exception_class,
+    DebugImage, Frame, Report, ReportId, ReportableError, ResolveFrames, StackTrace,
+    erased_exception_class,
 };
 #[doc(hidden)]
 pub use scope::with_nested_entry_point;

@@ -18,7 +18,7 @@
 use std::error::Error;
 use std::fmt::Debug;
 
-use flareapp_core::Report;
+use flareapp_core::{Report, ReportableError};
 
 /// The error that `main` returned.
 #[derive(Debug)]
@@ -64,7 +64,7 @@ fn report_boxed(error: &(dyn Error + 'static)) {
 }
 
 // Step 2: types that implement `Error`.
-impl<E: Error + ?Sized> ReportMainError for &MainError<'_, E> {
+impl<E: ReportableError + ?Sized> ReportMainError for &MainError<'_, E> {
     #[track_caller]
     fn report(&self) {
         crate::report_error(self.0);
