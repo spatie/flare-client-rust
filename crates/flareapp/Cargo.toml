@@ -29,6 +29,8 @@ sqlx-mysql = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/mysql"]
 sqlx-sqlite = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/sqlite"]
 anyhow = ["backtrace", "dep:flareapp-anyhow", "dep:anyhow"]
 opentelemetry = ["dep:flareapp-opentelemetry"]
+# Needs Rust 1.99, the MSRV of Laravel for Rust.
+laravel = ["tracing", "opentelemetry", "dep:flareapp-laravel"]
 host-details = ["flareapp-core/host-details"]
 
 [dependencies]
@@ -37,6 +39,7 @@ flareapp-actix = { workspace = true, optional = true }
 flareapp-anyhow = { workspace = true, optional = true }
 flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
+flareapp-laravel = { workspace = true, optional = true }
 flareapp-log = { workspace = true, optional = true }
 flareapp-macros = { workspace = true, optional = true }
 flareapp-opentelemetry = { workspace = true, optional = true }
