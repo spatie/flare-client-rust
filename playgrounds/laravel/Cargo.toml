@@ -6,12 +6,25 @@ edition.workspace = true
 rust-version = "1.99"
 publish = false
 
+# Laravel finds the services, commands, seeders and config of an app in its
+# library crate `app`, like in a real Laravel app.
+[lib]
+name = "app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "laravel-playground"
+path = "src/main.rs"
+
 [dependencies]
 clap.workspace = true
 dotenvy.workspace = true
 flareapp = { workspace = true, features = ["laravel"] }
 laravel-rust = { workspace = true, features = ["database-sqlite"] }
 tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

@@ -1,35 +1,19 @@
-//! The routes that query the database. Each query becomes a query span in the
-//! trace of its request.
+//! The API routes, under `/api`. They query the database, so each query becomes a
+//! query span in the trace of its request.
 
 use laravel::db;
-use laravel::routing::Params;
+use laravel::routing::{Params, Router};
 
-/// Creates the tables with a few rows, when the tables are new.
-pub(crate) async fn create_tables() -> laravel::Result<()> {
-    db::query!(
-        "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL)"
-    )
-    .statement()
-    .await?;
-    db::query!(
-        "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, total INTEGER NOT NULL)"
-    )
-    .statement()
-    .await?;
-    db::query!(
-        "INSERT OR IGNORE INTO users (id, name, email) VALUES (1, 'Ada Lovelace', 'ada@example.com'), (2, 'Grace Hopper', 'grace@example.com')"
-    )
-    .statement()
-    .await?;
-    db::query!("INSERT OR IGNORE INTO orders (id, user_id, total) VALUES (1, 1, 2500), (2, 1, 4200), (3, 2, 900)")
-        .statement()
-        .await?;
-
-    Ok(())
+/// Registers the API routes.
+pub fn routes(route: &mut Router) {
+    route.get("/users", index);
+    route.get("/users/{user}", show);
+    route.get("/users/{user}/orders", orders);
+    route.get("/query-error", query_error);
 }
 
 /// Lists the users, with one query.
-pub(crate) async fn index() -> laravel::Result<String> {
+async fn index() -> laravel::Result<String> {
     let users = db::query!("SELECT id, name FROM users ORDER BY id")
         .select()
         .await?;
@@ -42,7 +26,7 @@ pub(crate) async fn index() -> laravel::Result<String> {
 }
 
 /// Shows one user, with a query that binds the id from the route.
-pub(crate) async fn show(Params(id): Params<i64>) -> laravel::Result<String> {
+async fn show(Params(id): Params<i64>) -> laravel::Result<String> {
     let users = db::query!("SELECT name, email FROM users WHERE id = {id}")
         .select()
         .await?;
@@ -56,7 +40,7 @@ pub(crate) async fn show(Params(id): Params<i64>) -> laravel::Result<String> {
 }
 
 /// Shows the orders of a user, with two queries in one request.
-pub(crate) async fn orders(Params(id): Params<i64>) -> laravel::Result<String> {
+async fn orders(Params(id): Params<i64>) -> laravel::Result<String> {
     let users = db::query!("SELECT name FROM users WHERE id = {id}")
         .select()
         .await?;
@@ -75,9 +59,9 @@ pub(crate) async fn orders(Params(id): Params<i64>) -> laravel::Result<String> {
     Ok(format!("{name} has {} orders: {totals:?}", totals.len()))
 }
 
-/// Queries a table that does not exist, so the query fails and the request fails
-/// with it.
-pub(crate) async fn query_error() -> laravel::Result<String> {
+/// Queries a table that does not exist, so the query fails, and the request
+/// fails too.
+async fn query_error() -> laravel::Result<String> {
     db::query!("SELECT * FROM invoices WHERE paid = 0")
         .select()
         .await?;
