@@ -1,6 +1,6 @@
 # Publishing the crates
 
-This guide publishes the 15 crates of this workspace to crates.io. Part 1 is the first release, 0.1.0. Part 2 is every release after that. Part 3 moves the publish to GitHub Actions. Written 2026-11-24, for Cargo 1.90 and newer.
+This guide publishes the 15 crates of this workspace to crates.io. Part 1 is the first release, 0.1.0. Part 2 is every release after that. Part 3 explains the release workflow in GitHub Actions. Written 2026-11-24, for Cargo 1.90 and newer.
 
 All crates share one version number, set in `[workspace.package]` in the root `Cargo.toml`. Each release publishes all crates, also the crates without changes. The playgrounds have `publish = false` and stay out of crates.io.
 
@@ -137,57 +137,54 @@ The tool `cargo-semver-checks` finds API changes that break code of users.
 4. If the middle number changed, change the version in the installation example in `README.md`.
 5. Commit `Cargo.toml`, `Cargo.lock` and `README.md`. Open a pull request, and merge the pull request when CI passes.
 
-### 3. Publish
+### 3. Tag the release
 
-Run these commands in the root of the repository:
+Before the first tagged release, do the setup of Part 3 once.
+
+Run these commands in the root of the repository. Use the new version in the tag:
 
 ```sh
 git switch main
 git pull
-cargo publish --workspace --exclude '*-playground' --dry-run
-cargo publish --workspace --exclude '*-playground'
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
-Then do steps 1, 2 and 5 of "After the publish" in Part 1, with the new version.
+The tag starts the `Release` workflow, which publishes the crates and creates the GitHub release. Part 3 explains the workflow.
+
+When the workflow is done, do steps 1 and 2 of "After the publish" in Part 1, with the new version.
 
 ### A new crate in the workspace
 
 The first version of a new crate needs a manual publish with a token that has the scope `publish-new`. Add the crate to the publish order in this guide, and to trusted publishing in Part 3.
 
-## Part 3: publish from GitHub Actions
+## Part 3: the release workflow
 
-Trusted publishing lets a GitHub Actions workflow publish without a token in the repository secrets. The workflow asks crates.io for a token that is valid for a short time. crates.io supports trusted publishing only for crates that already exist, so do Part 1 first.
+The `Release` workflow in `.github/workflows/release.yml` runs when you push a tag that starts with `v`. The workflow does these steps:
 
-1. On crates.io, open the settings of each crate. Add a trusted publisher for GitHub with the owner `spatie`, the repository `flare-client-rust` and the workflow `release.yml`.
-2. Add `.github/workflows/release.yml`:
+1. Makes sure that the tag is `v` plus the version in `Cargo.toml`, and that the tag is on a commit of `main`.
+2. Runs `cargo publish --dry-run` for all crates.
+3. Gets a crates.io token through trusted publishing.
+4. Publishes all crates to crates.io.
+5. Creates the GitHub release. GitHub writes the release notes from the pull requests since the previous tag.
 
-   ```yaml
-   name: Release
+If a step fails, the workflow stops. The steps after the failed step do not run.
 
-   on:
-     push:
-       tags: ['v*']
+### Set up trusted publishing
 
-   jobs:
-     publish:
-       runs-on: ubuntu-latest
-       permissions:
-         contents: read
-         id-token: write
-       steps:
-         - uses: actions/checkout@v7
-         - uses: dtolnay/rust-toolchain@stable
-         - uses: rust-lang/crates-io-auth-action@v1
-           id: auth
-         - run: cargo publish --workspace --exclude '*-playground' --locked
-           env:
-             CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-   ```
+Trusted publishing lets the workflow publish without a token in the repository secrets. The workflow asks crates.io for a token that is valid for a short time. crates.io supports trusted publishing only for crates that already exist.
 
-3. From then on, step 3 of Part 2 becomes: push the tag `v<version>` on the merged commit of the release pull request.
+Do this setup once, before the first tagged release. On crates.io, open the settings of each crate. Add a trusted publisher for GitHub with these values:
+
+- Owner: `spatie`
+- Repository: `flare-client-rust`
+- Workflow: `release.yml`
+- Environment: empty
+
+crates.io trusts the workflow by its file name. If you rename `release.yml`, change the trusted publisher of each crate too.
 
 ## If something goes wrong
 
-- If a publish stops in the middle, the crates before the failure stay published. Fix the cause. Then publish the remaining crates with `cargo publish -p`, in the publish order.
+- If the workflow stops in the publish step, the crates before the failure stay published. A new run of the workflow fails, because `cargo publish` stops at a version that is already on crates.io. Fix the cause. Then, with a token, publish the remaining crates with `cargo publish -p`, in the publish order. Then create the GitHub release with `gh release create v<version> --verify-tag --generate-notes`.
 - If a release has a bug, publish a new version with the fix. To stop new projects from using the bad version, run `cargo yank --version <version> <crate>`. Existing `Cargo.lock` files keep the version. `cargo yank --undo` reverses a yank.
 - If you published a crate with a wrong name, you can delete the crate in its settings on crates.io in the first 72 hours.
