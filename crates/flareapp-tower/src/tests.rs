@@ -89,7 +89,9 @@ fn request_span(status: u16) -> Value {
 fn reports_get_the_request_data() {
     let attributes = report_attributes();
 
-    insta::assert_json_snapshot!(test_support::request_data(&attributes));
+    let request_data = test_support::request_data(&attributes);
+
+    insta::assert_snapshot!(test_support::snapshot_json(&request_data));
 }
 
 /// Returns the URL that the middleware reads from a request to `/users/7` with

@@ -376,7 +376,7 @@ mod tests {
             *value = json!(placeholder);
         }
 
-        insta::assert_json_snapshot!(json);
+        insta::assert_snapshot!(crate::test_support::snapshot_json(&json));
     }
 
     #[test]

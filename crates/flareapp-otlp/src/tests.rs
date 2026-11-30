@@ -219,18 +219,28 @@ fn huge_unsigned_numbers_become_text() {
     );
 }
 
+/// Returns `value` as pretty JSON with sorted keys, for a snapshot.
+///
+/// `snapshot_json` in the test support of `flareapp-core` does the same, but this
+/// crate cannot use `flareapp-core`. The comment there explains why.
+fn snapshot_json(mut value: serde_json::Value) -> String {
+    value.sort_all_objects();
+
+    serde_json::to_string_pretty(&value).unwrap()
+}
+
 #[test]
 fn traces_match_the_snapshot() {
     let value: serde_json::Value = serde_json::from_slice(&encoded_traces()).unwrap();
 
-    insta::assert_json_snapshot!(value);
+    insta::assert_snapshot!(snapshot_json(value));
 }
 
 #[test]
 fn logs_match_the_snapshot() {
     let value: serde_json::Value = serde_json::from_slice(&encoded_logs()).unwrap();
 
-    insta::assert_json_snapshot!(value);
+    insta::assert_snapshot!(snapshot_json(value));
 }
 
 #[test]
