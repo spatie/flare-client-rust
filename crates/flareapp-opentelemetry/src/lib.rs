@@ -44,8 +44,8 @@
 //!
 //! # Logs and error reports
 //!
-//! Creating a [`FlareSpanProcessor`] makes the OpenTelemetry spans the spans of
-//! Flare. Log lines of the `tracing` integration of Flare then get their trace
+//! A tracer provider that gets a [`FlareSpanProcessor`] makes the OpenTelemetry
+//! spans the spans of Flare. Log lines of the `tracing` integration of Flare then get their trace
 //! from the current OpenTelemetry span, and an error report becomes an
 //! `exception` event on that span. The `tracing` integration makes no spans of
 //! its own, because two span pipelines send each trace twice.
@@ -66,6 +66,7 @@ use std::time::{Duration, Instant};
 
 use opentelemetry::Context;
 use opentelemetry::trace::Span as _;
+use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::trace::{
     Sampler, SdkTracerProvider, Span as SdkSpan, SpanData, SpanProcessor,
@@ -132,11 +133,10 @@ impl FlareSpanProcessor {
     /// Creates a processor that waits 10 seconds for open spans. See
     /// [`FlareSpanProcessor::wait_for_open_spans`].
     ///
-    /// This function also makes the OpenTelemetry spans the spans of Flare. See
+    /// A processor does nothing until a tracer provider gets the processor. From
+    /// then on, the OpenTelemetry spans are the spans of Flare. See
     /// [logs and error reports](crate#logs-and-error-reports).
     pub fn new() -> Self {
-        context::register();
-
         Self {
             traces: Mutex::new(Traces::default()),
             wait_for_open_spans: DEFAULT_WAIT_FOR_OPEN_SPANS,
@@ -231,6 +231,12 @@ impl SpanProcessor for FlareSpanProcessor {
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         self.flush(timeout)
     }
+
+    // The tracer provider calls this function once, when the provider is built
+    // with the processor. Only then do the OpenTelemetry spans reach Flare.
+    fn set_resource(&mut self, _resource: &Resource) {
+        context::register();
+    }
 }
 
 /// Queues each trace on the Flare client, which sends the spans of a trace in one
@@ -245,5 +251,19 @@ fn send(traces: Vec<Vec<Span>>) {
 
     for spans in traces {
         client.send_trace(spans);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No unit test of this crate builds a tracer provider, so the span source of
+    // the process stays empty here.
+    #[test]
+    fn a_processor_without_a_provider_does_not_own_the_spans() {
+        let _processor = FlareSpanProcessor::new();
+
+        assert!(flareapp_core::span_source().is_none());
     }
 }
