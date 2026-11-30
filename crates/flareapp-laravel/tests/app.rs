@@ -4,6 +4,11 @@
 //! Installing the logger of Laravel sets the subscriber of the process. So this
 //! file is its own test binary, with one test.
 
+#![expect(
+    clippy::indexing_slicing,
+    reason = "a missing item in a report is a clear failure in a test"
+)]
+
 use std::time::Duration;
 
 use laravel::Application;
@@ -63,6 +68,8 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         .replace_env(Env::from_iter([
             ("APP_ENV", "staging"),
             ("LOG_LEVEL", "warn"),
+            ("DB_CONNECTION", "sqlite"),
+            ("DATABASE_URL", "sqlite::memory:"),
         ]))
         .with_providers(|providers| {
             providers.add(FlareServiceProvider::new(config));
@@ -77,6 +84,11 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
                     "reported"
                 });
                 route.get("/panic", broken_card_reader);
+                route.get("/answer", async || {
+                    let rows = laravel::db::query!("SELECT 42 AS answer").select().await?;
+
+                    Ok::<_, laravel::Error>(format!("{} rows", rows.len()))
+                });
             });
         })
         .with_commands(|commands, _| {
@@ -88,16 +100,23 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     app.get("/fail").await.assert_status(500);
     app.get("/report").await.assert_ok();
     app.get("/panic").await.assert_status(500);
+    app.get("/answer").await.assert_ok();
     app.command("import").await.assert_successful();
 
     // Stopping the logger shuts the tracer provider down, which flushes Flare.
     drop(logs);
     flareapp_core::flush(Duration::from_secs(2));
 
-    let reports = transport.bodies("/v1/errors");
+    assert_reports(&transport.bodies("/v1/errors"));
+    assert_spans(&transport.spans());
+}
+
+/// Checks the reports of the failed request, the call of `laravel::report()`
+/// and the panic.
+fn assert_reports(reports: &[Value]) {
     assert_eq!(reports.len(), 3, "{reports:#?}");
 
-    let failed = report(&reports, "the refund gateway timed out");
+    let failed = report(reports, "the refund gateway timed out");
     assert_eq!(failed["exceptionClass"], "laravel::error::Message");
     assert_eq!(failed["handled"], false);
     assert!(
@@ -116,7 +135,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         "staging"
     );
 
-    let reported = report(&reports, "disk full");
+    let reported = report(reports, "disk full");
     assert_eq!(reported["handled"], true, "{reported:#?}");
     assert!(
         reported["exceptionClass"]
@@ -125,7 +144,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         "{reported:#?}"
     );
 
-    let panic = report(&reports, "the card reader broke");
+    let panic = report(reports, "the card reader broke");
     assert_eq!(panic["exceptionClass"], "Panic");
     assert_eq!(panic["handled"], false);
     assert!(
@@ -134,9 +153,11 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             .is_some_and(|file| file.ends_with("tests/app.rs")),
         "{panic:#?}"
     );
+}
 
-    let spans = transport.spans();
-    let request = span_named(&spans, "GET /fail");
+/// Checks the span of a request, of a query and of a command.
+fn assert_spans(spans: &[Value]) {
+    let request = span_named(spans, "GET /fail");
     assert_eq!(
         json_attribute(request, "flare.span_type"),
         Some(&string_value("request"))
@@ -150,7 +171,25 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         Some(&string_value("laravel_route"))
     );
 
-    let command = span_named(&spans, "import");
+    // Laravel replaces the literals of the SQL with `?`, and names the span after
+    // the operation, because the query reads no table.
+    let query = span_named(spans, "SELECT");
+    let answer = span_named(spans, "GET /answer");
+    assert_eq!(query["parentSpanId"], answer["spanId"]);
+    assert_eq!(
+        json_attribute(query, "flare.span_type"),
+        Some(&string_value("query"))
+    );
+    assert_eq!(
+        json_attribute(query, "db.system.name"),
+        Some(&string_value("sqlite"))
+    );
+    assert_eq!(
+        json_attribute(query, "db.query.text"),
+        Some(&string_value("SELECT ? AS answer"))
+    );
+
+    let command = span_named(spans, "import");
     assert_eq!(
         json_attribute(command, "flare.span_type"),
         Some(&string_value("command"))

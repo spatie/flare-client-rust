@@ -683,8 +683,8 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
       - The `Identify` service of Laravel is not public in the `laravel` crate. So reports have no user yet.
       - `tracing-opentelemetry` sends the target of each `tracing` span as the `target` attribute, and the place in the code as `code.*` attributes.
       - In a global middleware, the request span of Laravel is the current span. The `RequestSpan` extension of Laravel is not public.
-    - Playground: `playgrounds/laravel`, with an error, a reported error, a panic, logs and a command. A job, a scheduled task and a query need a queue driver and a database, so the playground leaves them out for now.
-    - Tests: one integration test builds an app with `Application::configure()` and the fake transport. The test covers a failed request, a call of `laravel::report()`, a panic, the request span and a command span.
+    - Playground: `playgrounds/laravel`, with an error, a reported error, a panic, logs, a command and SQLite queries. The `/users` routes run one query, a query with a bound value, and two queries in one request. `/query-error` runs a failing query. A job and a scheduled task need a queue driver, so the playground leaves them out for now.
+    - Tests: one integration test builds an app with `Application::configure()` and the fake transport. The test covers a failed request, a call of `laravel::report()`, a panic, the request span, a query span and a command span.
     - Docs: the crate docs explain the provider, the optional `#[flareapp::main]`, and the limits.
     - Asks for Laravel, outside this repo:
       1. Make the backtrace of an `Error` public, and capture the backtrace when a reporter is registered. Today Laravel captures a backtrace only when `APP_DEBUG` is on. Until then, a report has one frame and no call path. The same is true for panics.

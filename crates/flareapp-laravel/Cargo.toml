@@ -29,6 +29,7 @@ tracing-subscriber = { workspace = true, features = ["registry"] }
 [dev-dependencies]
 clap.workspace = true
 flareapp-core = { workspace = true, features = ["testing"] }
+laravel-rust = { workspace = true, features = ["opentelemetry", "database-sqlite"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

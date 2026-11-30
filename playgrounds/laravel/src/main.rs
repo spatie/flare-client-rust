@@ -3,6 +3,11 @@
 //! Start the server with `cargo run -p laravel-playground -- serve`. Each route
 //! tries one feature of the Flare client. `cargo run -p laravel-playground --
 //! import` runs a command, which Flare lists under Commands.
+//!
+//! The `/users` routes query a SQLite database. Without `DATABASE_URL`, the
+//! database is a file in the temporary folder of the system.
+
+mod users;
 
 use std::process::ExitCode;
 
@@ -48,6 +53,10 @@ fn routes(route: &mut Router) {
 
         "Logged two lines"
     });
+    route.get("/users", users::index);
+    route.get("/users/{user}", users::show);
+    route.get("/users/{user}/orders", users::orders);
+    route.get("/query-error", users::query_error);
 }
 
 #[expect(clippy::panic, reason = "the route tries a panic")]
@@ -61,7 +70,16 @@ fn main() -> ExitCode {
 
     let config = flareapp::config!().traces_sample_rate(1.0).debug(true);
 
-    laravel::Application::configure()
+    let mut app = laravel::Application::configure();
+    if std::env::var_os("DATABASE_URL").is_none() {
+        let path = std::env::temp_dir().join("flare-laravel-playground.sqlite");
+        app = app.with_env("DB_CONNECTION", "sqlite").with_env(
+            "DATABASE_URL",
+            format!("sqlite://{}?mode=rwc", path.display()),
+        );
+    }
+
+    app.booted(|_| users::create_tables())
         .with_providers(|providers| {
             providers.add(flareapp::laravel::provider(config).send_logs(tracing::Level::INFO));
         })
