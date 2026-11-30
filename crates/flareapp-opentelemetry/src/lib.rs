@@ -42,6 +42,14 @@
 //! provider flushes or shuts down. Flushing or shutting down the provider also
 //! flushes the Flare client, so the waiting logs and error reports go out too.
 //!
+//! # Logs and error reports
+//!
+//! Creating a [`FlareSpanProcessor`] makes the OpenTelemetry spans the spans of
+//! Flare. Log lines of the `tracing` integration of Flare then get their trace
+//! from the current OpenTelemetry span, and an error report becomes an
+//! `exception` event on that span. The `tracing` integration makes no spans of
+//! its own, because two span pipelines send each trace twice.
+//!
 //! # Flare attributes
 //!
 //! Each span gets a Flare span type, like `request` or `query`, and the first span
@@ -49,6 +57,7 @@
 //! same as in the `tracing` integration of Flare. Span events stay as they are:
 //! Flare reads the log and exception events of `tracing-opentelemetry` itself.
 
+mod context;
 mod convert;
 mod traces;
 
@@ -121,7 +130,12 @@ pub struct FlareSpanProcessor {
 impl FlareSpanProcessor {
     /// Creates a processor that waits 10 seconds for open spans. See
     /// [`FlareSpanProcessor::wait_for_open_spans`].
+    ///
+    /// This function also makes the OpenTelemetry spans the spans of Flare. See
+    /// [logs and error reports](crate#logs-and-error-reports).
     pub fn new() -> Self {
+        context::register();
+
         Self {
             traces: Mutex::new(Traces::default()),
             wait_for_open_spans: DEFAULT_WAIT_FOR_OPEN_SPANS,
