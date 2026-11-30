@@ -104,7 +104,7 @@ fn queries_on_the_pool_become_query_spans() {
         .expect("the query span has no `code.line.number` attribute");
     *line = json!({ "intValue": "[line]" });
 
-    insta::assert_json_snapshot!(attributes);
+    insta::assert_snapshot!(test_support::snapshot_json(&attributes));
 }
 
 #[test]

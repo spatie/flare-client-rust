@@ -224,6 +224,20 @@ pub fn json_attributes(item: &Value) -> Value {
     Value::Object(attributes)
 }
 
+/// Returns `value` as pretty JSON with sorted keys, for an insta snapshot.
+///
+/// Laravel for Rust turns on the `preserve_order` and `arbitrary_precision`
+/// features of `serde_json`. Cargo turns these features on for every crate in a
+/// build of the whole workspace. `insta::assert_json_snapshot!` then sees the keys
+/// in another order and each number as a struct. The JSON text of `serde_json`
+/// stays the same with both features.
+pub fn snapshot_json(value: &Value) -> String {
+    let mut value = value.clone();
+    value.sort_all_objects();
+
+    serde_json::to_string_pretty(&value).unwrap()
+}
+
 /// Returns an OTLP/JSON string value, like `{"stringValue": "GET"}`.
 pub fn string_value(text: &str) -> Value {
     json!({ "stringValue": text })
