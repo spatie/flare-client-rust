@@ -2625,6 +2625,7 @@ dependencies = [
  "dotenvy",
  "flareapp",
  "laravel-rust",
+ "tokio",
  "tracing",
 ]
 

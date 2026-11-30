@@ -687,7 +687,14 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
       - The `Identify` service of Laravel is not public in the `laravel` crate. So reports have no user yet.
       - `tracing-opentelemetry` sends the target of each `tracing` span as the `target` attribute, and the place in the code as `code.*` attributes.
       - In a global middleware, the request span of Laravel is the current span. The `RequestSpan` extension of Laravel is not public.
-    - Playground: `playgrounds/laravel`, with an error, a reported error, a panic, logs, a command and SQLite queries. The `/users` routes run one query, a query with a bound value, and two queries in one request. `/query-error` runs a failing query. A job and a scheduled task need a queue driver, so the playground leaves them out for now.
+    - Playground: `playgrounds/laravel`, laid out like a real Laravel app. Laravel has no public app template, so the layout follows the paths that the code and the docs of Laravel use:
+      - The library crate `app` configures the app in `configure()`, and `src/main.rs` runs the app. Laravel finds the commands, seeders and config of an app in the crate `app`.
+      - The web routes in `src/routes/web.rs` try an error, a reported error, a panic and logs. The web routes need an `APP_KEY` for their cookies.
+      - The API routes in `src/routes/api.rs`, under `/api`, run SQLite queries: one query, a query with a bound value, two queries in one request, and a failing query.
+      - `src/console` has the `import` command as a command function, because Laravel only finds command functions, not command structs.
+      - `database/migrations` creates the tables, and `src/seeders.rs` fills them with `migrate --seed`.
+      - `tests/app.rs` builds the app from `app::configure()` with `for_testing`, on an in-memory SQLite database.
+      - A job and a scheduled task need a queue driver, so the playground leaves them out for now.
     - Tests: one integration test builds an app with `Application::configure()` and the fake transport. The test covers a failed request, a call of `laravel::report()`, a panic, the request span, a query span and a command span.
     - Docs: the crate docs explain the provider, the optional `#[flareapp::main]`, and the limits.
     - The asks for the Laravel team are in `docs/open-questions.md`.
