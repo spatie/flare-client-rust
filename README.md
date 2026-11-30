@@ -8,7 +8,7 @@ This repository contains the Rust client for [Flare](https://flareapp.io). It se
 
 ```toml
 [dependencies]
-flareapp = "0.1"
+flareapp = "0.2"
 ```
 
 Set `FLARE_KEY` to the API key of your Flare project, in the environment or in a `.env` file. Without a key, Flare is disabled.
