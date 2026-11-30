@@ -1,6 +1,6 @@
 # Flare Rust client: design
 
-Status: phases 1 to 10 are done, and phase 11 is planned (section 15). Last update: 2026-11-30. The team explains each new phase here before it writes the code.
+Status: phases 1 to 10 are done (section 15). Last update: 2026-11-30. The team explains each new phase here before it writes the code.
 
 ## 1. Goals
 
@@ -640,7 +640,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
 7. **actix and sqlx** (`flareapp-actix`, `flareapp-web`, `flareapp-tracing`): actix-web middleware, sqlx queries as spans. Playground: `playgrounds/actix`. **Done.** Decisions: the actix middleware reports handler errors that become a 5xx response, on by default (`report_server_errors(false)` turns it off), like Sentry's actix integration; their exception class comes from the `Debug` output, because `actix_web::Error` hides the type. The tower and actix middleware share `flareapp-web`, so the redaction list and attribute names live in one place. sqlx support reads sqlx's own query events, so it needs no sqlx dependency and works with sqlx 0.7 to 0.9; it is always on. `flareapp-actix` asks for actix-web 4.17 or newer: 4.17 is the last version that builds with Rust 1.88.
 8. **sqlx pool** (`flareapp-sqlx`, `flareapp-tracing`): a wrapper around the sqlx 0.9 pool, so query spans name their database and show failed queries. Playground: the actix and axum playgrounds use it, and actix has `/query-error`. **Done.** Decisions: the wrapper needs a sqlx dependency, so the workspace MSRV is 1.94, the MSRV of sqlx 0.9; queries outside the wrapper still become spans from the log events of sqlx; query spans keep the SQL as their name, because Flare does not use the name.
-9. **OpenTelemetry bridge** (`flareapp-opentelemetry`, `flareapp-core`): a span processor for the OpenTelemetry SDK. Apps and frameworks that use `tracing-opentelemetry` then send their spans to Flare. Laravel for Rust needs the bridge (phase 10), and axum and actix move onto the bridge later (phase 11). **Done.**
+9. **OpenTelemetry bridge** (`flareapp-opentelemetry`, `flareapp-core`): a span processor for the OpenTelemetry SDK. Apps and frameworks that use `tracing-opentelemetry` then send their spans to Flare. Laravel for Rust needs the bridge (phase 10). Apps without OpenTelemetry keep the spans of the `tracing` layer. **Done.**
    - `FlareSpanProcessor` implements the `SpanProcessor` trait of `opentelemetry_sdk` 0.33. Laravel for Rust 0.1.0 locks `opentelemetry_sdk` 0.33.1, and `opentelemetry-proto` already brings in the same version.
    - Flare drops a span when its parent is not in the same payload (section 8). The batch processor of OpenTelemetry sends spans as they end, without whole traces. So the bridge keeps each trace until every span that started in the trace has ended. Then the bridge sends the trace with `Client::send_trace`.
    - A child span can end after its root span. Laravel ends the span of a request when the request ends, but background tasks of the request still run in child spans. When a span is still open 10 seconds after the root span ended, the bridge sends the spans that ended. A span that ends later is lost. `FlareSpanProcessor::wait_for_open_spans` changes the time limit. The bridge checks the time limit when another span ends, and on a flush, so the bridge needs no thread of its own.
@@ -692,12 +692,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
       - The user of a report.
       - A report inside a command gets the command line of the process as its entry point, not the name of the command. The command span of Laravel has no `otel.kind` and no `flare.span_type`, so the `tracing` layer finds no entry point on the span.
       - The provider replaces the OTLP exporter of Laravel. An app that also exports its spans to another service needs a provider of its own, with `FlareSpanProcessor` next to the other exporter.
-11. **axum and actix on the bridge** (`flareapp-tracing`, `flareapp-web`, `flareapp-reqwest`, `flareapp-sqlx`, `flareapp`): one span pipeline for every app. **Planned**, after phase 10.
-    - `SpanExt`, the `traceparent` helpers and `expect_sqlx_event` move onto the API of OpenTelemetry: `OpenTelemetrySpanExt` and the W3C propagator. `flareapp-web`, `flareapp-reqwest`, `flareapp-sqlx` and `flareapp` use these functions today.
-    - The query events of sqlx become spans through the bridge.
-    - Plain apps keep a setup of one line. `flareapp` builds the tracer provider, so plain apps see no OpenTelemetry types.
-    - Decision gate: criterion benchmarks compare the bridge with the `tracing` layer of today. After that comparison, the span code leaves `FlareLayer`. `FlareLayer` keeps logs, breadcrumbs and error events.
-12. **Later**: gzip (once ingress confirms).
+11. **Later**: gzip (once ingress confirms).
 
 ## 16. Open questions for the Flare backend
 
