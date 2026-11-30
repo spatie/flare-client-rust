@@ -239,7 +239,11 @@ impl Report {
 
     /// Creates a report for an error. The exception class is the Rust type of the
     /// error, and the message is its `Display` output.
-    pub fn from_error<E: Error + ?Sized>(error: &E, location: &Location<'_>) -> Self {
+    ///
+    /// For a `dyn Error`, the exception class is the class that
+    /// [`erased_exception_class`] returns. When that function finds no class, the
+    /// class is `Error`.
+    pub fn from_error<E: ReportableError + ?Sized>(error: &E, location: &Location<'_>) -> Self {
         Self::new(exception_class(error), error.to_string(), location)
     }
 
@@ -416,25 +420,82 @@ impl ResolvedReport {
 /// The exception class of an error without a name. Flare needs a non-empty one.
 pub(crate) const FALLBACK_EXCEPTION_CLASS: &str = "Error";
 
+/// An error that the Flare client can report: an error type that does not borrow
+/// data, or a `dyn Error`.
+///
+/// [`Report::from_error`] and `flareapp::report_error` take this trait instead of
+/// [`Error`]. For a `dyn Error`, the Flare client looks up the real type of the
+/// error, like `std::io::Error`. Rust can only do that for an error that is
+/// `'static`.
+///
+/// Every `'static` type that implements [`Error`] implements this trait.
+/// `dyn Error`, `dyn Error + Send` and `dyn Error + Send + Sync` also implement
+/// this trait. Other crates cannot implement this trait.
+///
+/// In a function argument, write `&(dyn Error + 'static)` instead of
+/// `&dyn Error`. In that place, Rust reads `&dyn Error` as an error that can
+/// borrow data, and such an error does not implement this trait.
+pub trait ReportableError: Error + sealed::Sealed {
+    /// Returns the error as a `dyn Error`, so the Flare client can look up the
+    /// real type of the error.
+    fn as_dyn_error(&self) -> &(dyn Error + 'static);
+}
+
+impl<E: Error + 'static> ReportableError for E {
+    fn as_dyn_error(&self) -> &(dyn Error + 'static) {
+        self
+    }
+}
+
+impl ReportableError for dyn Error + 'static {
+    fn as_dyn_error(&self) -> &(dyn Error + 'static) {
+        self
+    }
+}
+
+impl ReportableError for dyn Error + Send + 'static {
+    fn as_dyn_error(&self) -> &(dyn Error + 'static) {
+        self
+    }
+}
+
+impl ReportableError for dyn Error + Send + Sync + 'static {
+    fn as_dyn_error(&self) -> &(dyn Error + 'static) {
+        self
+    }
+}
+
+mod sealed {
+    use std::error::Error;
+
+    /// Stops other crates from implementing
+    /// [`ReportableError`](super::ReportableError).
+    pub trait Sealed {}
+
+    impl<E: Error + 'static> Sealed for E {}
+    impl Sealed for dyn Error + 'static {}
+    impl Sealed for dyn Error + Send + 'static {}
+    impl Sealed for dyn Error + Send + Sync + 'static {}
+}
+
 /// Returns the exception class for an error: its Rust type name.
 ///
-/// A reference, a `Box` or an `Arc` around an error has the same class as the
-/// error. So `report_error(&error)`, `report_error(&&error)` and
+/// A `Box`, an `Arc` or a `&'static` reference around an error has the same
+/// class as the error. So `report_error(&error)` and
 /// `report_error(&Arc::new(error))` give the same class. [`inner_type_name`]
 /// removes these types from the type name.
 ///
 /// A `dyn Error` has no type name at runtime, like the error in an
-/// `Arc<dyn Error + Send + Sync>`. In that case, this function uses the name at
-/// the start of the `Debug` output, like [`erased_exception_class`] does.
-fn exception_class<E: Error + ?Sized>(error: &E) -> String {
+/// `Arc<dyn Error + Send + Sync>`. In that case, this function uses the class that
+/// [`erased_exception_class`] returns.
+fn exception_class<E: ReportableError + ?Sized>(error: &E) -> String {
     let type_name = inner_type_name(type_name::<E>());
     if !type_name.starts_with("dyn ") {
         return type_name.to_owned();
     }
 
-    debug_name(&format!("{error:?}"))
-        .unwrap_or(FALLBACK_EXCEPTION_CLASS)
-        .to_owned()
+    erased_exception_class(error.as_dyn_error())
+        .unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned())
 }
 
 /// Removes every `&`, `Box` and `Arc` around a type name. For example,
@@ -464,16 +525,35 @@ fn inner_type_name(mut name: &str) -> &str {
 /// in a `Box<dyn Error>` or the root cause of an `anyhow::Error`.
 ///
 /// Rust has no type name for these at runtime. `std::io::Error` is common enough to
-/// recognize. Other errors get the name at the start of their `Debug` output: the
-/// struct or enum variant name for derived `Debug`, or a path like `reqwest::Error`
-/// that some crates print. Returns `None` when that output does not start with a
-/// name, like a quoted message.
+/// recognize, also inside an `Arc<dyn Error>`. Other errors get the name at the
+/// start of their `Debug` output: the struct or enum variant name for derived
+/// `Debug`, or a path like `reqwest::Error` that some crates print. Returns `None`
+/// when that output does not start with a name, like a quoted message.
 pub fn erased_exception_class(error: &(dyn Error + 'static)) -> Option<String> {
+    let error = without_arcs(error);
     if error.is::<io::Error>() {
         return Some(type_name::<io::Error>().to_owned());
     }
 
     debug_name(&format!("{error:?}")).map(str::to_owned)
+}
+
+/// Returns the error inside every `Arc<dyn Error>` around an error.
+///
+/// The type of an `Arc<dyn Error>` is the `Arc`, so a `std::io::Error` in the
+/// `Arc` is only found after this function removes the `Arc`.
+fn without_arcs<'a>(mut error: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'static) {
+    loop {
+        error = if let Some(arc) = error.downcast_ref::<Arc<dyn Error + Send + Sync>>() {
+            arc.as_ref()
+        } else if let Some(arc) = error.downcast_ref::<Arc<dyn Error + Send>>() {
+            arc.as_ref()
+        } else if let Some(arc) = error.downcast_ref::<Arc<dyn Error>>() {
+            arc.as_ref()
+        } else {
+            return error;
+        };
+    }
 }
 
 /// Returns the name at the start of a `Debug` output, when it has one: a word like
@@ -534,11 +614,12 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_to_an_error_has_the_class_of_the_error() {
-        let error = OrderFailed { order_id: 7 };
+    fn a_static_reference_to_an_error_has_the_class_of_the_error() {
+        static ERROR: OrderFailed = OrderFailed { order_id: 7 };
+        static REFERENCE: &OrderFailed = &ERROR;
 
-        assert_eq!(exception_class(&&error), exception_class(&error));
-        assert_eq!(exception_class(&&&error), exception_class(&error));
+        assert_eq!(exception_class(&REFERENCE), exception_class(&ERROR));
+        assert_eq!(exception_class(&&REFERENCE), exception_class(&ERROR));
     }
 
     #[test]
@@ -550,7 +631,7 @@ mod tests {
         let both = Arc::new(Box::new(OrderFailed { order_id: 7 }));
         assert_eq!(exception_class(&boxed), expected);
         assert_eq!(exception_class(&shared), expected);
-        assert_eq!(exception_class(&&both), expected);
+        assert_eq!(exception_class(&both), expected);
     }
 
     #[test]
@@ -568,15 +649,16 @@ mod tests {
     }
 
     #[test]
-    fn from_error_ignores_the_references_around_the_error() {
+    fn from_error_uses_the_exception_class_of_the_error() {
         let error = OrderFailed { order_id: 7 };
-        let as_dyn: &dyn Error = &error;
+        let shared = Arc::new(OrderFailed { order_id: 7 });
+        let as_dyn: &(dyn Error + 'static) = &error;
 
         let by_value = Report::from_error(&error, Location::caller());
-        let by_reference = Report::from_error(&&error, Location::caller());
-        let by_dyn = Report::from_error(&as_dyn, Location::caller());
+        let by_arc = Report::from_error(&shared, Location::caller());
+        let by_dyn = Report::from_error(as_dyn, Location::caller());
 
-        assert_eq!(by_reference.exception_class(), by_value.exception_class());
+        assert_eq!(by_arc.exception_class(), by_value.exception_class());
         assert_eq!(by_dyn.exception_class(), "OrderFailed");
     }
 
@@ -594,6 +676,43 @@ mod tests {
         let error: Box<dyn Error> = Box::new(OrderFailed { order_id: 7 });
 
         assert_eq!(exception_class(&*error), "OrderFailed");
+    }
+
+    #[test]
+    fn a_dyn_io_error_keeps_its_type_name() {
+        let error: Box<dyn Error> = Box::new(io::Error::other("disk full"));
+
+        let class = exception_class(error.as_ref());
+
+        assert!(class.ends_with("io::error::Error"), "{class}");
+    }
+
+    #[test]
+    fn an_io_error_in_an_arc_of_a_dyn_error_keeps_its_type_name() {
+        let error: Arc<dyn Error + Send + Sync> = Arc::new(io::Error::other("disk full"));
+
+        let class = exception_class(&error);
+
+        assert!(class.ends_with("io::error::Error"), "{class}");
+    }
+
+    #[test]
+    fn reports_of_dyn_io_errors_keep_their_type_name() {
+        let error: Box<dyn Error + Send + Sync> = Box::new(io::Error::other("disk full"));
+
+        let report = Report::from_error(error.as_ref(), Location::caller());
+
+        let class = report.exception_class();
+        assert!(class.ends_with("io::error::Error"), "{class}");
+    }
+
+    #[test]
+    fn hidden_io_errors_in_an_arc_keep_their_type_name() {
+        let error: Arc<dyn Error + Send + Sync> = Arc::new(io::Error::other("disk full"));
+
+        let class = erased_exception_class(&error).unwrap();
+
+        assert!(class.ends_with("io::error::Error"), "{class}");
     }
 
     #[test]

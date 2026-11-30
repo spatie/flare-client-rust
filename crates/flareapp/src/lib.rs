@@ -85,13 +85,12 @@ mod main_error;
 #[cfg(feature = "ureq")]
 mod ureq;
 
-use std::error::Error;
 use std::panic::Location;
 
 pub use flareapp_core::{
-    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, Request, Response, Scope,
-    ScopeFutureExt, Signal, Transport, TransportError, User, WithScope, configure_scope, flush,
-    glow, with_scope,
+    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, ReportableError, Request,
+    Response, Scope, ScopeFutureExt, Signal, Transport, TransportError, User, WithScope,
+    configure_scope, flush, glow, with_scope,
 };
 #[cfg(feature = "macros")]
 pub use flareapp_macros::main;
@@ -194,12 +193,15 @@ pub fn init(config: Config) -> Guard {
 /// The exception class is the Rust type of the error, and the message is the
 /// `Display` output of the error.
 ///
+/// You can report every error type that does not borrow data, and every
+/// `dyn Error`. [`ReportableError`] explains why.
+///
 /// Returns the tracking id of the report, or `None` when the Flare client is
 /// disabled or `before_send` dropped the report. Also returns `None` when the
 /// queue was full or the worker thread had stopped, because the client then did
 /// not queue the report.
 #[track_caller]
-pub fn report_error<E: Error + ?Sized>(error: &E) -> Option<ReportId> {
+pub fn report_error<E: ReportableError + ?Sized>(error: &E) -> Option<ReportId> {
     report_error_with(error, |_| {})
 }
 
@@ -221,7 +223,7 @@ pub fn report_error<E: Error + ?Sized>(error: &E) -> Option<ReportId> {
 #[track_caller]
 pub fn report_error_with<E, F>(error: &E, configure: F) -> Option<ReportId>
 where
-    E: Error + ?Sized,
+    E: ReportableError + ?Sized,
     F: FnOnce(&mut Report),
 {
     capture_and_send(|location| Report::from_error(error, location), configure)
