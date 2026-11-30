@@ -1,6 +1,6 @@
 # Flare Rust client: design
 
-Status: phases 1 to 8 are done (section 15). Last update: 2026-11-22. The team explains each new phase here before it writes the code.
+Status: phases 1 to 8 are done, and phases 9 to 11 are planned (section 15). Last update: 2026-11-30. The team explains each new phase here before it writes the code.
 
 ## 1. Goals
 
@@ -640,7 +640,59 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 6. **`#[flareapp::main]`** (`flareapp-macros`, `flareapp-core`): the macro (section 5.1), environment configuration in `Config::new()`, reporting errors returned from `main`. Playground: switch to `#[flareapp::main]`. **Done.** Decisions: code wins over environment variables; no `tracing` option; feature `macros` is on by default.
 7. **actix and sqlx** (`flareapp-actix`, `flareapp-web`, `flareapp-tracing`): actix-web middleware, sqlx queries as spans. Playground: `playgrounds/actix`. **Done.** Decisions: the actix middleware reports handler errors that become a 5xx response, on by default (`report_server_errors(false)` turns it off), like Sentry's actix integration; their exception class comes from the `Debug` output, because `actix_web::Error` hides the type. The tower and actix middleware share `flareapp-web`, so the redaction list and attribute names live in one place. sqlx support reads sqlx's own query events, so it needs no sqlx dependency and works with sqlx 0.7 to 0.9; it is always on. `flareapp-actix` asks for actix-web 4.17 or newer: 4.17 is the last version that builds with Rust 1.88.
 8. **sqlx pool** (`flareapp-sqlx`, `flareapp-tracing`): a wrapper around the sqlx 0.9 pool, so query spans name their database and show failed queries. Playground: the actix and axum playgrounds use it, and actix has `/query-error`. **Done.** Decisions: the wrapper needs a sqlx dependency, so the workspace MSRV is 1.94, the MSRV of sqlx 0.9; queries outside the wrapper still become spans from the log events of sqlx; query spans keep the SQL as their name, because Flare does not use the name.
-9. **Later**: gzip (once ingress confirms), an optional OpenTelemetry exporter for apps that already use the OTel SDK.
+9. **OpenTelemetry bridge** (`flareapp-opentelemetry`, `flareapp-core`): a span processor for the OpenTelemetry SDK. Apps and frameworks that use `tracing-opentelemetry` then send their spans to Flare. Laravel for Rust needs the bridge (phase 10), and axum and actix move onto the bridge later (phase 11). **Planned.**
+   - `FlareSpanProcessor` implements the `SpanProcessor` trait of `opentelemetry_sdk` 0.33. Laravel for Rust 0.1.0 locks `opentelemetry_sdk` 0.33.1, and `opentelemetry-proto` already brings in the same version.
+   - Flare drops a span when its parent is not in the same payload (section 8). The batch processor of OpenTelemetry sends spans as they end, without whole traces. So the bridge keeps each trace until every span that started in the trace has ended. Then the bridge sends the trace with `Client::send_trace`.
+   - A child span can end after its root span. Laravel ends the span of a request when the request ends, but background tasks of the request still run in child spans. When a span is still open after a time limit, the bridge sends the spans that ended. A span that ends later is lost.
+   - The bridge converts each `SpanData` into the OTLP span of `flareapp-otlp`. The bridge sets the span flags like the `tracing` layer does. Bit 9 marks a parent from a `traceparent` header.
+   - The rules for `flare.span_type` and `flare.entry_point.*` move from `flareapp-tracing` into `flareapp-core`. The `tracing` layer and the bridge then share one copy of the rules.
+   - The tracer provider samples with `ParentBased(TraceIdRatio(traces_sample_rate))`. The bridge uses the limits of section 8: 1024 spans per trace, and 128 attributes and 128 events per span.
+   - `force_flush` and `shutdown` of the processor call `Client::flush`. Laravel shuts the tracer provider down when the application stops, so Flare also sends its waiting logs and errors at that moment.
+   - Log records, error reports and `exception` span events get their trace from the current OpenTelemetry span, with `opentelemetry::Context::current()`. Core gets a hook for this, because today these ids come from the spans of the `tracing` layer.
+   - Only `flareapp-opentelemetry` has OpenTelemetry types in its public API. The `flareapp` crate keeps them private, so a new OpenTelemetry version is not a breaking change for `flareapp`.
+   - Tests use the fake transport. They cover whole traces, children that end after the root, a remote parent, sampling and the time limit.
+   - Decisions: the bridge replaces the optional OpenTelemetry exporter of the old "Later" phase. Sentry has the same design: `sentry-opentelemetry` is a span processor next to the `tracing` layer of Sentry.
+   - Open: the length of the time limit.
+10. **Laravel for Rust** (`flareapp-laravel`, `flareapp`, `flareapp-core`, `flareapp-tracing`): a service provider that connects Flare to Laravel for Rust. Section 12 calls this framework Laravel Omega, and calls the crate `flareapp-omega`. The framework is `laravel-rust` 0.1.0 on crates.io, with the library name `laravel`. **Planned.**
+    - Apps turn the provider on with the feature `laravel` of `flareapp`. The crate needs Rust 1.99, the MSRV of Laravel for Rust. So a separate CI job builds the crate, and the feature matrix on Rust 1.94 leaves out `laravel`.
+    - The crate turns on the `opentelemetry` feature of `laravel-rust`. Laravel propagates traces only through that feature. Without the feature, Laravel ignores an incoming `traceparent`, and outgoing calls and jobs carry no trace. The feature also renames the request span to its route, like `GET /users/{id}`.
+    - Laravel sends spans down to the DEBUG level to the tracer provider. So the query, cache and Redis spans of Laravel reach Flare. The SQL in `db.query.text` has every literal replaced by `?`.
+    - The app adds the provider with `.with_providers(|providers| providers.add(FlareServiceProvider))`. The documentation of Laravel uses this pattern for packages.
+    - The `config` hook reads a `FlareConfig` section from the `Env` of Laravel. So the `with_env` overrides of tests also apply. The `FLARE_*` variables come first. When they are not set, `APP_ENV` gives the environment and `APP_NAME` gives the service name. Flare is off when `APP_ENV` is `testing`.
+    - When no Flare client runs yet, the provider starts a Flare client without the Flare panic hook. Laravel installs its own panic hook before any provider runs. While Laravel catches a panic, the Laravel hook does not call the earlier hook. A Flare hook that a provider installs sits above the Laravel hook, and reports each caught panic a second time. So `flareapp` gets a way to start without the panic hook.
+    - When `#[flareapp::main]` already started Flare, the provider uses that client. The macro starts Flare before Laravel, so the Flare panic hook sits below the Laravel hook. Flare then also reports the panics that Laravel does not catch, like a panic in a thread that the app starts. The macro is optional.
+    - The `register` hook adds four parts:
+      - the `tracing` layer, for logs only, with `app.logging().layer(..)`
+      - the bridge, with `app.logging().tracer_provider(..)`
+      - the reporter, with `app.errors().report_all(..)`
+      - the middleware, with `app.middleware().append(..)`
+    - The provider calls `Client::set_framework("laravel", Some(laravel::VERSION))`.
+    - The reporter receives every failure: failed requests, jobs, scheduled tasks, workflows and calls of `laravel::report()`. The reporter turns the `laravel::Error` into a report. The class is `type_name()`, the causes come from `chain()`, and the only frame is `location()`. For a panic, the frame is the place of the panic. The context holds the values of `laravel::context::all()`.
+    - Laravel also logs each failure on the target `laravel::errors`. The `tracing` layer gets an option to send these lines as logs but not as error reports. So each failure gives one report.
+    - The reporter only receives the error, and Laravel sends every failure through one `Reporter`. So the reporter cannot see where the error came from. The reporter reads the call stack instead, like `AddExceptionHandledStatus` in laravel-flare. When the first frame below the reporting code of Laravel is app code, the app called `laravel::report()`, and the report is handled. The compiler can inline functions and hide their frames, so the tests also run in release builds.
+    - The middleware builds `RequestDetails` with `flareapp-web`: `url.full`, the redacted headers, the client IP address and the user agent. The middleware adds the user key from the `Identify` service of Laravel. The middleware puts these details on the request span of Laravel, and in the hidden context with `laravel::context::add_hidden`. The reporter reads them from the hidden context. The reporter runs in the error boundary of Laravel, outside the middleware of the app. So the scope of a middleware does not reach the reporter.
+    - Span types: the `command` span of Laravel gets the type `command`, and `process.command` with the command name. The `scheduled_task` span gets the type `scheduled_task`. The Flare backend must add that type first. Until then, the bridge sends no type, and Flare lists a root `scheduled_task` span under Operations.
+    - Handler types: `laravel_route` for requests, from the rule `<framework>_route` (section 9). `laravel_command` and `laravel_job` for commands and jobs, the same names as laravel-flare. The Flare backend stores the handler type as a label only, so PHP and Rust can share the names.
+    - Entry points for each process come from the `Host` of Laravel: the server, a queue worker or a command.
+    - Playground: `playgrounds/laravel`, with an error, a panic, a job, a command, a scheduled task, a query and an outgoing HTTP call. The playground also needs Rust 1.99.
+    - Tests: integration tests on `Application::configure().for_testing()`, with the fake transport.
+    - Docs: the README and the crate docs explain the provider and the optional `#[flareapp::main]`. They also say that a report has only one frame, until Laravel makes its backtraces public.
+    - To find out at the start of the phase:
+      - Can apps reach the `Identify` service through the `laravel` crate?
+      - Which attributes of the OpenTelemetry layer of Laravel reach `SpanData`? The bridge needs them to recognize the `command` and `scheduled_task` spans.
+      - Can the middleware reach the request span of Laravel?
+    - Asks for Laravel, outside this repo:
+      1. Make the backtrace of an `Error` public, and capture the backtrace when a reporter is registered. Today Laravel captures a backtrace only when `APP_DEBUG` is on. Until then, a report has one frame and no call path. The same is true for panics.
+      2. Give the reporter the details of the request, or the request itself.
+      3. Tell the reporter when the app called `laravel::report()`. Flare then does not need to read the call stack.
+      4. Add a span for the dispatch of a job, like the `laravel_queueing` span of laravel-flare.
+    - Open: the span types of `workflow`, `step` and `tick`.
+11. **axum and actix on the bridge** (`flareapp-tracing`, `flareapp-web`, `flareapp-reqwest`, `flareapp-sqlx`, `flareapp`): one span pipeline for every app. **Planned**, after phase 10.
+    - `SpanExt`, the `traceparent` helpers and `expect_sqlx_event` move onto the API of OpenTelemetry: `OpenTelemetrySpanExt` and the W3C propagator. `flareapp-web`, `flareapp-reqwest`, `flareapp-sqlx` and `flareapp` use these functions today.
+    - The query events of sqlx become spans through the bridge.
+    - Plain apps keep a setup of one line. `flareapp` builds the tracer provider, so plain apps see no OpenTelemetry types.
+    - Decision gate: criterion benchmarks compare the bridge with the `tracing` layer of today. After that comparison, the span code leaves `FlareLayer`. `FlareLayer` keeps logs, breadcrumbs and error events.
+12. **Later**: gzip (once ingress confirms).
 
 ## 16. Open questions for the Flare backend
 
@@ -677,5 +729,8 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 - Flare protocol docs: <https://flareapp.io/docs/protocol/errors/payload>, <https://flareapp.io/docs/protocol/traces/payload>, <https://flareapp.io/docs/protocol/logs/payload>
 - Flare backend validators: `app/Domain/Error/Actions/ValidateRawReportAction.php`, `app/Domain/Monitoring/Actions/ValidateTraceIngressPayloadAction.php`, `app/Domain/Logging/Actions/ValidateLogIngressPayloadAction.php`
 - `tracing-opentelemetry` special fields: <https://docs.rs/tracing-opentelemetry/0.34.0/tracing_opentelemetry/>
+- Laravel for Rust 0.1.0: <https://crates.io/crates/laravel-rust/0.1.0>
+- Sentry's span processor and propagator: <https://docs.rs/sentry-opentelemetry>
+- laravel-flare finds handled errors from the call stack: `src/FlareMiddleware/AddExceptionHandledStatus.php` in <https://github.com/spatie/laravel-flare>
 - Clippy lints: <https://rust-lang.github.io/rust-clippy/stable/index.html>
 - Cargo `[lints]`: <https://doc.rust-lang.org/cargo/reference/manifest.html#the-lints-section>
