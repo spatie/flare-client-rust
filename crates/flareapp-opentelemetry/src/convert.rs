@@ -22,13 +22,13 @@ pub(crate) fn is_local_root(data: &SpanData) -> bool {
     data.parent_span_id == otel::SpanId::INVALID || data.parent_span_is_remote
 }
 
-/// Converts a sampled span that ended into an OTLP span, and adds the Flare
-/// attributes with [`finish_span`].
+/// Converts a sampled span that ended into an OTLP span, runs `map` on the span,
+/// and adds the Flare attributes with [`finish_span`].
 ///
 /// A local root also gets the entry point of the trace. Call this function on
 /// the thread that ended the span, because the entry point can come from the
 /// Flare scope of that thread.
-pub(crate) fn span(data: SpanData) -> Span {
+pub(crate) fn span(data: SpanData, map: Option<fn(&mut Span)>) -> Span {
     let is_local_root = is_local_root(&data);
     let SpanData {
         span_context,
@@ -71,6 +71,9 @@ pub(crate) fn span(data: SpanData) -> Span {
     span.dropped_attributes_count += truncate(&mut span.attributes, MAX_ATTRIBUTES);
     span.dropped_events_count += truncate(&mut span.events, MAX_EVENTS);
 
+    if let Some(map) = map {
+        map(&mut span);
+    }
     let entry_point = is_local_root.then(|| entry_point(&span));
     finish_span(&mut span, is_local_root, entry_point.as_ref());
 
@@ -251,6 +254,10 @@ mod tests {
         }
     }
 
+    fn span_of(data: SpanData) -> Span {
+        span(data, None)
+    }
+
     fn string(span: &Span, key: &str) -> Option<String> {
         find_attribute(&span.attributes, key)
             .and_then(AnyValue::as_str)
@@ -259,7 +266,7 @@ mod tests {
 
     #[test]
     fn copies_the_ids_names_and_times() {
-        let span = span(data("checkout", otel::SpanKind::Internal, Vec::new()));
+        let span = span_of(data("checkout", otel::SpanKind::Internal, Vec::new()));
 
         assert_eq!(span.trace_id, TraceId::from_bytes(TRACE_ID));
         assert_eq!(span.span_id, SpanId::from_bytes(SPAN_ID));
@@ -275,7 +282,7 @@ mod tests {
         data.parent_span_id = otel::SpanId::from_bytes([9; 8]);
         data.parent_span_is_remote = true;
 
-        let span = span(data);
+        let span = span_of(data);
 
         assert_eq!(span.parent_span_id, Some(SpanId::from_bytes([9; 8])));
         assert_eq!(span.flags, sampled_span_flags(true));
@@ -286,7 +293,7 @@ mod tests {
         let mut data = data("query", otel::SpanKind::Internal, Vec::new());
         data.parent_span_id = otel::SpanId::from_bytes([9; 8]);
 
-        let span = span(data);
+        let span = span_of(data);
 
         assert_eq!(span.flags, sampled_span_flags(false));
         assert_eq!(string(&span, "flare.span_type"), None);
@@ -295,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_server_root_is_a_request_with_a_web_entry_point() {
-        let span = span(data(
+        let span = span_of(data(
             "GET /users/{id}",
             otel::SpanKind::Server,
             vec![
@@ -318,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_consumer_root_is_a_job_entry_point() {
-        let span = span(data(
+        let span = span_of(data(
             "send-invoice",
             otel::SpanKind::Consumer,
             vec![OtelKeyValue::new("messaging.destination.name", "billing")],
@@ -335,11 +342,30 @@ mod tests {
     }
 
     #[test]
+    fn the_map_runs_before_the_flare_rules() {
+        fn command(span: &mut Span) {
+            flareapp_core::set_span_attribute(span, "flare.span_type", "command");
+        }
+
+        let span = span(
+            data("import", otel::SpanKind::Internal, Vec::new()),
+            Some(command),
+        );
+
+        assert_eq!(string(&span, "flare.span_type").as_deref(), Some("command"));
+        assert_eq!(string(&span, "process.command").as_deref(), Some("import"));
+        assert_eq!(
+            string(&span, "flare.entry_point.type").as_deref(),
+            Some("cli")
+        );
+    }
+
+    #[test]
     fn an_error_status_keeps_its_message() {
         let mut data = data("checkout", otel::SpanKind::Internal, Vec::new());
         data.status = otel::Status::error("card declined");
 
-        let span = span(data);
+        let span = span_of(data);
 
         assert_eq!(span.status.code, StatusCode::Error);
         assert_eq!(span.status.message.as_deref(), Some("card declined"));
@@ -347,7 +373,7 @@ mod tests {
 
     #[test]
     fn converts_every_kind_of_value() {
-        let span = span(data(
+        let span = span_of(data(
             "checkout",
             otel::SpanKind::Internal,
             vec![
@@ -391,7 +417,7 @@ mod tests {
         let mut data = data("checkout", otel::SpanKind::Client, attributes);
         data.parent_span_id = otel::SpanId::from_bytes([9; 8]);
 
-        let span = span(data);
+        let span = span_of(data);
 
         assert_eq!(span.attributes.len(), MAX_ATTRIBUTES);
         assert_eq!(span.dropped_attributes_count, 5);

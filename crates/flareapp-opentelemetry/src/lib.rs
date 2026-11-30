@@ -125,6 +125,7 @@ pub fn sampler() -> Sampler {
 pub struct FlareSpanProcessor {
     traces: Mutex<Traces>,
     wait_for_open_spans: Duration,
+    map_spans: Option<fn(&mut Span)>,
 }
 
 impl FlareSpanProcessor {
@@ -139,7 +140,20 @@ impl FlareSpanProcessor {
         Self {
             traces: Mutex::new(Traces::default()),
             wait_for_open_spans: DEFAULT_WAIT_FOR_OPEN_SPANS,
+            map_spans: None,
         }
+    }
+
+    /// Runs `map` on each span that ends, before the Flare rules add the span type
+    /// and the entry point.
+    ///
+    /// Framework integrations use this function to give the spans of their
+    /// framework a Flare type, like `command`, or a handler type. The Flare rules
+    /// keep an attribute that `map` sets, like `flare.span_type`.
+    pub fn map_spans(mut self, map: fn(&mut Span)) -> Self {
+        self.map_spans = Some(map);
+
+        self
     }
 
     /// Sets how long the processor waits for the open spans of a trace, after the
@@ -199,7 +213,7 @@ impl SpanProcessor for FlareSpanProcessor {
         let is_local_root = convert::is_local_root(&data);
         // Convert before the lock: the conversion reads the Flare scope of this
         // thread, and the lock stays short.
-        let span = convert::span(data);
+        let span = convert::span(data, self.map_spans);
         let ready = self.traces().end(
             span,
             is_local_root,
