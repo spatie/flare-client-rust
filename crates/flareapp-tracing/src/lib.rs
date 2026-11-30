@@ -146,7 +146,7 @@ use tracing_subscriber::registry::{LookupSpan, SpanRef};
 use flareapp_core::{LogLine, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
-use crate::entry_spans::EntryFields;
+use crate::entry_spans::read_entry_fields;
 use crate::exceptions::capture_reports;
 use crate::fields::{Fields, severity};
 #[doc(hidden)]
@@ -265,7 +265,7 @@ where
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
         // Store the entry point before the level check below. Logs and reports
         // inside a span that is not traced still need the entry point.
-        if let Some(fields) = EntryFields::read(attributes)
+        if let Some(fields) = read_entry_fields(attributes)
             && let Some(span) = context.span(id)
         {
             entry_spans::store(&span, fields);

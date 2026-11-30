@@ -20,6 +20,7 @@ mod report;
 mod resource;
 mod scope;
 mod source_path;
+mod span_rules;
 mod time;
 mod transport;
 mod worker;
@@ -56,6 +57,11 @@ pub use scope::{
 #[doc(hidden)]
 pub use source_path::{
     file_crate_name, is_application_file, is_dependency, is_flare_crate, workspace_root,
+};
+#[doc(hidden)]
+pub use span_rules::{
+    EntryFields, MAX_ATTRIBUTES, MAX_EVENTS, MAX_SPANS_PER_TRACE, finish_span, parse_kind,
+    set_span_attribute,
 };
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 
