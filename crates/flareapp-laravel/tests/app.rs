@@ -97,7 +97,10 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         .create();
     let logs = app.init_logging().expect("the logger installs");
 
-    app.get("/fail").await.assert_status(500);
+    app.get("/fail")
+        .header("host", "localhost:8000")
+        .await
+        .assert_status(500);
     app.get("/report").await.assert_ok();
     app.get("/panic").await.assert_status(500);
     app.get("/answer").await.assert_ok();
@@ -111,6 +114,28 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     assert_spans(&transport.spans());
 }
 
+/// Returns `true` when a frame of `report` is in this file. With `RUST_BACKTRACE`
+/// on, a report has the whole stack trace of the error, and the first frames are
+/// not in this file.
+fn has_frame_of_this_file(report: &Value) -> bool {
+    report["stacktrace"].as_array().is_some_and(|frames| {
+        frames.iter().any(|frame| {
+            frame["file"]
+                .as_str()
+                .is_some_and(|file| file.ends_with("tests/app.rs"))
+        })
+    })
+}
+
+/// Returns `true` when the standard library captures stack traces:
+/// `RUST_LIB_BACKTRACE` decides, and `RUST_BACKTRACE` decides without that
+/// variable.
+fn stack_traces_are_on() -> bool {
+    std::env::var("RUST_LIB_BACKTRACE")
+        .or_else(|_| std::env::var("RUST_BACKTRACE"))
+        .is_ok_and(|value| value != "0")
+}
+
 /// Checks the reports of the failed request, the call of `laravel::report()`
 /// and the panic.
 fn assert_reports(reports: &[Value]) {
@@ -119,14 +144,16 @@ fn assert_reports(reports: &[Value]) {
     let failed = report(reports, "the refund gateway timed out");
     assert_eq!(failed["exceptionClass"], "laravel::error::Message");
     assert_eq!(failed["handled"], false);
-    assert!(
-        failed["stacktrace"][0]["file"]
-            .as_str()
-            .is_some_and(|file| file.ends_with("tests/app.rs")),
-        "{failed:#?}"
-    );
+    assert!(has_frame_of_this_file(failed), "{failed:#?}");
+    // Laravel captures the stack trace of an error only when stack traces are on.
+    let frames = failed["stacktrace"].as_array().map_or(0, Vec::len);
+    if stack_traces_are_on() {
+        assert!(frames > 1, "{failed:#?}");
+    } else {
+        assert_eq!(frames, 1, "{failed:#?}");
+    }
     assert_eq!(
-        failed["attributes"]["url.full"], "http://localhost/fail",
+        failed["attributes"]["url.full"], "http://localhost:8000/fail",
         "{failed:#?}"
     );
     assert!(failed["attributes"]["http.request.headers"].is_object());
@@ -164,7 +191,7 @@ fn assert_spans(spans: &[Value]) {
     );
     assert_eq!(
         json_attribute(request, "url.full"),
-        Some(&string_value("http://localhost/fail"))
+        Some(&string_value("http://localhost:8000/fail"))
     );
     assert_eq!(
         json_attribute(request, "flare.entry_point.handler.type"),

@@ -1441,6 +1441,7 @@ dependencies = [
  "flareapp-sqlx",
  "flareapp-tower",
  "flareapp-tracing",
+ "laravel-rust",
  "serde_json",
  "ureq",
 ]
@@ -1506,6 +1507,7 @@ version = "0.2.0"
 dependencies = [
  "backtrace",
  "clap",
+ "flareapp-backtrace",
  "flareapp-core",
  "flareapp-opentelemetry",
  "flareapp-otlp",

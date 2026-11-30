@@ -187,7 +187,7 @@ pub mod laravel {
     ///
     /// # Examples
     ///
-    /// ```text
+    /// ```no_run
     /// fn main() -> std::process::ExitCode {
     ///     laravel::Application::configure()
     ///         .with_providers(|providers| {
