@@ -1,6 +1,6 @@
 # Publishing the crates
 
-This guide publishes the 15 crates of this workspace to crates.io. Part 1 is the first release, 0.1.0. Part 2 is every release after that. Part 3 explains the release workflow in GitHub Actions. Written 2026-11-24, for Cargo 1.90 and newer.
+This guide publishes the 16 crates of this workspace to crates.io. Part 1 is the first release, 0.1.0. Part 2 is every release after that. Part 3 explains the release workflow in GitHub Actions. Written 2026-11-24, for Cargo 1.90 and newer.
 
 All crates share one version number, set in `[workspace.package]` in the root `Cargo.toml`. Each release publishes all crates, also the crates without changes. The playgrounds have `publish = false` and stay out of crates.io.
 
@@ -10,7 +10,7 @@ crates.io accepts a crate only when its dependencies are already on crates.io. `
 
 1. `flareapp-otlp`, `flareapp-macros`
 2. `flareapp-core`
-3. `flareapp-backtrace`, `flareapp-tracing`, `flareapp-log`
+3. `flareapp-backtrace`, `flareapp-tracing`, `flareapp-log`, `flareapp-opentelemetry`
 4. `flareapp-panic`, `flareapp-anyhow`, `flareapp-web`, `flareapp-sqlx`, `cargo-flareapp`
 5. `flareapp-tower`, `flareapp-actix`, `flareapp-reqwest`
 6. `flareapp`

@@ -1,0 +1,221 @@
+//! Sends the spans of the OpenTelemetry SDK to Flare.
+//!
+//! Use this crate when an app or a framework makes its spans with the
+//! OpenTelemetry SDK, for example through `tracing-opentelemetry`. Laravel for
+//! Rust is such a framework. [`FlareSpanProcessor`] gets each span that ends, and
+//! sends the spans of one trace to Flare together.
+//!
+//! # Setup
+//!
+//! Start the Flare client before you build the tracer provider.
+//! [`tracer_provider`] builds a provider that samples with the
+//! `traces_sample_rate` of the Flare client:
+//!
+//! ```
+//! let provider = flareapp_opentelemetry::tracer_provider();
+//! ```
+//!
+//! An app that builds its own provider adds the processor to that provider. The
+//! sampler of that provider then decides which traces Flare gets, because the
+//! processor only sends sampled spans:
+//!
+//! ```
+//! use opentelemetry_sdk::trace::SdkTracerProvider;
+//!
+//! let provider = SdkTracerProvider::builder()
+//!     .with_span_processor(flareapp_opentelemetry::FlareSpanProcessor::new())
+//!     .with_sampler(flareapp_opentelemetry::sampler())
+//!     .build();
+//! ```
+//!
+//! # Whole traces
+//!
+//! Flare drops a span when its parent is not in the same request. So the
+//! processor keeps the spans of a trace until every span that started in the
+//! trace has ended. A child span can end after the first span of the trace in this
+//! process, for example the span of a background task that a request started.
+//! When a span of the trace is still open [`FlareSpanProcessor::wait_for_open_spans`]
+//! after the first span ended, the processor sends the spans that ended. A span
+//! that ends after that is lost.
+//!
+//! The processor checks the time limit when another span ends, and when the
+//! provider flushes or shuts down. Flushing or shutting down the provider also
+//! flushes the Flare client, so the waiting logs and error reports go out too.
+//!
+//! # Flare attributes
+//!
+//! Each span gets a Flare span type, like `request` or `query`, and the first span
+//! of a trace in this process gets the entry point of the trace. The rules are the
+//! same as in the `tracing` integration of Flare. Span events stay as they are:
+//! Flare reads the log and exception events of `tracing-opentelemetry` itself.
+
+mod convert;
+mod traces;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use opentelemetry::Context;
+use opentelemetry::trace::Span as _;
+use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+use opentelemetry_sdk::trace::{
+    Sampler, SdkTracerProvider, Span as SdkSpan, SpanData, SpanProcessor,
+};
+
+use flareapp_otlp::{Span, TraceId};
+
+use crate::traces::Traces;
+
+/// How long the processor waits for the open spans of a trace after the first
+/// span of the trace in this process ended. See
+/// [`FlareSpanProcessor::wait_for_open_spans`].
+const DEFAULT_WAIT_FOR_OPEN_SPANS: Duration = Duration::from_secs(10);
+
+/// How long a flush of the provider waits for the Flare client, the same as the
+/// default timeout of `flareapp::flush`.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Builds a tracer provider that sends its spans to Flare.
+///
+/// The provider has a [`FlareSpanProcessor`], and the sampler of [`sampler`].
+/// Start the Flare client first, because the sampler reads the sample rate when
+/// this function runs.
+pub fn tracer_provider() -> SdkTracerProvider {
+    SdkTracerProvider::builder()
+        .with_span_processor(FlareSpanProcessor::new())
+        .with_sampler(sampler())
+        .build()
+}
+
+/// Returns the sampler of the Flare client.
+///
+/// A trace that starts in this process is sampled with the `traces_sample_rate`
+/// of the Flare client. A trace that continues a trace of another service follows
+/// the decision of that service, as the W3C trace context asks. Without a Flare
+/// client, nothing is sampled.
+///
+/// Start the Flare client first, because this function reads the sample rate
+/// when the function runs.
+pub fn sampler() -> Sampler {
+    let rate = flareapp_core::current().map_or(0.0, |client| client.traces_sample_rate());
+
+    Sampler::ParentBased(Box::new(Sampler::TraceIdRatioBased(rate)))
+}
+
+/// A span processor that sends the spans of the OpenTelemetry SDK to Flare.
+///
+/// Add the processor to a tracer provider, or build a provider with
+/// [`tracer_provider`]. The processor only sends sampled spans, and sends the spans
+/// of one trace together. See [whole traces](crate#whole-traces).
+///
+/// The processor never blocks the app: the spans go to the queue of the Flare
+/// client, and the worker thread of the Flare client sends them. Without a Flare
+/// client, the processor drops the spans.
+#[derive(Debug)]
+#[must_use]
+pub struct FlareSpanProcessor {
+    traces: Mutex<Traces>,
+    wait_for_open_spans: Duration,
+}
+
+impl FlareSpanProcessor {
+    /// Creates a processor that waits 10 seconds for open spans. See
+    /// [`FlareSpanProcessor::wait_for_open_spans`].
+    pub fn new() -> Self {
+        Self {
+            traces: Mutex::new(Traces::default()),
+            wait_for_open_spans: DEFAULT_WAIT_FOR_OPEN_SPANS,
+        }
+    }
+
+    /// Sets how long the processor waits for the open spans of a trace, after the
+    /// first span of the trace in this process ended. The default is 10 seconds.
+    ///
+    /// After this time, the processor sends the spans of the trace that ended. A
+    /// span that ends later is lost. A longer time keeps more late spans, like
+    /// the spans of background tasks, but the trace reaches Flare later.
+    pub fn wait_for_open_spans(mut self, limit: Duration) -> Self {
+        self.wait_for_open_spans = limit;
+
+        self
+    }
+
+    /// Returns the pending traces.
+    ///
+    /// A panic in another thread poisons the lock. The traces inside stay valid,
+    /// so the processor keeps using them.
+    fn traces(&self) -> MutexGuard<'_, Traces> {
+        self.traces.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sends the traces whose first span ended, and waits until the Flare client
+    /// sent them, at most `timeout`.
+    fn flush(&self, timeout: Duration) -> OTelSdkResult {
+        let ended = self.traces().take_ended();
+        send(ended);
+
+        if flareapp_core::flush(timeout) {
+            Ok(())
+        } else {
+            Err(OTelSdkError::Timeout(timeout))
+        }
+    }
+}
+
+impl Default for FlareSpanProcessor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpanProcessor for FlareSpanProcessor {
+    fn on_start(&self, span: &mut SdkSpan, _context: &Context) {
+        let context = span.span_context();
+        if context.is_sampled() {
+            let trace_id = TraceId::from_bytes(context.trace_id().to_bytes());
+            self.traces().start(trace_id);
+        }
+    }
+
+    fn on_end(&self, data: SpanData) {
+        if !data.span_context.is_sampled() {
+            return;
+        }
+
+        let is_local_root = convert::is_local_root(&data);
+        // Convert before the lock: the conversion reads the Flare scope of this
+        // thread, and the lock stays short.
+        let span = convert::span(data);
+        let ready = self.traces().end(
+            span,
+            is_local_root,
+            Instant::now(),
+            self.wait_for_open_spans,
+        );
+
+        send(ready);
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.flush(FLUSH_TIMEOUT)
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.flush(timeout)
+    }
+}
+
+/// Queues each trace on the Flare client, which sends the spans of a trace in one
+/// request. Does nothing without a Flare client.
+fn send(traces: Vec<Vec<Span>>) {
+    if traces.is_empty() {
+        return;
+    }
+    let Some(client) = flareapp_core::current() else {
+        return;
+    };
+
+    for spans in traces {
+        client.send_trace(spans);
+    }
+}

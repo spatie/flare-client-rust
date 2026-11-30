@@ -80,6 +80,9 @@
 //!   module.
 //! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module. Turns on
 //!   `backtrace`.
+//! - `opentelemetry`: sends the spans of the OpenTelemetry SDK as whole traces, for
+//!   apps and frameworks that make their spans with `tracing-opentelemetry`. See
+//!   the `flareapp::opentelemetry` module.
 
 mod main_error;
 #[cfg(feature = "ureq")]
@@ -158,6 +161,13 @@ pub mod sqlx {
 #[cfg(feature = "anyhow")]
 pub mod anyhow {
     pub use flareapp_anyhow::{report, report_with};
+}
+
+/// Sends the spans of the OpenTelemetry SDK to Flare. See the
+/// `flareapp-opentelemetry` crate.
+#[cfg(feature = "opentelemetry")]
+pub mod opentelemetry {
+    pub use flareapp_opentelemetry::{FlareSpanProcessor, sampler, tracer_provider};
 }
 
 /// Starts the Flare client and returns a guard that keeps the client running.
