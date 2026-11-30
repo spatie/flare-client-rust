@@ -177,6 +177,11 @@ mod tests {
     }
 
     fn client() -> ClientWithMiddleware {
+        // Laravel for Rust turns on the `rustls-no-provider` feature of reqwest, and
+        // a build of the whole workspace turns that feature on here too. reqwest
+        // then needs a crypto provider, which a Laravel app installs at startup.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
         reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
             .with(TracePropagation)
             .build()
@@ -267,7 +272,7 @@ mod tests {
             .expect("the call span has no `code.line.number` attribute");
         *line = json!({ "intValue": "[line]" });
 
-        insta::assert_json_snapshot!(attributes);
+        insta::assert_snapshot!(test_support::snapshot_json(&attributes));
     }
 
     #[test]

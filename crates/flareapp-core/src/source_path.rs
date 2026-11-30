@@ -24,6 +24,7 @@ const FLARE_CRATES: &[&str] = &[
     "flareapp_anyhow",
     "flareapp_backtrace",
     "flareapp_core",
+    "flareapp_laravel",
     "flareapp_log",
     "flareapp_macros",
     "flareapp_opentelemetry",

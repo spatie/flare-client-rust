@@ -20,7 +20,7 @@ fn main() {
 }
 ```
 
-Turn on a feature for each integration that you use: `tracing`, `log`, `tower`, `axum`, `actix`, `reqwest`, `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`, `anyhow` or `opentelemetry`.
+Turn on a feature for each integration that you use: `tracing`, `log`, `tower`, `axum`, `actix`, `reqwest`, `sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`, `anyhow`, `opentelemetry` or `laravel`. The `laravel` feature needs Rust 1.99, the minimum version of Laravel for Rust.
 
 ## Documentation
 
