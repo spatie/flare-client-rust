@@ -54,6 +54,8 @@ ureq = { workspace = true, optional = true }
 [dev-dependencies]
 flareapp-core = { workspace = true, features = ["testing"] }
 flareapp-otlp.workspace = true
+# For the doc example of `flareapp::laravel::provider`.
+laravel-rust.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

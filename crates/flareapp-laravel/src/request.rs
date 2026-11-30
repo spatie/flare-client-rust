@@ -47,12 +47,15 @@ fn record(request: &Request) {
         framework: Some(FRAMEWORK),
         ..RequestDetails::default()
     };
-    let scheme = if request.is_secure() { "https" } else { "http" };
+    // The origin keeps the port, like `http://localhost:8000`. `Request::host`
+    // drops the port.
+    let origin = request.origin();
+    let (scheme, host) = origin.split_once("://").unwrap_or(("http", &origin));
     let path_and_query = request
         .uri()
         .path_and_query()
         .map_or("/", |value| value.as_str());
-    details.set_url(scheme.to_owned(), Some(request.host()), path_and_query);
+    details.set_url(scheme.to_owned(), Some(host.to_owned()), path_and_query);
     details.read_headers(
         request
             .headers()

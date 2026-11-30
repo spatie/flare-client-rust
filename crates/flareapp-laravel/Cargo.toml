@@ -13,6 +13,7 @@ categories.workspace = true
 
 [dependencies]
 backtrace.workspace = true
+flareapp-backtrace.workspace = true
 flareapp-core.workspace = true
 flareapp-opentelemetry.workspace = true
 flareapp-otlp.workspace = true

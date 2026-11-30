@@ -31,6 +31,9 @@ pub(crate) fn report(error: &laravel::Error) {
     };
 
     let mut report = build(error);
+    if let Some(text) = usable_backtrace(error) {
+        report.set_frames(flareapp_backtrace::from_std_backtrace(text, &client));
+    }
     report.set_handled(!is_panic(error) && called_from_report());
     request::add_request_data(&mut report);
     add_laravel_context(&mut report);
@@ -40,24 +43,56 @@ pub(crate) fn report(error: &laravel::Error) {
 
 /// Builds the report of an error. The class is the type that the error had when
 /// it became a `laravel::Error`. The message has the whole chain of causes. The
-/// only frame is the place where the error started.
+/// place of the report is the place where the error started, or the place of the
+/// panic.
 fn build(error: &laravel::Error) -> Report {
-    if is_panic(error) {
+    let (class, message, place) = if is_panic(error) {
         let text = error.to_string();
-        let (location, message) = parse_panic(&text);
-        let mut report = Report::new(PANIC_CLASS, message, Location::caller());
-        if let Some(location) = location {
-            report.set_location(location);
-        }
+        let (place, message) = parse_panic(&text);
 
-        return report;
+        (PANIC_CLASS, message.to_owned(), place)
+    } else {
+        let place = error.location().map(Frame::from_location);
+
+        (error.type_name(), format!("{error:#}"), place)
+    };
+
+    // `Report::new` needs a place, and the place of this call is not the place of
+    // the error. So the report always gets its own place.
+    let mut report = Report::new(class, message, Location::caller());
+    report.set_location(place.unwrap_or_else(unknown_place));
+
+    report
+}
+
+/// Returns the frame of an error whose place is unknown, like an error that
+/// Laravel boxed. Flare needs at least one frame.
+fn unknown_place() -> Frame {
+    Frame {
+        file: "<unknown>".to_owned(),
+        line_number: 0,
+        column_number: None,
+        method: None,
+        class: None,
+        is_application_frame: false,
+        instruction_addr: None,
     }
+}
 
-    // An error without a location, like an error that Laravel boxed, gets the
-    // place of this call. That frame is not application code.
-    let location = error.location().unwrap_or_else(Location::caller);
+/// Returns the text of the stack trace of the error. Laravel captures that stack
+/// trace where the error became a `laravel::Error`, and only when
+/// `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` turns stack traces on.
+///
+/// Returns `None` for a panic, because that stack trace starts where Laravel
+/// caught the panic. Also returns `None` when the stack trace has no files, like
+/// the stack trace of a stripped binary.
+fn usable_backtrace(error: &laravel::Error) -> Option<String> {
+    if is_panic(error) {
+        return None;
+    }
+    let text = error.backtrace()?.to_string();
 
-    Report::new(error.type_name(), format!("{error:#}"), location)
+    flareapp_backtrace::has_source_locations(&text).then_some(text)
 }
 
 /// Returns `true` when the error is a panic that Laravel caught.
@@ -107,6 +142,9 @@ fn parse_place(place: &str) -> Option<Frame> {
 /// Laravel sends every failure through the same reporter, and the reporter only
 /// gets the error. So the call stack is the only place that tells a call of
 /// `laravel::report()` apart from a failed request or job.
+///
+/// A binary without symbols has no function names, for example a build with
+/// `strip = true`. This function then returns `false` for every report.
 fn called_from_report() -> bool {
     let mut found = false;
     let mut frames = 0;
