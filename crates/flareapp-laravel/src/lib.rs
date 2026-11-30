@@ -33,12 +33,26 @@
 //! }
 //! ```
 //!
+//! # Configuration
+//!
+//! The provider reads the [`Flare`] config section, from the environment of
+//! Laravel: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`,
+//! `FLARE_ENDPOINT` and `FLARE_DEBUG`. So `.env`, `.env.testing` and the
+//! `with_env` overrides of tests all apply. An app changes the settings in a
+//! `with_config` callback. See [`Flare`].
+//!
+//! A setting that the section sets wins over the same setting of the config that
+//! the app passes to the provider. A setting that the section leaves empty keeps
+//! the value of that config. Settings that need code, like `before_send`, stay in
+//! that config.
+//!
 //! # What the provider does
 //!
-//! - The provider starts the Flare client with the config, unless the Flare client
-//!   already runs, for example from `#[flareapp::main]`. When the config has no
-//!   environment, the environment of Laravel (`APP_ENV`) becomes the Flare
-//!   environment.
+//! - The provider starts the Flare client with the config and the [`Flare`]
+//!   section, unless the Flare client already runs. When `#[flareapp::main]`
+//!   started the Flare client, the section only changes `send_logs`. When neither
+//!   the section nor the config has an environment, the environment of Laravel
+//!   (`APP_ENV`) becomes the Flare environment.
 //! - The provider reports every failure of the app: failed requests, jobs,
 //!   scheduled tasks and workflows, and calls of `laravel::report()`. A failure
 //!   is an error with a `5xx` status, as Laravel decides. A report from
@@ -47,8 +61,8 @@
 //!   OpenTelemetry bridge of Flare. Laravel continues incoming `traceparent`
 //!   headers, and adds them to outgoing HTTP calls and queued jobs.
 //! - The provider adds the Flare `tracing` layer to the logger of Laravel. The
-//!   layer keeps breadcrumbs for reports. Logs go to Flare only after
-//!   [`FlareServiceProvider::send_logs`], because logs use your Flare log quota.
+//!   layer keeps breadcrumbs for reports. Logs go to Flare only with the
+//!   `send_logs` setting of [`Flare`], because logs use your Flare log quota.
 //! - A middleware adds the URL, the redacted headers, the client IP address and
 //!   the user agent to reports and to the span of the request.
 //!
@@ -80,6 +94,7 @@
 //!   variables configure. Flare gets the spans instead.
 //! - Reports do not have the user yet.
 
+mod config;
 mod report;
 mod request;
 mod spans;
@@ -88,11 +103,13 @@ use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use laravel::config::app::Environment;
+use laravel::config::{Config as LaravelConfig, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
-use tracing::Level;
 
 use flareapp_core::{Config, Guard};
+
+pub use crate::config::Flare;
 
 /// The name of the framework in the resource, `flare.framework.name`.
 const FRAMEWORK: &str = "laravel";
@@ -109,9 +126,6 @@ pub struct FlareServiceProvider {
     /// The guard of the Flare client that the provider started. The guard sends
     /// the waiting data when the application stops.
     guard: Mutex<Option<Guard>>,
-    /// The least serious level of the events that go to Flare as logs, or `None`
-    /// to send no logs.
-    send_logs: Option<Level>,
 }
 
 impl FlareServiceProvider {
@@ -121,23 +135,13 @@ impl FlareServiceProvider {
         Self {
             config: Mutex::new(Some(config)),
             guard: Mutex::new(None),
-            send_logs: None,
         }
     }
 
-    /// Sends the events at `level` or more serious to Flare as logs, like
-    /// `FlareLayer::send_logs` of `flareapp-tracing`. Off by default, because logs
-    /// use your Flare log quota.
-    #[must_use]
-    pub fn send_logs(mut self, level: Level) -> Self {
-        self.send_logs = Some(level);
-
-        self
-    }
-
-    /// Starts the Flare client, unless a Flare client already runs. Returns `true`
-    /// when a Flare client runs after the call.
-    fn start(&self, environment: &str) -> bool {
+    /// Starts the Flare client with the config and the settings of `section`,
+    /// unless a Flare client already runs. `environment` is the environment of
+    /// Laravel. Returns `true` when a Flare client runs after the call.
+    fn start(&self, section: &Flare, environment: &str) -> bool {
         if flareapp_core::active_client().is_none() {
             let config = self
                 .config
@@ -145,7 +149,7 @@ impl FlareServiceProvider {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
             if let Some(config) = config {
-                let guard = flareapp_core::init(config.default_environment(environment));
+                let guard = flareapp_core::init(section.apply(config, environment));
                 *self.guard.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
             }
         }
@@ -167,18 +171,23 @@ impl fmt::Debug for FlareServiceProvider {
 }
 
 impl ServiceProvider for FlareServiceProvider {
+    fn config(&self, config: &mut LaravelConfig, env: &Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
+    }
+
     fn register(&self, app: &mut Registrar) {
-        let environment = &app.config().app.env;
-        if matches!(environment, Environment::Testing) {
+        let config = app.config();
+        if matches!(config.app.env, Environment::Testing) {
             return;
         }
-        let environment = environment.as_str().to_owned();
-        if !self.start(&environment) {
+        let environment = config.app.env.as_str().to_owned();
+        let section = config.get::<Flare>().cloned().unwrap_or_default();
+        if !self.start(&section, &environment) {
             return;
         }
 
         let mut layer = flareapp_tracing::layer();
-        if let Some(level) = self.send_logs {
+        if let Some(level) = section.send_logs {
             layer = layer.send_logs(level);
         }
         app.logging().layer(layer);

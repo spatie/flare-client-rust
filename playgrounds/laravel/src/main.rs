@@ -14,6 +14,8 @@ use std::process::ExitCode;
 use laravel::console::Console;
 use laravel::routing::Router;
 
+use flareapp::laravel::Flare;
+
 /// Imports the orders.
 #[derive(clap::Parser)]
 #[command(name = "import")]
@@ -68,8 +70,6 @@ fn main() -> ExitCode {
     // `.env` is optional, because the variables can also come from the shell.
     let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
 
-    let config = flareapp::config!().traces_sample_rate(1.0).debug(true);
-
     let mut app = laravel::Application::configure();
     if std::env::var_os("DATABASE_URL").is_none() {
         let path = std::env::temp_dir().join("flare-laravel-playground.sqlite");
@@ -81,7 +81,13 @@ fn main() -> ExitCode {
 
     app.booted(|_| users::create_tables())
         .with_providers(|providers| {
-            providers.add(flareapp::laravel::provider(config).send_logs(tracing::Level::INFO));
+            providers.add(flareapp::laravel::provider(flareapp::config!()));
+        })
+        .with_config(|config, _| {
+            let flare = config.section_mut::<Flare>();
+            flare.traces_sample_rate = Some(1.0);
+            flare.debug = Some(true);
+            flare.send_logs = Some(tracing::Level::INFO);
         })
         .with_routing(|routing, _| {
             routing.routes(routes);

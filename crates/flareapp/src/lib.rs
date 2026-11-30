@@ -176,7 +176,7 @@ pub mod opentelemetry {
 /// Connects Flare to Laravel for Rust. See the `flareapp-laravel` crate.
 #[cfg(feature = "laravel")]
 pub mod laravel {
-    pub use flareapp_laravel::FlareServiceProvider;
+    pub use flareapp_laravel::{Flare, FlareServiceProvider};
 
     /// Returns the Flare service provider for a Laravel app.
     ///
