@@ -181,9 +181,9 @@ pub mod laravel {
     /// Returns the Flare service provider for a Laravel app.
     ///
     /// The provider starts the Flare client with `config` when the application
-    /// registers its providers, unless the Flare client already runs. This
-    /// function gives the config the default transport of `flareapp`, like
-    /// [`init`](crate::init) does.
+    /// registers its providers, or reuses the Flare client if the client is already
+    /// running. This function gives the config the default transport of
+    /// `flareapp`, like [`init`](crate::init) does.
     ///
     /// # Examples
     ///

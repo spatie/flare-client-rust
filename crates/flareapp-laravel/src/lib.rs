@@ -49,10 +49,11 @@
 //! # What the provider does
 //!
 //! - The provider starts the Flare client with the config and the [`Flare`]
-//!   section, unless the Flare client already runs. When `#[flareapp::main]`
-//!   started the Flare client, the section only changes `send_logs`. When neither
-//!   the section nor the config has an environment, the environment of Laravel
-//!   (`APP_ENV`) becomes the Flare environment.
+//!   section, or reuses the Flare client if the client is already running, for
+//!   example from `#[flareapp::main]`. A reused client keeps its settings, so the
+//!   section then only changes `send_logs`. When neither the section nor the
+//!   config has an environment, the environment of Laravel (`APP_ENV`) becomes
+//!   the Flare environment.
 //! - The provider reports every failure of the app: failed requests, jobs,
 //!   scheduled tasks and workflows, and calls of `laravel::report()`. A failure
 //!   is an error with a `5xx` status, as Laravel decides. A report from
