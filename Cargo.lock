@@ -1221,6 +1221,7 @@ version = "0.2.0"
 dependencies = [
  "flareapp-core",
  "flareapp-otlp",
+ "flareapp-tracing",
  "opentelemetry",
  "opentelemetry_sdk",
  "serde_json",
