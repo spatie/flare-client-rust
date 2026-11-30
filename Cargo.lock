@@ -1376,6 +1376,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fake"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea6be833b323a56361118a747470a45a1bcd5c52a2ec9b1e40c83dafe687e453"
+dependencies = [
+ "deunicode",
+ "either",
+ "rand 0.10.3",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2630,6 +2641,7 @@ dependencies = [
  "comfy-table",
  "console",
  "cookie 0.18.3",
+ "fake",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -2644,16 +2656,19 @@ dependencies = [
  "laravel-rust-console",
  "laravel-rust-core",
  "laravel-rust-database",
+ "laravel-rust-database-macros",
  "laravel-rust-events",
  "laravel-rust-feature",
  "laravel-rust-http",
  "laravel-rust-http-macros",
  "laravel-rust-macros",
+ "laravel-rust-model-macros",
  "laravel-rust-notifications",
  "laravel-rust-queue",
  "laravel-rust-queue-macros",
  "laravel-rust-redis",
  "laravel-rust-schedule",
+ "laravel-rust-search",
  "laravel-rust-validation-macros",
  "laravel-rust-workflow",
  "laravel-vite-rust",
@@ -2671,6 +2686,7 @@ dependencies = [
  "sha2 0.11.1",
  "shlex",
  "signal-hook",
+ "sqlx",
  "subtle",
  "thiserror 2.0.21",
  "tokio",
@@ -2796,6 +2812,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "sqlx",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2814,8 +2831,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "733c0a0ef593e07aa1d547453e22ad48fd3c0c1e2ae52e0fdfdb0cb8b7b7fcf1"
 dependencies = [
  "anyhow",
+ "async-stream",
  "base64 0.23.1",
  "bigdecimal",
+ "fake",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -2825,9 +2844,13 @@ dependencies = [
  "laravel-rust-core",
  "laravel-rust-database-macros",
  "percent-encoding",
+ "regex",
  "serde",
  "serde_json",
  "serde_urlencoded",
+ "sqlx",
+ "sqlx-core",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2987,6 +3010,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-rust-model-macros"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a599e86989cebca7f8199981f4ed980bb268b175a1420c2b0e9fb623602c6b91"
+dependencies = [
+ "laravel-rust-macro-support",
+ "pluralizer",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "laravel-rust-notifications"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3096,6 +3132,31 @@ dependencies = [
  "shlex",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "laravel-rust-search"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff223caba70ddb8289a6c43b3280fa50151567c7102f8f7b35f484aa1fc43f14"
+dependencies = [
+ "futures-util",
+ "hex",
+ "inventory",
+ "jiff 1.0.3",
+ "laravel-rust-cache",
+ "laravel-rust-client",
+ "laravel-rust-console",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-events",
+ "laravel-rust-queue",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tokio",
+ "ulid",
+ "uuid",
 ]
 
 [[package]]
@@ -4600,6 +4661,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05b44e85bf579a8eeb4ceaa77a3a523baf2bf0e9bac7e40f405d537b5d2d5ccb"
 dependencies = [
  "base64 0.22.1",
+ "bigdecimal",
  "bytes",
  "cfg-if",
  "crc",
@@ -4616,15 +4678,19 @@ dependencies = [
  "log",
  "memchr",
  "percent-encoding",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "smallvec",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
  "url",
+ "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4671,6 +4737,7 @@ version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "90b8020fe17c5f2c245bfa2505d7ef59c5604839527c740266ad2214acebea27"
 dependencies = [
+ "bigdecimal",
  "bitflags 2.13.2",
  "byteorder",
  "bytes",
@@ -4688,7 +4755,9 @@ dependencies = [
  "sha2 0.11.1",
  "sqlx-core",
  "thiserror 2.0.21",
+ "time",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4699,6 +4768,7 @@ checksum = "87a2bdd6e83f6b3ea525ca9fee568030508b58355a43d0b2c1674d5f79dcd65e"
 dependencies = [
  "atoi",
  "base64 0.22.1",
+ "bigdecimal",
  "bitflags 2.13.2",
  "byteorder",
  "crc",
@@ -4714,6 +4784,7 @@ dependencies = [
  "log",
  "md-5",
  "memchr",
+ "num-bigint 0.4.8",
  "rand 0.10.3",
  "serde",
  "serde_json",
@@ -4722,7 +4793,9 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror 2.0.21",
+ "time",
  "tracing",
+ "uuid",
  "whoami",
 ]
 
@@ -4746,8 +4819,10 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror 2.0.21",
+ "time",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

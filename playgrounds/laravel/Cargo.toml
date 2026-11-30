@@ -10,7 +10,7 @@ publish = false
 clap.workspace = true
 dotenvy.workspace = true
 flareapp = { workspace = true, features = ["laravel"] }
-laravel-rust.workspace = true
+laravel-rust = { workspace = true, features = ["database-sqlite"] }
 tracing.workspace = true
 
 [lints]
