@@ -1,0 +1,154 @@
+//! The `Flare` config section, which a Laravel app reads from its environment and
+//! can change in a config file.
+
+use laravel::config::Section;
+use tracing::Level;
+
+use flareapp_core::Config;
+
+/// The settings of Flare in a Laravel app.
+///
+/// Laravel reads the section from its environment, so `.env`, `.env.testing` and
+/// the `with_env` overrides of tests all apply. A setting that the section leaves
+/// empty keeps the value of the config that the app passed to the provider, like
+/// the value of `flareapp::config!()`. A setting that the section sets wins.
+///
+/// To change a setting in code, change the section in a `with_config` callback.
+/// The callbacks run after Laravel reads the section from the environment. A
+/// config file with `#[config::section]` only replaces the sections of Laravel
+/// itself.
+///
+/// ```no_run
+/// use flareapp_laravel::Flare;
+///
+/// laravel::Application::configure().with_config(|config, _| {
+///     let flare = config.section_mut::<Flare>();
+///     flare.traces_sample_rate = Some(0.1);
+///     flare.send_logs = Some(tracing::Level::WARN);
+/// });
+/// ```
+///
+/// When a variable has a value that does not parse, like `FLARE_DEBUG=maybe`,
+/// Laravel refuses to start, and lists the variable with every other problem.
+#[derive(Debug, Clone, Section)]
+pub struct Flare {
+    /// The private API key of the Flare project. Without a key, Flare is disabled.
+    #[env("FLARE_KEY")]
+    pub key: Option<String>,
+    /// The environment that Flare shows, like `production`. Without an
+    /// environment, Flare sends the environment of Laravel, `APP_ENV`.
+    #[env("FLARE_ENVIRONMENT")]
+    pub environment: Option<String>,
+    /// The share of traces to send, from `0.0` (none) to `1.0` (all).
+    #[env("FLARE_TRACES_SAMPLE_RATE")]
+    pub traces_sample_rate: Option<f64>,
+    /// The URL that Flare sends its data to.
+    #[env("FLARE_ENDPOINT")]
+    pub endpoint: Option<String>,
+    /// Prints what the Flare client does to stderr.
+    #[env("FLARE_DEBUG")]
+    pub debug: Option<bool>,
+    /// The least serious level of the events that go to Flare as logs. Off by
+    /// default, because logs use your Flare log quota. Only code sets this setting,
+    /// no variable.
+    pub send_logs: Option<Level>,
+}
+
+impl Flare {
+    /// Puts the settings that the section sets in `config`. A setting that the
+    /// section leaves empty, or sets to a blank text, keeps the value of `config`.
+    ///
+    /// Without an environment in the section or in `config`, the config gets
+    /// `app_environment`, the environment of Laravel.
+    pub(crate) fn apply(&self, config: Config, app_environment: &str) -> Config {
+        let mut config = config;
+        if let Some(key) = non_blank(self.key.as_deref()) {
+            config = config.api_key(key);
+        }
+        if let Some(endpoint) = non_blank(self.endpoint.as_deref()) {
+            config = config.endpoint(endpoint);
+        }
+        if let Some(environment) = non_blank(self.environment.as_deref()) {
+            config = config.environment(environment);
+        }
+        if let Some(rate) = self.traces_sample_rate {
+            config = config.traces_sample_rate(rate);
+        }
+        if let Some(debug) = self.debug {
+            config = config.debug(debug);
+        }
+
+        config.default_environment(app_environment)
+    }
+}
+
+/// Returns the text without the spaces around the text, or `None` for a missing
+/// or blank text.
+fn non_blank(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|text| !text.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the `Debug` text of the config, which shows each setting, with the
+    /// API key hidden.
+    fn settings(section: &Flare, config: Config) -> String {
+        format!("{:?}", section.apply(config, "staging"))
+    }
+
+    #[test]
+    fn a_setting_of_the_section_wins_over_the_config() {
+        let section = Flare {
+            environment: Some("qa".to_owned()),
+            ..Flare::default()
+        };
+
+        let settings = settings(&section, Config::new().environment("production"));
+
+        assert!(
+            settings.contains(r#"environment: Some("qa")"#),
+            "{settings}"
+        );
+    }
+
+    #[test]
+    fn an_empty_section_keeps_the_settings_of_the_config() {
+        let settings = settings(&Flare::default(), Config::new().environment("production"));
+
+        assert!(
+            settings.contains(r#"environment: Some("production")"#),
+            "{settings}"
+        );
+    }
+
+    #[test]
+    fn without_an_environment_the_config_gets_the_environment_of_laravel() {
+        let settings = settings(&Flare::default(), Config::new());
+
+        assert!(
+            settings.contains(r#"environment: Some("staging")"#),
+            "{settings}"
+        );
+    }
+
+    #[test]
+    fn a_blank_key_keeps_the_config_without_a_key() {
+        let section = Flare {
+            key: Some("  ".to_owned()),
+            ..Flare::default()
+        };
+
+        let settings = settings(&section, Config::new());
+
+        assert!(settings.contains("api_key: None"), "{settings}");
+    }
+
+    #[test]
+    fn a_blank_text_counts_as_not_set() {
+        assert_eq!(non_blank(Some(" \n")), None);
+        assert_eq!(non_blank(None), None);
+        assert_eq!(non_blank(Some(" key ")), Some("key"));
+    }
+}

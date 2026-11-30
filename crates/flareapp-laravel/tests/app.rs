@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use flareapp_core::test_support::{FakeTransport, json_attribute, span_named, string_value};
 use flareapp_core::{Config, OtlpProtocol};
-use flareapp_laravel::FlareServiceProvider;
+use flareapp_laravel::{Flare, FlareServiceProvider};
 
 /// Imports the orders.
 #[derive(clap::Parser)]
@@ -67,12 +67,17 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     let app = Application::configure()
         .replace_env(Env::from_iter([
             ("APP_ENV", "staging"),
+            // The `Flare` section reads this variable, and wins over `APP_ENV`.
+            ("FLARE_ENVIRONMENT", "qa"),
             ("LOG_LEVEL", "warn"),
             ("DB_CONNECTION", "sqlite"),
             ("DATABASE_URL", "sqlite::memory:"),
         ]))
         .with_providers(|providers| {
             providers.add(FlareServiceProvider::new(config));
+        })
+        .with_config(|config, _| {
+            config.section_mut::<Flare>().send_logs = Some(tracing::Level::ERROR);
         })
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
@@ -112,6 +117,29 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
 
     assert_reports(&transport.bodies("/v1/errors"));
     assert_spans(&transport.spans());
+    // `send_logs` of the section sends the error lines that Laravel logs.
+    assert_ne!(transport.log_records(), Vec::<Value>::new());
+}
+
+#[test]
+fn an_invalid_flare_variable_stops_the_app() {
+    let created = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_ENV", "staging"),
+            ("FLARE_DEBUG", "maybe"),
+        ]))
+        .with_providers(|providers| {
+            providers.add(FlareServiceProvider::new(Config::new()));
+        })
+        .try_create();
+
+    let error = created.err().map(|error| error.to_string());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|error| error.contains("FLARE_DEBUG")),
+        "{error:?}"
+    );
 }
 
 /// Returns `true` when a frame of `report` is in this file. With `RUST_BACKTRACE`
@@ -157,10 +185,7 @@ fn assert_reports(reports: &[Value]) {
         "{failed:#?}"
     );
     assert!(failed["attributes"]["http.request.headers"].is_object());
-    assert_eq!(
-        failed["attributes"]["deployment.environment.name"],
-        "staging"
-    );
+    assert_eq!(failed["attributes"]["deployment.environment.name"], "qa");
 
     let reported = report(reports, "disk full");
     assert_eq!(reported["handled"], true, "{reported:#?}");
