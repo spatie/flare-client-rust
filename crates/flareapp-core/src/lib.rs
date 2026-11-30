@@ -61,7 +61,7 @@ pub use source_path::{
 #[doc(hidden)]
 pub use span_rules::{
     EntryFields, MAX_ATTRIBUTES, MAX_EVENTS, MAX_SPANS_PER_TRACE, finish_span, parse_kind,
-    set_span_attribute,
+    sampled_span_flags, set_span_attribute,
 };
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 

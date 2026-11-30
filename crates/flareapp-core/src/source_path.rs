@@ -26,6 +26,7 @@ const FLARE_CRATES: &[&str] = &[
     "flareapp_core",
     "flareapp_log",
     "flareapp_macros",
+    "flareapp_opentelemetry",
     "flareapp_otlp",
     "flareapp_panic",
     "flareapp_reqwest",

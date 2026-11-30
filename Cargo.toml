@@ -20,6 +20,7 @@ flareapp-anyhow = { path = "crates/flareapp-anyhow", version = "0.2.0" }
 flareapp-core = { path = "crates/flareapp-core", version = "0.2.0" }
 flareapp-log = { path = "crates/flareapp-log", version = "0.2.0" }
 flareapp-macros = { path = "crates/flareapp-macros", version = "0.2.0" }
+flareapp-opentelemetry = { path = "crates/flareapp-opentelemetry", version = "0.2.0" }
 flareapp-otlp = { path = "crates/flareapp-otlp", version = "0.2.0" }
 flareapp-panic = { path = "crates/flareapp-panic", version = "0.2.0" }
 flareapp-reqwest = { path = "crates/flareapp-reqwest", version = "0.2.0" }
@@ -43,7 +44,9 @@ gethostname = "1.1.0"
 http = "1.5.0"
 httpdate = "1.0.3"
 log = { version = "0.4.34", features = ["std"] }
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "logs"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
 os_info = { version = "3.15.0", default-features = false }
 pin-project-lite = "0.2.17"
 prost = { version = "0.14.4", default-features = false, features = ["std"] }
@@ -67,6 +70,7 @@ tokio = { version = "1.54.1", default-features = false }
 trybuild = "1.0.122"
 tower-service = "0.3.3"
 tracing = "0.1.44"
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std"] }
 ureq = { version = "3.5.0", default-features = false, features = ["rustls", "platform-verifier"] }
 uuid = { version = "1.26.1", default-features = false }

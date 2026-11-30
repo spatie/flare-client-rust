@@ -13,7 +13,7 @@ use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_core::{
     EntryPoint, LogLine, MAX_EVENTS, MAX_SPANS_PER_TRACE, finish_span, parse_kind,
-    set_span_attribute,
+    sampled_span_flags, set_span_attribute,
 };
 use flareapp_otlp::{
     AnyValue, Event, KeyValue, KeyValueList, Span, SpanId, SpanKind, Status, StatusCode, TraceId,
@@ -40,15 +40,6 @@ const MAX_EXPECTED_QUERIES: usize = 32;
 /// The W3C flag that says the trace is sampled. It is bit 0 of the flags in a
 /// `traceparent` header, and of the OTLP span `flags`.
 pub(crate) const FLAG_SAMPLED: u32 = 0x01;
-
-/// Bit 8 of the OTLP span `flags`. It says that bit 9 has a value. Without bit 8,
-/// a receiver reads bit 9 as unknown.
-const FLAG_HAS_IS_REMOTE: u32 = 0x100;
-
-/// Bit 9 of the OTLP span `flags`. It says that the parent span is in another
-/// process, like the service that sent an incoming request. Flare reads it to tell
-/// the first span of a service apart from a child span.
-const FLAG_IS_REMOTE: u32 = 0x200;
 
 /// The finished spans of one trace in this process. They wait here until the
 /// local root closes, and then go out together.
@@ -433,7 +424,7 @@ impl SpanData {
         // A remote parent can change these after the span started.
         span.trace_id = self.trace_id;
         span.parent_span_id = self.role.parent_span_id();
-        span.flags = flags(self.role.has_remote_parent());
+        span.flags = sampled_span_flags(self.role.has_remote_parent());
         span.end_time_unix_nano = now_unix_nanos();
 
         self.trace.push(span);
@@ -456,20 +447,9 @@ impl SpanData {
             status_is_explicit: false,
         };
         let mut span = recording.into_span(false, None);
-        span.flags = flags(false);
+        span.flags = sampled_span_flags(false);
 
         self.trace.push(span);
-    }
-}
-
-/// Returns the OTLP span `flags` of a sampled span.
-fn flags(parent_is_remote: bool) -> u32 {
-    let flags = FLAG_SAMPLED | FLAG_HAS_IS_REMOTE;
-
-    if parent_is_remote {
-        flags | FLAG_IS_REMOTE
-    } else {
-        flags
     }
 }
 

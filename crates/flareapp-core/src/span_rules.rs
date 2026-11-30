@@ -20,6 +20,31 @@ pub const MAX_ATTRIBUTES: usize = 128;
 /// The most events a span keeps.
 pub const MAX_EVENTS: usize = 128;
 
+/// The W3C flag that says the trace is sampled. The flag is bit 0 of the flags in a
+/// `traceparent` header, and of the OTLP span `flags`.
+const FLAG_SAMPLED: u32 = 0x01;
+
+/// Bit 8 of the OTLP span `flags`. This bit says that bit 9 has a value. Without
+/// bit 8, a receiver reads bit 9 as unknown.
+const FLAG_HAS_IS_REMOTE: u32 = 0x100;
+
+/// Bit 9 of the OTLP span `flags`. This bit says that the parent span is in
+/// another process, like the service that sent an incoming request. Flare reads
+/// the bit to tell the first span of a service apart from a child span.
+const FLAG_IS_REMOTE: u32 = 0x200;
+
+/// Returns the OTLP span `flags` of a sampled span. `parent_is_remote` is `true`
+/// when the parent span is in another process.
+pub fn sampled_span_flags(parent_is_remote: bool) -> u32 {
+    let flags = FLAG_SAMPLED | FLAG_HAS_IS_REMOTE;
+
+    if parent_is_remote {
+        flags | FLAG_IS_REMOTE
+    } else {
+        flags
+    }
+}
+
 /// Sets an attribute on `span`, or replaces the attribute when the span already
 /// has one with that key.
 ///
@@ -47,8 +72,8 @@ where
 
 /// Adds the Flare attributes to a span that ended, right before the span is sent.
 ///
-/// - The span gets a `flare.span_type`, unless the span already has one. See
-///   [`mapped_span_type`].
+/// - The span gets a Flare span type in `flare.span_type`, like `request` or
+///   `query`, unless the span already has one.
 /// - The first span of the trace in this process gets the `flare.entry_point.*`
 ///   attributes of `entry_point`. Entry point attributes that the span set itself
 ///   win.

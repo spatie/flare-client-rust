@@ -28,6 +28,7 @@ sqlx-postgres = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/postgres"]
 sqlx-mysql = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/mysql"]
 sqlx-sqlite = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/sqlite"]
 anyhow = ["backtrace", "dep:flareapp-anyhow", "dep:anyhow"]
+opentelemetry = ["dep:flareapp-opentelemetry"]
 host-details = ["flareapp-core/host-details"]
 
 [dependencies]
@@ -38,6 +39,7 @@ flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
 flareapp-log = { workspace = true, optional = true }
 flareapp-macros = { workspace = true, optional = true }
+flareapp-opentelemetry = { workspace = true, optional = true }
 flareapp-panic = { workspace = true, optional = true }
 flareapp-reqwest = { workspace = true, optional = true }
 flareapp-sqlx = { workspace = true, optional = true }
