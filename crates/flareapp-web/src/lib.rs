@@ -338,6 +338,18 @@ impl RequestDetails {
         (span, scope)
     }
 
+    /// Returns the request data that an error report gets, like `url.full` and
+    /// `http.request.headers`. The URL is redacted, as [`redact_url`] describes.
+    ///
+    /// Use this function for a framework that makes the request span itself, like
+    /// Laravel for Rust. [`RequestDetails::into_span_and_scope`] returns the same
+    /// data in the scope of the request.
+    pub fn into_attributes(self) -> Vec<(&'static str, Value)> {
+        let url = redact_url(&self.url);
+
+        self.attributes_with_url(url)
+    }
+
     /// Returns the scope of the request. `url` is the redacted URL.
     fn into_scope(self, url: String) -> Scope {
         let entry_point = web_entry_point(&WebRequest {
@@ -350,31 +362,40 @@ impl RequestDetails {
 
         let mut scope = Scope::default();
         scope.set_entry_point(entry_point);
-        scope.set_attribute("http.request.method", self.method);
-        scope.set_attribute("url.full", url);
-        scope.set_attribute("url.path", self.path);
-        scope.set_attribute("url.scheme", self.scheme);
-        scope.set_attribute("http.request.headers", self.headers.into_json());
-        if let Some(query) = self.query {
-            scope.set_attribute("url.query", redact_query(&query));
-        }
-        if let Some(host) = self.host {
-            scope.set_attribute("server.address", host);
-        }
-        if let Some(user_agent) = self.user_agent {
-            scope.set_attribute("user_agent.original", user_agent);
-        }
-        if let Some(ClientAddress(client_address)) = self.client_address {
-            scope.set_attribute("client.address", client_address);
-        }
-        if let Some(route) = self.route {
-            scope.set_attribute("http.route", route);
-        }
-        if let Some(framework) = self.framework {
-            scope.set_attribute("flare.framework.name", framework);
+        for (key, value) in self.attributes_with_url(url) {
+            scope.set_attribute(key, value);
         }
 
         scope
+    }
+
+    /// Returns the request data for an error report. `url` is the redacted URL.
+    fn attributes_with_url(self, url: String) -> Vec<(&'static str, Value)> {
+        let mut attributes = vec![
+            ("http.request.method", Value::String(self.method)),
+            ("url.full", Value::String(url)),
+            ("url.path", Value::String(self.path)),
+            ("url.scheme", Value::String(self.scheme)),
+            ("http.request.headers", self.headers.into_json()),
+        ];
+        let optional = [
+            ("url.query", self.query.map(|query| redact_query(&query))),
+            ("server.address", self.host),
+            ("user_agent.original", self.user_agent),
+            (
+                "client.address",
+                self.client_address.map(|ClientAddress(address)| address),
+            ),
+            ("http.route", self.route),
+            ("flare.framework.name", self.framework.map(str::to_owned)),
+        ];
+        attributes.extend(
+            optional
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, Value::String(value?)))),
+        );
+
+        attributes
     }
 
     /// Returns the root span of the request. `url` is the redacted URL.

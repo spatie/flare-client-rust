@@ -243,6 +243,20 @@ impl Config {
         self
     }
 
+    /// Sets the environment, like [`Config::environment`], when the config has no
+    /// environment yet.
+    ///
+    /// Framework integrations use this function to send the environment of the
+    /// framework, like the `APP_ENV` of Laravel for Rust. `FLARE_ENVIRONMENT` and an
+    /// environment that your code sets still win.
+    pub fn default_environment<S: Into<String>>(mut self, environment: S) -> Self {
+        if self.environment.is_none() {
+            self.environment = non_blank(&environment.into()).map(str::to_owned);
+        }
+
+        self
+    }
+
     /// Prints what the Flare client does to stderr, like sent requests and errors.
     /// Turn this on while you set up the Flare client.
     pub fn debug(mut self, debug: bool) -> Self {
@@ -570,6 +584,19 @@ mod tests {
         assert_eq!(blank.environment, None);
         assert_eq!(from_env.environment.as_deref(), Some("production"));
         assert_eq!(blank_env.environment, None);
+    }
+
+    #[test]
+    fn a_default_environment_fills_in_only_a_missing_environment() {
+        let missing = Config::defaults().default_environment("local");
+        let set = Config::defaults()
+            .environment("production")
+            .default_environment("local");
+        let from_env = from([("FLARE_ENVIRONMENT", "staging")]).default_environment("local");
+
+        assert_eq!(missing.environment.as_deref(), Some("local"));
+        assert_eq!(set.environment.as_deref(), Some("production"));
+        assert_eq!(from_env.environment.as_deref(), Some("staging"));
     }
 
     #[test]
