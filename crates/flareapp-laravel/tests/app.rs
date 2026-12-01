@@ -79,6 +79,10 @@ fn report<'a>(reports: &'a [Value], message: &str) -> &'a Value {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the file has one test, because the logger sets the subscriber of the process"
+)]
 async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     let transport = FakeTransport::default();
     let config = Config::new()
