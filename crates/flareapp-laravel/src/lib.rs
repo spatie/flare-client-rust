@@ -150,6 +150,7 @@ mod command;
 mod config;
 mod content_lines;
 mod phases;
+mod redact;
 mod report;
 mod request;
 mod spans;
@@ -252,6 +253,7 @@ impl ServiceProvider for FlareServiceProvider {
         app.logging().layer(layer.with_filter(filter_fn(|metadata| {
             content_lines::allows(metadata) && sqlx_lines::allows(metadata)
         })));
+        app.logging().layer(request::RouteRedactionLayer);
         app.logging().tracer_provider(spans::tracer_provider());
         app.errors().report_all(report::report);
         let middleware = app.middleware().append(request::RequestDetailsMiddleware);

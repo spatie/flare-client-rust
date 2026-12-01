@@ -29,13 +29,15 @@ pub(crate) fn tracer_provider() -> SdkTracerProvider {
 
 /// Adds data that Laravel does not record to a span that ended: the arguments of
 /// the process on the command span, and the phase spans of a request span.
-/// Returns the phase spans.
+/// Returns the phase spans. The function also redacts the secrets in the URL of a
+/// request span, like the token of a password reset link.
 ///
 /// The span keeps its name, its kind and the attributes of Laravel. While the
 /// phase spans are off, the function returns no spans. See
 /// [`PHASE_SPANS`](crate::phases::PHASE_SPANS).
 fn enrich(span: &mut Span) -> Vec<Span> {
     crate::command::add_command_args(span);
+    crate::redact::redact_request_span(span);
 
     if crate::phases::PHASE_SPANS {
         crate::phases::phase_spans(span)

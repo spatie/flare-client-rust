@@ -154,6 +154,9 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
 
                     Err::<String, _>(laravel::Error::msg("the mail page broke"))
                 });
+                route.get("/reset-password/{token}", async || {
+                    Err::<String, _>(laravel::Error::msg("the reset page broke"))
+                });
                 route.get("/answer", async || {
                     let rows = laravel::db::query!("SELECT 42 AS answer").select().await?;
 
@@ -191,6 +194,11 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     app.get("/discard").await.assert_status(500);
     app.get("/panic").await.assert_status(500);
     app.get("/mail").await.assert_status(500);
+    app.get(format!(
+        "/reset-password/{RESET_TOKEN}?email=taylor%40laravel.com"
+    ))
+    .await
+    .assert_status(500);
     app.get("/answer").await.assert_ok();
     app.get("/api/orders").await.assert_ok();
     app.get("/api/dispatch").await.assert_ok();
@@ -210,9 +218,49 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     assert_spans(&transport.spans());
     assert_scopes(&transport.bodies("/v1/traces"));
     assert_no_phases(&transport.spans());
+    assert_reset_link_is_redacted(&reports, &logs, &transport.spans());
 
     drop(app);
     assert!(flareapp_core::active_client().is_none());
+}
+
+/// The token of the password reset request in the test.
+const RESET_TOKEN: &str = "4Fq9ZxLmK2pT";
+
+/// Checks that the report, the log line, the request span and the entry point of the password
+/// reset request hold neither the token nor the email address.
+fn assert_reset_link_is_redacted(reports: &[Value], logs: &[Value], spans: &[Value]) {
+    let failed = report(reports, "the reset page broke");
+    let url = "http://localhost/reset-password/REDACTED?email=REDACTED";
+    assert_eq!(failed["attributes"]["url.full"], url, "{failed:#?}");
+    assert_eq!(
+        failed["attributes"]["url.path"], "/reset-password/REDACTED",
+        "{failed:#?}"
+    );
+    assert_eq!(
+        entry_point_attribute(failed, "flare.entry_point.value"),
+        Some(url),
+        "{failed:#?}"
+    );
+
+    let request = span_named(spans, "GET /reset-password/{token}");
+    assert_eq!(
+        json_attribute(request, "url.full"),
+        Some(&string_value(url))
+    );
+    assert_eq!(
+        json_attribute(request, "url.path"),
+        Some(&string_value("/reset-password/REDACTED"))
+    );
+
+    let line = log(logs, "the reset page broke");
+
+    for item in [failed, request, line] {
+        let text = item.to_string();
+        for secret in [RESET_TOKEN, "taylor", "laravel.com"] {
+            assert!(!text.contains(secret), "{secret} in {item:#?}");
+        }
+    }
 }
 
 #[test]
@@ -261,7 +309,7 @@ fn stack_traces_are_on() -> bool {
 /// Checks the reports of the failed request, the call of `laravel::report()`
 /// and the panic. The command and the job call `laravel::report()` too.
 fn assert_reports(reports: &[Value]) {
-    assert_eq!(reports.len(), 7, "{reports:#?}");
+    assert_eq!(reports.len(), 8, "{reports:#?}");
 
     for report in reports {
         assert_eq!(report["attributes"]["app.reviewed"], true, "{report:#?}");
