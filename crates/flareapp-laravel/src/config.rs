@@ -1,6 +1,8 @@
 //! The `Flare` config section, which a Laravel app reads from its environment and
 //! can change in a config file.
 
+use std::fmt;
+
 use laravel::config::Section;
 use tracing::Level;
 
@@ -30,7 +32,8 @@ use flareapp_core::Config;
 ///
 /// When a variable has a value that does not parse, like `FLARE_DEBUG=maybe`,
 /// Laravel refuses to start, and lists the variable with every other problem.
-#[derive(Debug, Clone, Section)]
+/// The `Debug` output hides the API key, while keeping the other settings visible.
+#[derive(Clone, Section)]
 pub struct Flare {
     /// The private API key of the Flare project. Without a key, Flare is disabled.
     #[env("FLARE_KEY")]
@@ -54,6 +57,19 @@ pub struct Flare {
     /// default, because logs use your Flare log quota.
     #[env("FLARE_SEND_LOGS")]
     pub send_logs: Option<Level>,
+}
+
+impl fmt::Debug for Flare {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Flare")
+            .field("key", &self.key.as_ref().map(|_| "<hidden>"))
+            .field("environment", &self.environment)
+            .field("traces_sample_rate", &self.traces_sample_rate)
+            .field("endpoint", &self.endpoint)
+            .field("debug", &self.debug)
+            .field("send_logs", &self.send_logs)
+            .finish()
+    }
 }
 
 impl Flare {
@@ -170,6 +186,23 @@ mod tests {
         let section = Flare::from_env(&laravel::config::Env::default());
 
         assert_eq!(section.send_logs, None);
+    }
+
+    #[test]
+    fn debug_hides_the_api_key_but_keeps_other_settings() {
+        let section = Flare {
+            key: Some("private-project-key".to_owned()),
+            environment: Some("staging".to_owned()),
+            ..Flare::default()
+        };
+
+        for debug in [format!("{section:?}"), format!("{section:#?}")] {
+            assert!(!debug.contains("private-project-key"), "{debug}");
+            assert!(debug.contains("<hidden>"), "{debug}");
+            assert!(debug.contains("staging"), "{debug}");
+        }
+        assert_eq!(section.key.as_deref(), Some("private-project-key"));
+        assert!(format!("{:?}", Flare::default()).contains("key: None"));
     }
 
     #[test]
