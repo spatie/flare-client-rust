@@ -16,11 +16,15 @@ use flareapp_otlp::{AnyValue, KeyValue, Resource};
 use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report, ResolvedReport};
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
-use crate::scope::{Breadcrumb, Glow, User};
+use crate::scope::{Breadcrumb, Glow, Query, User};
 
 /// Flare rejects error bodies above 550,000 bytes, so the encoder stays a bit
 /// below that.
 const MAX_REPORT_BYTES: usize = 512 * 1024;
+
+/// The event type of a database query. The timeline of Flare shows only this
+/// type as a query, with the SQL and the connection.
+const QUERY_EVENT: &str = "php_query";
 
 /// How many frames a trimmed report keeps.
 const MAX_TRIMMED_FRAMES: usize = 50;
@@ -91,9 +95,9 @@ impl ResolvedReport {
     /// Encodes the report as the JSON body for `/v1/errors`.
     ///
     /// When the body is bigger than [`MAX_REPORT_BYTES`], this function keeps only
-    /// the first frames and the start of the message, and then drops the
-    /// timeline. The body can still be too big, for example when the context is
-    /// very large.
+    /// the first frames and the start of the message. Then the function drops the
+    /// queries, and then the rest of the timeline. The body can still be too big,
+    /// for example when the context is very large.
     pub(crate) fn encode(&self, resource: &Resource) -> serde_json::Result<Vec<u8>> {
         let report = &self.report;
         let mut payload = ReportPayload {
@@ -122,6 +126,13 @@ impl ResolvedReport {
 
         payload.stacktrace.truncate(MAX_TRIMMED_FRAMES);
         payload.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
+        let body = serde_json::to_vec(&payload)?;
+        if body.len() <= MAX_REPORT_BYTES {
+            return Ok(body);
+        }
+
+        // The queries can fill the timeline, so they go before the glows and logs.
+        payload.events.retain(|event| event.kind != QUERY_EVENT);
         let body = serde_json::to_vec(&payload)?;
         if body.len() <= MAX_REPORT_BYTES {
             return Ok(body);
@@ -162,7 +173,8 @@ fn hex_address(address: usize) -> String {
     format!("{address:#x}")
 }
 
-/// Builds the timeline: glows and log breadcrumbs, oldest first.
+/// Builds the timeline: glows, log breadcrumbs and queries, oldest first. The
+/// time of a query is the start of the query.
 fn events(report: &Report) -> Vec<EventPayload> {
     let mut events: Vec<EventPayload> = report
         .scope
@@ -170,10 +182,26 @@ fn events(report: &Report) -> Vec<EventPayload> {
         .iter()
         .map(glow_event)
         .chain(report.scope.breadcrumbs.iter().map(breadcrumb_event))
+        .chain(report.scope.queries.iter().map(query_event))
         .collect();
     events.sort_by_key(|event| event.start_time_unix_nano);
 
     events
+}
+
+/// Turns a query into a timeline event of type [`QUERY_EVENT`], in the shape of
+/// the query events of the PHP client. The SQL goes in `db.statement`.
+fn query_event(query: &Query) -> EventPayload {
+    let mut attributes: Map<String, Value> =
+        fields_to_json(&query.attributes).into_iter().collect();
+    attributes.insert("db.statement".to_owned(), Value::from(query.sql.clone()));
+
+    EventPayload {
+        kind: QUERY_EVENT,
+        start_time_unix_nano: query.start_time_unix_nano,
+        end_time_unix_nano: Some(query.end_time_unix_nano),
+        attributes,
+    }
 }
 
 /// Turns a log breadcrumb into a timeline event of type `log`.
@@ -319,7 +347,7 @@ mod tests {
 
     use super::*;
     use crate::report::{ResolveFrames, StackTrace};
-    use crate::scope::{Breadcrumb, Glow, Scope, User};
+    use crate::scope::{Breadcrumb, Glow, Query, Scope, User};
     use crate::test_support::{global_entry_point, in_queue_span, serial};
 
     fn resource() -> Resource {
@@ -606,6 +634,93 @@ mod tests {
             events[1]["attributes"]["log.context"],
             json!({ "order_id": 7 })
         );
+    }
+
+    fn query(sql: &str, start_time_unix_nano: u64) -> Query {
+        Query {
+            sql: sql.to_owned(),
+            attributes: vec![
+                KeyValue::new("laravel.db.connection", "sqlite"),
+                KeyValue::new("code.line.number", 12_i64),
+            ],
+            start_time_unix_nano,
+            end_time_unix_nano: start_time_unix_nano + 5,
+        }
+    }
+
+    #[test]
+    fn queries_become_query_events() {
+        let scope = Scope {
+            queries: VecDeque::from([query("select * from users where id = ?", 1)]),
+            ..Scope::default()
+        };
+        let mut report = report();
+        report.attach(scope, None, None);
+
+        let event = &encode(report)["events"][0];
+
+        assert_eq!(
+            *event,
+            json!({
+                "type": "php_query",
+                "startTimeUnixNano": 1,
+                "endTimeUnixNano": 6,
+                "attributes": {
+                    "db.statement": "select * from users where id = ?",
+                    "laravel.db.connection": "sqlite",
+                    "code.line.number": 12,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn queries_join_the_timeline_by_their_start() {
+        let scope = Scope {
+            glows: VecDeque::from([Glow {
+                name: "checkout started".to_owned(),
+                level: Level::Info,
+                context: Value::Null,
+                time_unix_nano: 2,
+            }]),
+            queries: VecDeque::from([query("select 1", 1), query("select 2", 3)]),
+            ..Scope::default()
+        };
+        let mut report = report();
+        report.attach(scope, None, None);
+
+        let events = &encode(report)["events"];
+
+        let types: Vec<&Value> = events
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|event| &event["type"])
+            .collect();
+        assert_eq!(types, ["php_query", "glow", "php_query"]);
+    }
+
+    #[test]
+    fn drops_the_queries_before_the_glows_and_logs() {
+        let scope = Scope {
+            glows: VecDeque::from([Glow {
+                name: "checkout started".to_owned(),
+                level: Level::Info,
+                context: Value::Null,
+                time_unix_nano: 1,
+            }]),
+            queries: vec![query(&"x".repeat(10_000), 2); 100].into(),
+            ..Scope::default()
+        };
+        let mut report = report();
+        report.attach(scope, None, None);
+
+        let body = report.resolve_frames(false).encode(&resource()).unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert!(body.len() <= MAX_REPORT_BYTES);
+        assert_eq!(json["events"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["events"][0]["type"], "glow");
     }
 
     #[test]
