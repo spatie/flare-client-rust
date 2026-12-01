@@ -45,6 +45,18 @@ pub fn sampled_span_flags(parent_is_remote: bool) -> u32 {
     }
 }
 
+/// Returns `true` when `span` is the first span of its trace in this process: the
+/// span has no parent, or the parent span is in another process.
+///
+/// The function reads the parent from the `flags` of the span, which
+/// [`sampled_span_flags`] sets. The OpenTelemetry bridge has the same check on
+/// the `SpanData` of the SDK, before the bridge sets the flags.
+pub fn is_local_root(span: &Span) -> bool {
+    let remote_parent = FLAG_HAS_IS_REMOTE | FLAG_IS_REMOTE;
+
+    span.parent_span_id.is_none() || span.flags & remote_parent == remote_parent
+}
+
 /// Sets an attribute on `span`, or replaces the attribute when the span already
 /// has one with that key.
 ///
@@ -79,8 +91,8 @@ where
 ///   win.
 /// - A `command` span gets `process.command`, the attribute that Flare groups
 ///   commands by.
-/// - A span without the error status loses its status message, because
-///   OpenTelemetry allows a status message only with the error status.
+/// - A span without the error status loses its status message, as
+///   [`clear_status_message_unless_error`] describes.
 ///
 /// Pass `entry_point` only for the first span of the trace in this process.
 pub fn finish_span(span: &mut Span, is_local_root: bool, entry_point: Option<&EntryPoint>) {
@@ -104,6 +116,15 @@ pub fn finish_span(span: &mut Span, is_local_root: bool, entry_point: Option<&En
         let name = span.name.to_string();
         set_span_attribute(span, "process.command", name);
     }
+    clear_status_message_unless_error(span);
+}
+
+/// Removes the status message of a span without the error status, because
+/// OpenTelemetry allows a status message only with the error status.
+///
+/// [`finish_span`] calls this function. Call this function yourself for a span
+/// that gets no Flare attributes, so that the span still follows this rule.
+pub fn clear_status_message_unless_error(span: &mut Span) {
     if span.status.code != StatusCode::Error {
         span.status.message = None;
     }
@@ -329,6 +350,33 @@ mod tests {
     #[test]
     fn ignores_unknown_kinds() {
         assert_eq!(parse_kind("sideways"), None);
+    }
+
+    #[test]
+    fn a_span_without_a_parent_is_a_local_root() {
+        assert!(is_local_root(&span(SpanKind::Internal)));
+    }
+
+    #[test]
+    fn a_span_with_a_remote_parent_is_a_local_root() {
+        let span = Span {
+            parent_span_id: Some(SpanId::random()),
+            flags: sampled_span_flags(true),
+            ..span(SpanKind::Server)
+        };
+
+        assert!(is_local_root(&span));
+    }
+
+    #[test]
+    fn a_span_with_a_parent_in_this_process_is_not_a_local_root() {
+        let span = Span {
+            parent_span_id: Some(SpanId::random()),
+            flags: sampled_span_flags(false),
+            ..span(SpanKind::Internal)
+        };
+
+        assert!(!is_local_root(&span));
     }
 
     #[test]

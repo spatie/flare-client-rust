@@ -61,8 +61,9 @@ pub use source_path::{
 };
 #[doc(hidden)]
 pub use span_rules::{
-    EntryFields, MAX_ATTRIBUTES, MAX_EVENTS, MAX_SPANS_PER_TRACE, finish_span, parse_kind,
-    sampled_span_flags, set_span_attribute,
+    EntryFields, MAX_ATTRIBUTES, MAX_EVENTS, MAX_SPANS_PER_TRACE,
+    clear_status_message_unless_error, finish_span, is_local_root, parse_kind, sampled_span_flags,
+    set_span_attribute,
 };
 #[doc(hidden)]
 pub use span_source::{SpanSource, set_span_source, span_source};
