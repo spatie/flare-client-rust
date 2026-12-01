@@ -1,12 +1,20 @@
 //! Connects Flare to Laravel for Rust: the errors, logs and traces of a Laravel app
 //! go to Flare.
 //!
-//! Apps use this crate through the feature `laravel` of `flareapp`. Add the
-//! provider to the application with `flareapp::laravel::provider`, which gives
-//! the config the default transport of `flareapp`:
+//! Apps use this crate through the feature `laravel` of `flareapp`. A Laravel for
+//! Rust app sets itself up in the `configure` function of `src/app.rs`. Add the
+//! provider there with `flareapp::laravel::provider`, which gives the config the
+//! default transport of `flareapp`:
 //!
 //! ```text
-//! providers.add(flareapp::laravel::provider(flareapp::config!()));
+//! // src/app.rs
+//! pub fn configure() -> ApplicationBuilder {
+//!     Application::configure()
+//!         .with_providers(|providers| {
+//!             providers.add(flareapp::laravel::provider(flareapp::config!()));
+//!         })
+//!         // The routing, the middleware and the other settings of the app...
+//! }
 //! ```
 //!
 //! With this crate alone, give the config a transport yourself:
@@ -14,6 +22,8 @@
 //! ```no_run
 //! use flareapp_core::Config;
 //! use flareapp_laravel::FlareServiceProvider;
+//! use laravel::Application;
+//! use laravel::foundation::ApplicationBuilder;
 //! # #[derive(Debug)]
 //! # struct MyTransport;
 //! # impl flareapp_core::Transport for MyTransport {
@@ -22,14 +32,12 @@
 //! #     }
 //! # }
 //!
-//! fn main() -> std::process::ExitCode {
+//! pub fn configure() -> ApplicationBuilder {
 //!     let config = Config::new().transport(MyTransport);
 //!
-//!     laravel::Application::configure()
-//!         .with_providers(|providers| {
-//!             providers.add(FlareServiceProvider::new(config));
-//!         })
-//!         .run()
+//!     Application::configure().with_providers(|providers| {
+//!         providers.add(FlareServiceProvider::new(config));
+//!     })
 //! }
 //! ```
 //!
@@ -84,6 +92,18 @@
 //! - Each request, command, job, scheduled task, tick and workflow gets a Flare
 //!   scope of its own. So a report only has the breadcrumbs and the glows of its
 //!   own piece of work, and never the data of another request.
+//! - Reports and logs get the entry point of their piece of work. A request is
+//!   listed under its method and route, like `GET /users/{user}`, with the handler
+//!   type `laravel_route`. A command, a scheduled task and a tick are listed under
+//!   their name, like `posts:publish`, with the handler type `laravel_command`. A
+//!   job is listed under its name, with the handler type `laravel_job`.
+//! - The report of a request has the request ID of Laravel in
+//!   `laravel.request.id`, the same ID as the `X-Request-Id` header of the
+//!   response. The report of a job has the ID, the name, the queue, the
+//!   connection and the attempt of the job, in the `laravel.job.*` attributes that
+//!   Flare shows for Laravel jobs.
+//! - With [`FlareServiceProvider::user`], the reports of web requests get the
+//!   logged-in user.
 //!
 //! # Privacy
 //!
@@ -176,7 +196,8 @@
 //!   from `laravel::report()`.
 //! - The provider replaces the OTLP exporter of Laravel, which the `OTEL_*`
 //!   variables configure. Flare gets the spans instead.
-//! - Reports do not have the user yet.
+//! - Only web requests get the user, because Laravel knows the user of the
+//!   session only in the `web` middleware group.
 //! - An error that the app reports before the routing, like in a global
 //!   middleware after the middleware of the provider, still has the token of a
 //!   reset link in its URL, because the route is not known yet.
@@ -192,11 +213,13 @@ mod request;
 mod request_lines;
 mod spans;
 mod sqlx_lines;
+mod user;
 mod work_scope;
 
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use laravel::auth::Authenticatable;
 use laravel::config::app::Environment;
 use laravel::config::{Config as LaravelConfig, Env};
 use laravel::container::Registrar;
@@ -204,10 +227,11 @@ use laravel::foundation::ServiceProvider;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
 
-use flareapp_core::{Config, Guard};
+use flareapp_core::{Config, Guard, User};
 
 pub use crate::config::Flare;
 use crate::phases::PhaseMiddleware;
+use crate::user::{FindUser, UserLookup, UserMiddleware};
 
 /// The name of the framework in the resource, `flare.framework.name`.
 const FRAMEWORK: &str = "laravel";
@@ -224,6 +248,9 @@ pub struct FlareServiceProvider {
     /// The guard of the Flare client that the provider started. The guard sends
     /// the waiting data when the application stops.
     guard: Mutex<Option<Guard>>,
+    /// Finds the logged-in user of a web request, when the app turned on
+    /// [`FlareServiceProvider::user`].
+    user: Option<Arc<dyn FindUser>>,
 }
 
 impl FlareServiceProvider {
@@ -233,7 +260,43 @@ impl FlareServiceProvider {
         Self {
             config: Mutex::new(Some(config)),
             guard: Mutex::new(None),
+            user: None,
         }
+    }
+
+    /// Adds the logged-in user to the reports of each web request. `map` turns the
+    /// user of the app, of the type `U`, into the user that Flare shows. Flare
+    /// counts the affected users by their id, and shows the email address or the
+    /// name.
+    ///
+    /// ```no_run
+    /// # #[derive(Clone, laravel::auth::Authenticatable)]
+    /// # pub struct User { id: i64, name: String, email: String, password: Option<laravel::hash::PasswordHash>, remember_token: Option<laravel::auth::RememberToken> }
+    /// # let config = flareapp_core::Config::new();
+    /// use flareapp_laravel::FlareServiceProvider;
+    ///
+    /// let provider = FlareServiceProvider::new(config).user(|user: &User| {
+    ///     flareapp_core::User::new(user.id.to_string())
+    ///         .email(&user.email)
+    ///         .name(&user.name)
+    /// });
+    /// ```
+    ///
+    /// A middleware in the `web` group loads the user, after Laravel starts the
+    /// session. Laravel loads the user once for each request, so the middleware
+    /// shares that lookup with the app. For a guest, the middleware runs no
+    /// query. For a logged-in user, the middleware runs one query when the app
+    /// does not load the user itself. Routes outside the `web` group, like API
+    /// routes with a token guard, get no user.
+    #[must_use]
+    pub fn user<U, F>(mut self, map: F) -> Self
+    where
+        U: Authenticatable + Send + Sync + 'static,
+        F: Fn(&U) -> User + Send + Sync + 'static,
+    {
+        self.user = Some(Arc::new(UserLookup::new(map)));
+
+        self
     }
 
     /// Starts the Flare client with the config and the settings of `section`,
@@ -300,5 +363,11 @@ impl ServiceProvider for FlareServiceProvider {
         app.errors().report_all(report::report);
         let middleware = app.middleware().append(request::RequestDetailsMiddleware);
         PhaseMiddleware::register(middleware);
+        if let Some(user) = &self.user {
+            let user = UserMiddleware(Arc::clone(user));
+            middleware.web(|web| {
+                web.append(user);
+            });
+        }
     }
 }

@@ -43,6 +43,29 @@ impl Import {
     }
 }
 
+/// The user of the app. The `/account` route runs as this user.
+#[derive(Debug, Clone)]
+struct Customer {
+    id: u64,
+    email: String,
+}
+
+impl laravel::auth::Authenticatable for Customer {
+    type Id = u64;
+
+    fn auth_id(&self) -> u64 {
+        self.id
+    }
+
+    fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
 /// A job that the `/dispatch` route queues.
 #[derive(Debug, laravel::queue::Queueable)]
 struct Thumbnail;
@@ -78,25 +101,10 @@ fn report<'a>(reports: &'a [Value], message: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no report with the message {message} in {reports:#?}"))
 }
 
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the file has one test, because the logger sets the subscriber of the process"
-)]
-async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
-    let transport = FakeTransport::default();
-    let config = Config::new()
-        .api_key("secret")
-        .otlp_protocol(OtlpProtocol::HttpJson)
-        .traces_sample_rate(1.0)
-        .before_send(|report| {
-            report.set_attribute("app.reviewed", true);
-
-            report.message() != "discard this report"
-        })
-        .transport(transport.clone());
-
-    let app = Application::configure()
+/// Builds the app of the test, with the provider of Flare and a route for each
+/// case that the test checks.
+fn app(config: Config) -> Application {
+    Application::configure()
         .replace_env(Env::from_iter([
             ("APP_ENV", "staging"),
             // The `Flare` section reads this variable, and wins over `APP_ENV`.
@@ -109,9 +117,19 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             // The job of `/dispatch` runs right away, in the request.
             ("QUEUE_CONNECTION", "sync"),
             ("MAIL_MAILER", "log"),
+            // The `web` routes need a key for their cookies, and a session store.
+            (
+                "APP_KEY",
+                "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+            ),
+            ("SESSION_DRIVER", "memory"),
         ]))
         .with_providers(|providers| {
-            providers.add(FlareServiceProvider::new(config));
+            providers.add(
+                FlareServiceProvider::new(config).user(|customer: &Customer| {
+                    flareapp_core::User::new(customer.id.to_string()).email(&customer.email)
+                }),
+            );
         })
         .with_config(|config, _| {
             config.section_mut::<Flare>().send_logs = Some(tracing::Level::WARN);
@@ -120,6 +138,11 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             errors.dont_report::<std::fmt::Error>();
         })
         .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/account", async || {
+                    Err::<String, _>(laravel::Error::msg("the account page broke"))
+                });
+            });
             routing.routes(|route: &mut Router| {
                 route.get("/fail", async || {
                     laravel::context::add("tenant", "acme");
@@ -183,9 +206,11 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         .with_commands(|commands, _| {
             commands.add::<Import>();
         })
-        .create();
-    let logs = app.init_logging().expect("the logger installs");
+        .create()
+}
 
+/// Sends the requests and runs the command that the test checks.
+async fn send_requests(app: &Application) {
     app.get("/fail")
         .header("host", "localhost:8000")
         .await
@@ -200,6 +225,14 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     app.get("/discard").await.assert_status(500);
     app.get("/panic").await.assert_status(500);
     app.get("/mail").await.assert_status(500);
+    let customer = Customer {
+        id: 42,
+        email: "customer42@example.com".to_owned(),
+    };
+    app.get("/account")
+        .acting_as(&customer)
+        .await
+        .assert_status(500);
     app.get(format!(
         "/reset-password/{RESET_TOKEN}?email=taylor%40laravel.com"
     ))
@@ -209,6 +242,26 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     app.get("/api/orders").await.assert_ok();
     app.get("/api/dispatch").await.assert_ok();
     app.command("import").await.assert_successful();
+}
+
+#[tokio::test]
+async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
+    let transport = FakeTransport::default();
+    let config = Config::new()
+        .api_key("secret")
+        .otlp_protocol(OtlpProtocol::HttpJson)
+        .traces_sample_rate(1.0)
+        .before_send(|report| {
+            report.set_attribute("app.reviewed", true);
+
+            report.message() != "discard this report"
+        })
+        .transport(transport.clone());
+
+    let app = app(config);
+    let logs = app.init_logging().expect("the logger installs");
+
+    send_requests(&app).await;
 
     // Stopping the logger shuts the tracer provider down, which flushes Flare.
     drop(logs);
@@ -220,6 +273,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     assert_reports(&reports);
     assert_no_sql_literal(&reports, &logs);
     assert_entry_points(&reports, &logs);
+    assert_work_details(&reports);
     assert_no_mail_content(&reports, &logs);
     assert_spans(&transport.spans());
     assert_scopes(&transport.bodies("/v1/traces"));
@@ -326,7 +380,7 @@ fn stack_traces_are_on() -> bool {
 /// Checks the reports of the failed request, the call of `laravel::report()`
 /// and the panic. The command and the job call `laravel::report()` too.
 fn assert_reports(reports: &[Value]) {
-    assert_eq!(reports.len(), 8, "{reports:#?}");
+    assert_eq!(reports.len(), 9, "{reports:#?}");
 
     for report in reports {
         assert_eq!(report["attributes"]["app.reviewed"], true, "{report:#?}");
@@ -448,14 +502,65 @@ fn assert_entry_points(reports: &[Value], logs: &[Value]) {
     }
 
     let is_job = |identifier: &str| identifier.ends_with("Thumbnail");
-    assert_entry_point(report(reports, "the image is too large"), "queue", is_job);
-    assert_entry_point(log(logs, "the thumbnail lost its colors"), "queue", is_job);
+    for item in [
+        report(reports, "the image is too large"),
+        log(logs, "the thumbnail lost its colors"),
+    ] {
+        assert_entry_point(item, "queue", is_job);
+        assert_eq!(
+            entry_point_attribute(item, "flare.entry_point.handler.type"),
+            Some("laravel_job"),
+            "{item:#?}"
+        );
+    }
 
-    // A command span of Laravel has no entry point, so the command line of the
-    // process is the entry point.
-    let is_process = |identifier: &str| !identifier.is_empty();
-    assert_entry_point(report(reports, "a row has no price"), "cli", is_process);
-    assert_entry_point(log(logs, "the import skipped a row"), "cli", is_process);
+    // A command is listed under its name. The value of the entry point is the
+    // command line of the process.
+    let is_import = |identifier: &str| identifier == "import";
+    for item in [
+        report(reports, "a row has no price"),
+        log(logs, "the import skipped a row"),
+    ] {
+        assert_entry_point(item, "cli", is_import);
+        assert_eq!(
+            entry_point_attribute(item, "flare.entry_point.handler.type"),
+            Some("laravel_command"),
+            "{item:#?}"
+        );
+    }
+}
+
+/// Checks the details of the work on reports: the request ID of a request, and
+/// the `laravel.job.*` attributes of a job.
+fn assert_work_details(reports: &[Value]) {
+    let failed = &report(reports, "the refund gateway timed out")["attributes"];
+    assert!(
+        failed["laravel.request.id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "{failed:#?}"
+    );
+    assert!(failed.get("laravel.job.name").is_none(), "{failed:#?}");
+
+    let account = &report(reports, "the account page broke")["attributes"];
+    assert_eq!(account["user.id"], "42", "{account:#?}");
+    assert_eq!(
+        account["user.email"], "customer42@example.com",
+        "{account:#?}"
+    );
+    // The user belongs to the scope of the request of `/account` only.
+    assert!(failed.get("user.id").is_none(), "{failed:#?}");
+
+    let job = &report(reports, "the image is too large")["attributes"];
+    assert!(
+        job["laravel.job.name"]
+            .as_str()
+            .is_some_and(|name| name.ends_with("Thumbnail")),
+        "{job:#?}"
+    );
+    assert!(job["laravel.job.uuid"].as_str().is_some(), "{job:#?}");
+    assert!(job["laravel.job.queue.name"].as_str().is_some(), "{job:#?}");
+    assert_eq!(job["laravel.job.attempts"], 1, "{job:#?}");
 }
 
 /// Checks that the `log` mailer sent no part of its email to Flare, in the

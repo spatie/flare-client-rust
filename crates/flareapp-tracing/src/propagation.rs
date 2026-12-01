@@ -231,6 +231,30 @@ where
     });
 }
 
+/// Adds values that decide the entry point to `span`, like [`add_entry_fields`].
+/// A span without entry fields gets new entry fields, so a span without
+/// `otel.kind` or `flare.span_type` fields can still get an entry point. Not part
+/// of the public API.
+///
+/// A framework calls this function from its own `tracing` layer, in
+/// `on_new_span`, for a span that the framework knows is a piece of work. For
+/// example, the command span of Laravel for Rust gets `flare.span_type =
+/// "command"` this way. The layer of the framework must come after the Flare
+/// layer, so the Flare layer stores its own fields first.
+#[doc(hidden)]
+pub fn set_entry_fields<'a, S, I>(span: &SpanRef<'_, S>, fields: I)
+where
+    S: tracing::Subscriber + for<'lookup> LookupSpan<'lookup>,
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut added = EntryFields::default();
+    for (key, value) in fields {
+        added.set(key, || value.to_owned());
+    }
+
+    entry_spans::merge_or_store(span, added);
+}
+
 /// Runs `f` with the registry entry of `span`, where the layer keeps its data.
 /// Returns `None` when the subscriber of the span has no `Registry`, or when the
 /// registry does not know the span.
