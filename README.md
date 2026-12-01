@@ -15,7 +15,7 @@ fn main() {
 
 ## Support us
 
-[<img src="https://spatie.be/github-ad-image/flare-client-rust.jpg" width="419px" />](https://spatie.be/github-ad-click/flare-client-rust)
+[<img src="https://spatie.be/github-ad-image/flare-client-php.jpg" width="419px" />](https://spatie.be/github-ad-click/flare-client-php)
 
 We invest a lot of resources into creating [best in class open source packages](https://spatie.be/open-source). You can support us by [buying one of our paid products](https://spatie.be/open-source/support-us).
 
@@ -23,7 +23,7 @@ We highly appreciate you sending us a postcard from your hometown, mentioning wh
 
 ## Documentation
 
-See the [documentation in this repository](https://github.com/spatie/flare-client-rust/tree/main/docs) and the [crate API reference](https://docs.rs/flareapp).
+See the [getting started guide and API reference](https://docs.rs/flareapp/latest/flareapp/#getting-started).
 
 You can install the package with Cargo:
 
