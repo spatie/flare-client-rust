@@ -115,6 +115,31 @@ fn the_url_has_the_host_and_scheme_of_the_forwarded_header() {
     assert_eq!(url, "https://shop.test/users/7");
 }
 
+/// An absolute URI, as in a request to a proxy or an HTTP/2 request, has the
+/// host in the URI.
+#[test]
+fn the_url_keeps_the_port_of_an_absolute_uri() {
+    let request = Request::builder()
+        .uri("http://user:secret@shop.test:8080/users/7")
+        .body(())
+        .unwrap();
+
+    let attributes = request_details(&request, None).into_attributes();
+
+    let attribute = |key| {
+        attributes
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(
+        attribute("url.full"),
+        Some(Value::from("http://shop.test:8080/users/7"))
+    );
+    assert_eq!(attribute("server.address"), Some(Value::from("shop.test")));
+    assert_eq!(attribute("server.port"), Some(Value::from(8080)));
+}
+
 #[test]
 fn the_first_entry_of_the_forwarded_header_wins() {
     let url = url_with_headers(&[("forwarded", "host=\"shop.test\", host=proxy.internal")]);
