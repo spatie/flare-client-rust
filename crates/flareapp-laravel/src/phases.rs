@@ -135,8 +135,7 @@ fn record_time(span: &tracing::Span, key: &'static str) {
 /// `api` groups only gets the global middleware and the response. The span types
 /// start with `laravel_otel_`, like `laravel_otel_routing`. laravel-flare uses
 /// `php_` types for the same phases, like `php_routing`. The response span has no
-/// status code, because the backend counts a `php_response` span with a status
-/// code as a request.
+/// status code, because the request span of Laravel already has the status code.
 pub(crate) fn phase_spans(span: &mut Span) -> Vec<Span> {
     if span.kind != SpanKind::Server {
         return Vec::new();
