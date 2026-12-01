@@ -55,6 +55,7 @@ impl Thumbnail {
         reason = "Laravel jobs are async"
     )]
     async fn handle(self) -> laravel::Result<()> {
+        laravel::context::add("thumbnail", "ready");
         tracing::error!("the thumbnail lost its colors");
         laravel::report(std::io::Error::other("the image is too large"));
         tracing::info!("made the thumbnail");
@@ -84,6 +85,11 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         .api_key("secret")
         .otlp_protocol(OtlpProtocol::HttpJson)
         .traces_sample_rate(1.0)
+        .before_send(|report| {
+            report.set_attribute("app.reviewed", true);
+
+            report.message() != "discard this report"
+        })
         .transport(transport.clone());
 
     let app = Application::configure()
@@ -103,15 +109,29 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         .with_config(|config, _| {
             config.section_mut::<Flare>().send_logs = Some(tracing::Level::ERROR);
         })
+        .with_errors(|errors, _| {
+            errors.dont_report::<std::fmt::Error>();
+        })
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/fail", async || {
+                    laravel::context::add("tenant", "acme");
+                    laravel::context::add_hidden("token", "private-context-token");
+                    tokio::task::yield_now().await;
+
                     Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
                 });
                 route.get("/report", async || {
                     tracing::error!("the disk is almost full");
                     laravel::report(std::io::Error::other("disk full"));
                     "reported"
+                });
+                route.get("/forbidden", async || Err::<String, _>(laravel::abort(403)));
+                route.get("/ignored", async || {
+                    Err::<String, _>(laravel::Error::from(std::fmt::Error))
+                });
+                route.get("/discard", async || {
+                    Err::<String, _>(laravel::Error::msg("discard this report"))
                 });
                 route.get("/panic", broken_card_reader);
                 route.get("/answer", async || {
@@ -123,7 +143,9 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             routing.api(|route: &mut Router| {
                 route.get("/orders", async || "no orders");
                 route.get("/dispatch", async || {
+                    laravel::context::add("tenant", "studio");
                     Thumbnail.dispatch().await?;
+                    laravel::report(std::io::Error::other("after the thumbnail"));
 
                     Ok::<_, laravel::Error>("dispatched")
                 });
@@ -140,6 +162,13 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         .await
         .assert_status(500);
     app.get("/report").await.assert_ok();
+    app.get("/forbidden").await.assert_status(403);
+    app.get("/missing").await.assert_status(404);
+    app.get("/ignored")
+        .await
+        .assert_status(500)
+        .assert_nothing_reported();
+    app.get("/discard").await.assert_status(500);
     app.get("/panic").await.assert_status(500);
     app.get("/answer").await.assert_ok();
     app.get("/api/orders").await.assert_ok();
@@ -158,6 +187,9 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     assert_spans(&transport.spans());
     assert_scopes(&transport.bodies("/v1/traces"));
     assert_no_phases(&transport.spans());
+
+    drop(app);
+    assert!(flareapp_core::active_client().is_none());
 }
 
 #[test]
@@ -206,7 +238,15 @@ fn stack_traces_are_on() -> bool {
 /// Checks the reports of the failed request, the call of `laravel::report()`
 /// and the panic. The command and the job call `laravel::report()` too.
 fn assert_reports(reports: &[Value]) {
-    assert_eq!(reports.len(), 5, "{reports:#?}");
+    assert_eq!(reports.len(), 6, "{reports:#?}");
+
+    for report in reports {
+        assert_eq!(report["attributes"]["app.reviewed"], true, "{report:#?}");
+        assert!(
+            !report.to_string().contains("private-context-token"),
+            "{report:#?}"
+        );
+    }
 
     let failed = report(reports, "the refund gateway timed out");
     assert_eq!(failed["exceptionClass"], "laravel::error::Message");
@@ -225,15 +265,34 @@ fn assert_reports(reports: &[Value]) {
     );
     assert!(failed["attributes"]["http.request.headers"].is_object());
     assert_eq!(failed["attributes"]["deployment.environment.name"], "qa");
+    assert_eq!(
+        failed["attributes"]["context.laravel"],
+        json!({ "tenant": "acme" })
+    );
 
     let reported = report(reports, "disk full");
     assert_eq!(reported["handled"], true, "{reported:#?}");
+    assert!(reported["attributes"].get("context.laravel").is_none());
     assert!(
         reported["exceptionClass"]
             .as_str()
             .is_some_and(|class| class.ends_with("io::error::Error")),
         "{reported:#?}"
     );
+
+    let job = report(reports, "the image is too large");
+    assert_eq!(
+        job["attributes"]["context.laravel"],
+        json!({ "tenant": "studio", "thumbnail": "ready" })
+    );
+    let after_job = report(reports, "after the thumbnail");
+    assert_eq!(
+        after_job["attributes"]["context.laravel"],
+        json!({ "tenant": "studio" })
+    );
+    let command = report(reports, "a row has no price");
+    assert!(command["attributes"].get("context.laravel").is_none());
+    assert!(command["attributes"].get("url.full").is_none());
 
     let panic = report(reports, "the card reader broke");
     assert_eq!(panic["exceptionClass"], "Panic");

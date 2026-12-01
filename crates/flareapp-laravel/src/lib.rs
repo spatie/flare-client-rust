@@ -82,7 +82,43 @@
 //!   headers, the client IP address and the user agent to reports and to the span
 //!   of the request.
 //!
-//! In the `testing` environment of Laravel, the provider does nothing.
+//! # Context and filtering
+//!
+//! Values added with `laravel::context::add` appear in the `context.laravel`
+//! attribute of error reports. Values added with `laravel::context::add_hidden`
+//! stay out of reports. Laravel keeps the context with the request across
+//! `.await`, and queued jobs inherit the context of the code that dispatched
+//! them. Values added by a job stay in that job, and do not change the request
+//! that dispatched it. Later requests and commands have their own context.
+//!
+//! The provider respects Laravel's error policy. Expected outcomes such as
+//! `403`, `404` and validation errors do not become Flare reports. Use
+//! `errors.dont_report::<YourError>()` in the application's `with_errors`
+//! callback to exclude an error type, including one that would otherwise have
+//! a `5xx` status.
+//!
+//! A `before_send` callback on the config passed to the provider can change or
+//! discard reports. The callback receives the Laravel context and request data
+//! too. Returning `false` discards the report.
+//!
+//! ```
+//! use flareapp_core::Config;
+//! use flareapp_laravel::FlareServiceProvider;
+//!
+//! let provider = FlareServiceProvider::new(Config::new().before_send(|report| {
+//!     report.set_attribute("app.team", "billing");
+//!
+//!     true
+//! }));
+//! ```
+//!
+//! # Testing
+//!
+//! In the `testing` environment of Laravel, the provider does not start a Flare
+//! client or register reporting hooks, even when a key is configured. Keep that
+//! environment in application tests. Use Laravel's native error assertions,
+//! such as `assert_reported::<YourError>()` and `assert_nothing_reported()`, to
+//! check error handling without sending data to Flare.
 //!
 //! # Panics
 //!
