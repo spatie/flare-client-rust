@@ -28,6 +28,9 @@ sqlx-postgres = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/postgres"]
 sqlx-mysql = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/mysql"]
 sqlx-sqlite = ["tracing", "dep:flareapp-sqlx", "flareapp-sqlx/sqlite"]
 anyhow = ["backtrace", "dep:flareapp-anyhow", "dep:anyhow"]
+opentelemetry = ["dep:flareapp-opentelemetry"]
+# Needs Rust 1.99, the MSRV of Laravel for Rust.
+laravel = ["tracing", "opentelemetry", "dep:flareapp-laravel"]
 host-details = ["flareapp-core/host-details"]
 
 [dependencies]
@@ -36,8 +39,10 @@ flareapp-actix = { workspace = true, optional = true }
 flareapp-anyhow = { workspace = true, optional = true }
 flareapp-backtrace = { workspace = true, optional = true }
 flareapp-core.workspace = true
+flareapp-laravel = { workspace = true, optional = true }
 flareapp-log = { workspace = true, optional = true }
 flareapp-macros = { workspace = true, optional = true }
+flareapp-opentelemetry = { workspace = true, optional = true }
 flareapp-panic = { workspace = true, optional = true }
 flareapp-reqwest = { workspace = true, optional = true }
 flareapp-sqlx = { workspace = true, optional = true }
@@ -49,6 +54,8 @@ ureq = { workspace = true, optional = true }
 [dev-dependencies]
 flareapp-core = { workspace = true, features = ["testing"] }
 flareapp-otlp.workspace = true
+# For the doc example of `flareapp::laravel::provider`.
+laravel-rust.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

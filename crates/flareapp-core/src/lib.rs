@@ -20,6 +20,8 @@ mod report;
 mod resource;
 mod scope;
 mod source_path;
+mod span_rules;
+mod span_source;
 mod time;
 mod transport;
 mod worker;
@@ -57,6 +59,14 @@ pub use scope::{
 pub use source_path::{
     file_crate_name, is_application_file, is_dependency, is_flare_crate, workspace_root,
 };
+#[doc(hidden)]
+pub use span_rules::{
+    EntryFields, MAX_ATTRIBUTES, MAX_EVENTS, MAX_SPANS_PER_TRACE,
+    clear_status_message_unless_error, finish_span, is_local_root, parse_kind, sampled_span_flags,
+    set_span_attribute,
+};
+#[doc(hidden)]
+pub use span_source::{SpanSource, set_span_source, span_source};
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 
 /// The name this SDK reports as `telemetry.sdk.name` and in the OTLP scope.

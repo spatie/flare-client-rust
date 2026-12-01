@@ -15,6 +15,7 @@ use crate::config::{BeforeSend, Config};
 use crate::debug::flare_debug;
 use crate::report::{Report, ReportId};
 use crate::scope;
+use crate::span_source::span_source;
 use crate::time::later;
 use crate::worker::{FlushWaiter, Log, Message, Worker};
 
@@ -71,25 +72,30 @@ impl QueuedReport {
     }
 }
 
-/// A call of the report listener for one report.
+/// A call of the report listener and of the span source for one report. See
+/// [`set_report_listener`] and [`set_span_source`](crate::set_span_source).
 ///
 /// The client prepares the call before the report moves into the queue. The
 /// client runs the call only when the report reached the queue.
-struct ListenerCall(Option<(fn(QueuedReport), QueuedReport)>);
+struct ListenerCall(Option<QueuedReport>);
 
 impl ListenerCall {
-    /// Takes the parts of `report` that the report listener needs. Takes nothing
-    /// when no report listener is set.
+    /// Takes the parts of `report` that the report listener and the span source
+    /// need. Takes nothing when neither of them is set.
     fn new(report: &Report) -> Self {
-        Self(
-            REPORT_LISTENER
-                .get()
-                .map(|listener| (*listener, QueuedReport::new(report))),
-        )
+        let wanted = REPORT_LISTENER.get().is_some() || span_source().is_some();
+
+        Self(wanted.then(|| QueuedReport::new(report)))
     }
 
     fn run(self) {
-        if let Some((listener, report)) = self.0 {
+        let Some(report) = self.0 else {
+            return;
+        };
+        if let Some(source) = span_source() {
+            (source.record_report)(report.clone());
+        }
+        if let Some(listener) = REPORT_LISTENER.get() {
             listener(report);
         }
     }
@@ -229,10 +235,11 @@ impl Client {
         }));
     }
 
-    /// Queues all finished spans of one trace for sending. Returns right away.
+    /// Queues finished spans of one trace for sending. Returns right away.
     ///
-    /// Flare drops a span when its parent is not in the same request, so the
-    /// spans of a trace always go out together.
+    /// The spans go out together in one request. Flare joins the spans of one
+    /// trace across requests, so a caller can also send a trace in parts, like the
+    /// spans that end after the rest of the trace went out.
     pub fn send_trace(&self, spans: Vec<Span>) {
         if !spans.is_empty() {
             self.send(Message::Trace(spans));

@@ -1,0 +1,2 @@
+# The SQLite database that `migrate` creates.
+/database/*.sqlite

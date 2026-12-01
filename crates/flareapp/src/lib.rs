@@ -80,6 +80,12 @@
 //!   module.
 //! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module. Turns on
 //!   `backtrace`.
+//! - `opentelemetry`: sends the spans of the OpenTelemetry SDK, for apps and
+//!   frameworks that make their spans with `tracing-opentelemetry`. See the
+//!   `flareapp::opentelemetry` module.
+//! - `laravel`: adds a service provider for Laravel for Rust, which sends the
+//!   errors, logs and traces of the app. See the `flareapp::laravel` module. Turns
+//!   on `tracing` and `opentelemetry`, and needs Rust 1.99.
 
 mod main_error;
 #[cfg(feature = "ureq")]
@@ -158,6 +164,44 @@ pub mod sqlx {
 #[cfg(feature = "anyhow")]
 pub mod anyhow {
     pub use flareapp_anyhow::{report, report_with};
+}
+
+/// Sends the spans of the OpenTelemetry SDK to Flare. See the
+/// `flareapp-opentelemetry` crate.
+#[cfg(feature = "opentelemetry")]
+pub mod opentelemetry {
+    pub use flareapp_opentelemetry::{FlareSpanProcessor, sampler, tracer_provider};
+}
+
+/// Connects Flare to Laravel for Rust. See the `flareapp-laravel` crate.
+#[cfg(feature = "laravel")]
+pub mod laravel {
+    pub use flareapp_laravel::{Flare, FlareServiceProvider};
+
+    /// Returns the Flare service provider for a Laravel app.
+    ///
+    /// The provider starts the Flare client with `config` when the application
+    /// registers its providers, or reuses the Flare client if the client is already
+    /// running. This function gives the config the default transport of
+    /// `flareapp`, like [`init`](crate::init) does.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// fn main() -> std::process::ExitCode {
+    ///     laravel::Application::configure()
+    ///         .with_providers(|providers| {
+    ///             providers.add(flareapp::laravel::provider(flareapp::config!()));
+    ///         })
+    ///         .run()
+    /// }
+    /// ```
+    pub fn provider(config: crate::Config) -> FlareServiceProvider {
+        #[cfg(feature = "ureq")]
+        let config = config.default_transport(crate::ureq::UreqTransport::new);
+
+        FlareServiceProvider::new(config)
+    }
 }
 
 /// Starts the Flare client and returns a guard that keeps the client running.

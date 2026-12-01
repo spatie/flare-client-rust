@@ -21,7 +21,8 @@ pub(super) trait Batchable: Sized {
     /// The kind of data. It decides which endpoint the batch goes to.
     const SIGNAL: Signal;
 
-    /// The shortest time between two requests for this kind of record.
+    /// The shortest time between two requests for this kind of record. A flush
+    /// does not wait for this time, unless a retry is planned.
     const MIN_INTERVAL: Duration;
 
     /// How many records go in one request. `None` uses [`Config::batch_size`].
@@ -120,15 +121,24 @@ impl Batchable for ResolvedReport {
     }
 }
 
-/// All finished spans of one trace. Flare drops a span when its parent is not in
-/// the same request, so a trace is never split over two requests.
+/// Finished spans of one trace, which the worker thread sends in one request.
+///
+/// Flare joins the spans of one trace across requests. Still, the Flare client
+/// keeps a trace together when the Flare client can, so a trace usually takes one
+/// request. The exporter splits a batch between traces, never inside a `Trace`.
+/// The spans can have different instrumentation scopes. Each scope then gets its
+/// own `scopeSpans` entry in that one request.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trace(pub(crate) Vec<Span>);
 
 impl Batchable for Trace {
     const SIGNAL: Signal = Signal::Traces;
-    // Flare accepts 15 trace requests per minute for each API key.
-    const MIN_INTERVAL: Duration = Duration::from_secs(5);
+    // Flare accepts 15 trace requests a minute for each API key, and the processes
+    // of an app share the key. At 20 seconds, each process sends at most 3.
+    const MIN_INTERVAL: Duration = Duration::from_secs(20);
+    // With so few requests, a count would lower the number of traces that a
+    // process can send. So only the size of a request limits a batch of traces.
+    const BATCH_SIZE: Option<usize> = Some(usize::MAX);
 
     fn encode(
         resource: &Resource,
@@ -437,13 +447,40 @@ mod tests {
     #[test]
     fn waits_between_trace_requests() {
         let now = Instant::now();
-        let mut batcher = Batcher::<Trace>::new(&config().batch_size(1));
+        let mut batcher = Batcher::<Trace>::new(&config());
         batcher.push(Trace(vec![span()]), now);
         batcher.remove(1, now);
 
         batcher.push(Trace(vec![span()]), now);
 
         assert_eq!(batcher.next_send_at(), Some(now + Trace::MIN_INTERVAL));
+    }
+
+    #[test]
+    fn the_batch_size_does_not_limit_a_batch_of_traces() {
+        let now = Instant::now();
+        let mut batcher = Batcher::<Trace>::new(&config().batch_size(1).queue_capacity(150));
+        for _ in 0..150 {
+            batcher.push(Trace(vec![span()]), now);
+        }
+
+        assert_eq!(batcher.batch().len(), 150);
+    }
+
+    #[test]
+    fn a_flush_sends_traces_without_the_minimum_interval() {
+        let now = Instant::now();
+        let mut batcher = Batcher::<Trace>::new(&config());
+        batcher.push(Trace(vec![span()]), now);
+        batcher.remove(1, now);
+
+        batcher.push(Trace(vec![span()]), now);
+        batcher.push(Trace(vec![span()]), now);
+        batcher.flush();
+        let first = batcher.next_send_at();
+        batcher.remove(1, now);
+
+        assert_eq!((first, batcher.next_send_at()), (Some(now), Some(now)));
     }
 
     /// Returns a batcher that holds as many records as it can: `0` to `4`.
@@ -519,7 +556,7 @@ mod tests {
     #[test]
     fn trace_retries_keep_the_minimum_interval() {
         let now = Instant::now();
-        let mut batcher = Batcher::<Trace>::new(&config().batch_size(1));
+        let mut batcher = Batcher::<Trace>::new(&config());
         batcher.push(Trace(vec![span()]), now);
 
         assert!(batcher.schedule_retry(now, Some(secs(1))));
@@ -530,7 +567,7 @@ mod tests {
     #[test]
     fn a_long_trace_retry_wait_is_kept() {
         let now = Instant::now();
-        let mut batcher = Batcher::<Trace>::new(&config().batch_size(1));
+        let mut batcher = Batcher::<Trace>::new(&config());
         batcher.push(Trace(vec![span()]), now);
 
         assert!(batcher.schedule_retry(now, Some(secs(60))));
@@ -649,6 +686,38 @@ mod tests {
         let scope_logs = encoded_scope_logs(&[log_of("shop::auth", "one")]);
 
         assert_eq!(scope_logs[0]["scope"]["version"], "1.2.3");
+    }
+
+    #[test]
+    fn a_trace_with_two_scopes_stays_in_one_request() {
+        let scope = InstrumentationScope::new("flareapp", "1.2.3");
+        let framework = Span {
+            scope: Some(InstrumentationScope::new("laravel", "")),
+            ..span()
+        };
+        let trace = Trace(vec![framework, span()]);
+
+        let body = Trace::encode(
+            &Resource::new(Vec::new()),
+            &scope,
+            &[trace],
+            OtlpProtocol::HttpJson,
+        )
+        .unwrap();
+
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let scopes: Vec<_> = json["resourceSpans"][0]["scopeSpans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["scope"]["name"].as_str().unwrap(),
+                    entry["spans"].as_array().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(scopes, [("laravel", 1), ("flareapp", 1)]);
     }
 
     #[test]

@@ -146,12 +146,12 @@ use tracing_subscriber::registry::{LookupSpan, SpanRef};
 use flareapp_core::{LogLine, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
-use crate::entry_spans::EntryFields;
+use crate::entry_spans::read_entry_fields;
 use crate::exceptions::capture_reports;
 use crate::fields::{Fields, severity};
-#[doc(hidden)]
-pub use crate::propagation::expect_sqlx_event;
 pub use crate::propagation::{SpanExt, current_traceparent};
+#[doc(hidden)]
+pub use crate::propagation::{add_entry_fields, expect_sqlx_event};
 use crate::spans::{SpanData, closest_span_with_data};
 use crate::sqlx::Query;
 
@@ -160,6 +160,12 @@ use crate::sqlx::Query;
 /// This function also registers a global listener for error reports. An error
 /// report that the app sends inside a traced span then becomes an `exception`
 /// event on that span.
+///
+/// When the app also sends spans through the OpenTelemetry bridge of Flare, the
+/// layer makes no spans of its own, because two span pipelines send each trace
+/// twice.
+/// Logs, breadcrumbs and error reports still go through the layer, and log lines
+/// get their trace from the current OpenTelemetry span.
 pub fn layer() -> FlareLayer {
     flareapp_core::set_report_listener(exceptions::record_report);
 
@@ -265,13 +271,15 @@ where
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
         // Store the entry point before the level check below. Logs and reports
         // inside a span that is not traced still need the entry point.
-        if let Some(fields) = EntryFields::read(attributes)
+        if let Some(fields) = read_entry_fields(attributes)
             && let Some(span) = context.span(id)
         {
             entry_spans::store(&span, fields);
         }
 
-        if !self.is_traced(attributes.metadata()) {
+        // Another integration owns the spans, like the OpenTelemetry bridge. Spans
+        // of this layer then send each trace a second time.
+        if flareapp_core::span_source().is_some() || !self.is_traced(attributes.metadata()) {
             return;
         }
 
@@ -430,6 +438,11 @@ where
         // code that locks the span again.
         if let Some(span) = &traced_span {
             update_span(span, &mut line, query_span_id, span_event, marks_error);
+        }
+        if line.trace.is_none()
+            && let Some(source) = flareapp_core::span_source()
+        {
+            line.trace = (source.current)();
         }
 
         let exceptions = capture_reports(|| line.send(&client, targets));

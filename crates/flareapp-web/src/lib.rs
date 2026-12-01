@@ -109,7 +109,11 @@ pub struct RequestDetails {
     pub query: Option<String>,
     /// The URL scheme, `http` or `https`.
     pub scheme: String,
-    /// The host, from the URL or the `Host` header.
+    /// The host, from the URL or the `Host` header. The host has the port when the
+    /// request names one, like `shop.test:8080` or `[::1]:8000`.
+    ///
+    /// The URL keeps the host as it is. The request data splits the host into
+    /// `server.address` and `server.port`, as OpenTelemetry asks.
     pub host: Option<String>,
     /// The route pattern that matched, like `/users/{id}`.
     pub route: Option<String>,
@@ -338,6 +342,18 @@ impl RequestDetails {
         (span, scope)
     }
 
+    /// Returns the request data that an error report gets, like `url.full` and
+    /// `http.request.headers`. The URL is redacted, as [`redact_url`] describes.
+    ///
+    /// Use this function for a framework that makes the request span itself, like
+    /// Laravel for Rust. [`RequestDetails::into_span_and_scope`] returns the same
+    /// data in the scope of the request.
+    pub fn into_attributes(self) -> Vec<(&'static str, Value)> {
+        let url = redact_url(&self.url);
+
+        self.attributes_with_url(url)
+    }
+
     /// Returns the scope of the request. `url` is the redacted URL.
     fn into_scope(self, url: String) -> Scope {
         let entry_point = web_entry_point(&WebRequest {
@@ -350,31 +366,51 @@ impl RequestDetails {
 
         let mut scope = Scope::default();
         scope.set_entry_point(entry_point);
-        scope.set_attribute("http.request.method", self.method);
-        scope.set_attribute("url.full", url);
-        scope.set_attribute("url.path", self.path);
-        scope.set_attribute("url.scheme", self.scheme);
-        scope.set_attribute("http.request.headers", self.headers.into_json());
-        if let Some(query) = self.query {
-            scope.set_attribute("url.query", redact_query(&query));
-        }
-        if let Some(host) = self.host {
-            scope.set_attribute("server.address", host);
-        }
-        if let Some(user_agent) = self.user_agent {
-            scope.set_attribute("user_agent.original", user_agent);
-        }
-        if let Some(ClientAddress(client_address)) = self.client_address {
-            scope.set_attribute("client.address", client_address);
-        }
-        if let Some(route) = self.route {
-            scope.set_attribute("http.route", route);
-        }
-        if let Some(framework) = self.framework {
-            scope.set_attribute("flare.framework.name", framework);
+        for (key, value) in self.attributes_with_url(url) {
+            scope.set_attribute(key, value);
         }
 
         scope
+    }
+
+    /// Returns the request data for an error report. `url` is the redacted URL.
+    ///
+    /// `server.address` is the host without the port, and `server.port` is the
+    /// port as a number. A host without a port gives no `server.port`. A host
+    /// without an address, like `:8080`, gives neither.
+    fn attributes_with_url(self, url: String) -> Vec<(&'static str, Value)> {
+        let (address, port) = match self.host.as_deref().map(split_host_port) {
+            Some((address, port)) if !address.is_empty() => (Some(address.to_owned()), port),
+            _ => (None, None),
+        };
+        let mut attributes = vec![
+            ("http.request.method", Value::String(self.method)),
+            ("url.full", Value::String(url)),
+            ("url.path", Value::String(self.path)),
+            ("url.scheme", Value::String(self.scheme)),
+            ("http.request.headers", self.headers.into_json()),
+        ];
+        if let Some(port) = port {
+            attributes.push(("server.port", Value::from(port)));
+        }
+        let optional = [
+            ("url.query", self.query.map(|query| redact_query(&query))),
+            ("server.address", address),
+            ("user_agent.original", self.user_agent),
+            (
+                "client.address",
+                self.client_address.map(|ClientAddress(address)| address),
+            ),
+            ("http.route", self.route),
+            ("flare.framework.name", self.framework.map(str::to_owned)),
+        ];
+        attributes.extend(
+            optional
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, Value::String(value?)))),
+        );
+
+        attributes
     }
 
     /// Returns the root span of the request. `url` is the redacted URL.
@@ -524,6 +560,36 @@ fn header_text(value: &[u8]) -> Option<String> {
         .all(|character| character == '\t' || (' '..='~').contains(&character));
 
     is_visible.then(|| text.to_owned())
+}
+
+/// Splits a host, like `shop.test:8080`, into the address and the port, for
+/// `server.address` and `server.port`.
+///
+/// The address of an IPv6 host has no square brackets: `[::1]:8000` becomes `::1`
+/// and `8000`. The port is `None` when the host has no port, or when the port is
+/// not a number from 1 to 65535 in digits only. The user info before an `@`, like
+/// in a forwarded `user:secret@shop.test`, is not part of the address. A host
+/// that this function cannot read stays the address, without a port.
+fn split_host_port(host: &str) -> (&str, Option<u16>) {
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let (address, port) = match host.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((address, after)) => (address, after.strip_prefix(':')),
+            None => return (host, None),
+        },
+        None => match host.split_once(':') {
+            // Two colons or more is an IPv6 address without square brackets.
+            Some((_, port)) if port.contains(':') => return (host, None),
+            Some((address, port)) => (address, Some(port)),
+            None => (host, None),
+        },
+    };
+    let port = port
+        .filter(|port| port.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|port| port.parse::<u16>().ok())
+        .filter(|&port| port != 0);
+
+    (address, port)
 }
 
 /// Returns `url` with the user name, the password and the values of signed URL
@@ -789,6 +855,115 @@ mod tests {
     #[test]
     fn urls_without_secrets_stay_the_same() {
         assert_eq!(redact_url("/orders?page=2"), "/orders?page=2");
+    }
+
+    #[test]
+    fn a_host_with_a_port_is_split() {
+        assert_eq!(split_host_port("shop.test:8080"), ("shop.test", Some(8080)));
+    }
+
+    #[test]
+    fn a_host_without_a_port_has_no_port() {
+        assert_eq!(split_host_port("shop.test"), ("shop.test", None));
+    }
+
+    #[test]
+    fn an_ipv6_host_loses_its_square_brackets() {
+        assert_eq!(split_host_port("[::1]:8000"), ("::1", Some(8000)));
+        assert_eq!(split_host_port("[::1]"), ("::1", None));
+    }
+
+    #[test]
+    fn an_ipv6_address_without_square_brackets_has_no_port() {
+        assert_eq!(split_host_port("::1"), ("::1", None));
+    }
+
+    #[test]
+    fn a_port_that_is_not_a_port_number_is_left_out() {
+        assert_eq!(split_host_port("shop.test:http"), ("shop.test", None));
+        assert_eq!(split_host_port("shop.test:0"), ("shop.test", None));
+        assert_eq!(split_host_port("shop.test:"), ("shop.test", None));
+        assert_eq!(split_host_port("shop.test:+80"), ("shop.test", None));
+    }
+
+    #[test]
+    fn the_user_info_of_a_forwarded_host_is_not_part_of_the_address() {
+        assert_eq!(
+            split_host_port("user:secret@shop.test:8080"),
+            ("shop.test", Some(8080))
+        );
+    }
+
+    #[test]
+    fn a_host_without_an_address_gives_no_address_and_no_port() {
+        let attributes = attributes_of_host(":8080");
+
+        assert_eq!(attribute(&attributes, "server.address"), None);
+        assert_eq!(attribute(&attributes, "server.port"), None);
+    }
+
+    /// Returns the request data of a request to `host`.
+    fn attributes_of_host(host: &str) -> Vec<(&'static str, Value)> {
+        let mut details = RequestDetails::default();
+        details.set_url("http".to_owned(), Some(host.to_owned()), "/users/7");
+
+        details.into_attributes()
+    }
+
+    fn attribute<'a>(attributes: &'a [(&'static str, Value)], key: &str) -> Option<&'a Value> {
+        attributes
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value)
+    }
+
+    #[test]
+    fn the_request_data_has_the_address_and_the_port_of_the_server() {
+        let attributes = attributes_of_host("localhost:8000");
+
+        assert_eq!(
+            attribute(&attributes, "server.address"),
+            Some(&Value::from("localhost"))
+        );
+        assert_eq!(
+            attribute(&attributes, "server.port"),
+            Some(&Value::from(8000))
+        );
+    }
+
+    #[test]
+    fn the_request_data_keeps_the_port_in_the_url() {
+        let attributes = attributes_of_host("localhost:8000");
+
+        assert_eq!(
+            attribute(&attributes, "url.full"),
+            Some(&Value::from("http://localhost:8000/users/7"))
+        );
+    }
+
+    #[test]
+    fn the_request_data_of_a_host_without_a_port_has_no_port() {
+        let attributes = attributes_of_host("shop.test");
+
+        assert_eq!(
+            attribute(&attributes, "server.address"),
+            Some(&Value::from("shop.test"))
+        );
+        assert_eq!(attribute(&attributes, "server.port"), None);
+    }
+
+    #[test]
+    fn the_request_data_of_an_ipv6_host_has_the_address_without_square_brackets() {
+        let attributes = attributes_of_host("[::1]:8000");
+
+        assert_eq!(
+            attribute(&attributes, "server.address"),
+            Some(&Value::from("::1"))
+        );
+        assert_eq!(
+            attribute(&attributes, "url.full"),
+            Some(&Value::from("http://[::1]:8000/users/7"))
+        );
     }
 
     /// The span and the scope of a request, as the web integrations send them.
@@ -1064,6 +1239,31 @@ mod tests {
             assert_eq!(
                 attributes["url.full"],
                 "http://shop.test/users/7?sig=REDACTED&tab=orders"
+            );
+        }
+
+        #[test]
+        fn the_scope_gets_the_port_of_the_server_as_a_number() {
+            let attributes = report_attributes(&handle(
+                || RequestDetails {
+                    url: "http://shop.test:8080/users/7".to_owned(),
+                    host: Some("shop.test:8080".to_owned()),
+                    ..details()
+                },
+                200,
+            ));
+
+            assert_eq!(
+                (
+                    &attributes["server.address"],
+                    &attributes["server.port"],
+                    &attributes["url.full"]
+                ),
+                (
+                    &json!("shop.test"),
+                    &json!(8080),
+                    &json!("http://shop.test:8080/users/7")
+                )
             );
         }
 

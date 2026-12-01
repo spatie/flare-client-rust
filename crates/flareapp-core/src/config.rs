@@ -243,6 +243,20 @@ impl Config {
         self
     }
 
+    /// Sets the environment, like [`Config::environment`], when the config has no
+    /// environment yet.
+    ///
+    /// Framework integrations use this function to send the environment of the
+    /// framework, like the `APP_ENV` of Laravel for Rust. `FLARE_ENVIRONMENT` and an
+    /// environment that your code sets still win.
+    pub fn default_environment<S: Into<String>>(mut self, environment: S) -> Self {
+        if self.environment.is_none() {
+            self.environment = non_blank(&environment.into()).map(str::to_owned);
+        }
+
+        self
+    }
+
     /// Prints what the Flare client does to stderr, like sent requests and errors.
     /// Turn this on while you set up the Flare client.
     pub fn debug(mut self, debug: bool) -> Self {
@@ -284,11 +298,15 @@ impl Config {
         self
     }
 
-    /// Sets the maximum number of log records, or of traces, sent in one request. The
-    /// default is 100. A value of 0 becomes 1.
+    /// Sets the maximum number of log records sent in one request. The default is
+    /// 100. A value of 0 becomes 1.
     ///
-    /// A trace is never split over two requests, so one request can hold more spans
-    /// than this number. Error reports are always sent one per request.
+    /// Traces have no such number. Flare accepts only 15 trace requests a minute
+    /// for each API key, so each process sends traces at most every 20 seconds, as
+    /// many as fit in one request of 800 KB. A busy app sends more traces than
+    /// that limit allows, and the oldest traces then drop when the queue is full.
+    /// Lower [`Config::traces_sample_rate`] for such an app. Error reports are
+    /// always sent one per request.
     pub fn batch_size(mut self, size: usize) -> Self {
         self.batch_size = size.max(1);
 
@@ -382,6 +400,11 @@ impl Config {
     /// The Flare client decides once per trace, at the first span of the trace.
     /// When an incoming request has a `traceparent` header, the decision in that
     /// header wins.
+    ///
+    /// Each process sends traces at most every 20 seconds, in requests of at most
+    /// 800 KB, because Flare accepts only 15 trace requests a minute for each API
+    /// key. Choose a rate that keeps the traces of a busy app below that limit.
+    /// See [`Config::batch_size`].
     pub fn traces_sample_rate(mut self, rate: f64) -> Self {
         self.traces_sample_rate = if rate.is_nan() {
             0.0
@@ -570,6 +593,19 @@ mod tests {
         assert_eq!(blank.environment, None);
         assert_eq!(from_env.environment.as_deref(), Some("production"));
         assert_eq!(blank_env.environment, None);
+    }
+
+    #[test]
+    fn a_default_environment_fills_in_only_a_missing_environment() {
+        let missing = Config::defaults().default_environment("local");
+        let set = Config::defaults()
+            .environment("production")
+            .default_environment("local");
+        let from_env = from([("FLARE_ENVIRONMENT", "staging")]).default_environment("local");
+
+        assert_eq!(missing.environment.as_deref(), Some("local"));
+        assert_eq!(set.environment.as_deref(), Some("production"));
+        assert_eq!(from_env.environment.as_deref(), Some("staging"));
     }
 
     #[test]

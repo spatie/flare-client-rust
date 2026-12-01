@@ -84,10 +84,21 @@ impl Exporter {
     }
 
     /// Sends batches from `batcher`, one after the other, for as long as a batch is due.
+    ///
+    /// After a body fits, the next body starts with the same number of records. A
+    /// batch of traces has no count, so without this number the exporter encodes
+    /// all waiting traces again for each request.
     pub(super) fn send_due<T: Batchable>(&self, batcher: &mut Batcher<T>, mut now: Instant) {
+        let mut fits = usize::MAX;
         while batcher.next_send_at().is_some_and(|send_at| send_at <= now) {
-            let (body, count) = match self.encode(batcher.batch()) {
-                Encoded::Body { body, count } => (body, count),
+            let batch = batcher.batch();
+            let start = batch.get(..fits).unwrap_or(batch);
+            let (body, count) = match self.encode(start) {
+                Encoded::Body { body, count } => {
+                    fits = count;
+
+                    (body, count)
+                }
                 Encoded::Skip { count, reason } => {
                     flare_debug!(
                         self.debug,

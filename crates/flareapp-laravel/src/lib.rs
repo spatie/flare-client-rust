@@ -1,0 +1,218 @@
+//! Connects Flare to Laravel for Rust: the errors, logs and traces of a Laravel app
+//! go to Flare.
+//!
+//! Apps use this crate through the feature `laravel` of `flareapp`. Add the
+//! provider to the application with `flareapp::laravel::provider`, which gives
+//! the config the default transport of `flareapp`:
+//!
+//! ```text
+//! providers.add(flareapp::laravel::provider(flareapp::config!()));
+//! ```
+//!
+//! With this crate alone, give the config a transport yourself:
+//!
+//! ```no_run
+//! use flareapp_core::Config;
+//! use flareapp_laravel::FlareServiceProvider;
+//! # #[derive(Debug)]
+//! # struct MyTransport;
+//! # impl flareapp_core::Transport for MyTransport {
+//! #     fn send(&self, _: &flareapp_core::Request) -> Result<flareapp_core::Response, flareapp_core::TransportError> {
+//! #         unimplemented!()
+//! #     }
+//! # }
+//!
+//! fn main() -> std::process::ExitCode {
+//!     let config = Config::new().transport(MyTransport);
+//!
+//!     laravel::Application::configure()
+//!         .with_providers(|providers| {
+//!             providers.add(FlareServiceProvider::new(config));
+//!         })
+//!         .run()
+//! }
+//! ```
+//!
+//! # Configuration
+//!
+//! The provider reads the [`Flare`] config section, from the environment of
+//! Laravel: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`,
+//! `FLARE_ENDPOINT`, `FLARE_DEBUG` and `FLARE_SEND_LOGS`. So `.env`,
+//! `.env.testing` and the `with_env` overrides of tests all apply. An app changes
+//! the settings in a `with_config` callback. See [`Flare`].
+//!
+//! A setting that the section sets wins over the same setting of the config that
+//! the app passes to the provider. A setting that the section leaves empty keeps
+//! the value of that config. Settings that need code, like `before_send`, stay in
+//! that config.
+//!
+//! # What the provider does
+//!
+//! - The provider starts the Flare client with the config and the [`Flare`]
+//!   section, or reuses the Flare client if the client is already running, for
+//!   example from `#[flareapp::main]`. A reused client keeps its settings, so the
+//!   section then only changes `send_logs`. When neither the section nor the
+//!   config has an environment, the environment of Laravel (`APP_ENV`) becomes
+//!   the Flare environment.
+//! - The provider reports every failure of the app: failed requests, jobs,
+//!   scheduled tasks and workflows, and calls of `laravel::report()`. A failure
+//!   is an error with a `5xx` status, as Laravel decides. A report from
+//!   `laravel::report()` is handled, and the other reports are not.
+//! - The provider sends the spans of Laravel to Flare as traces, through the
+//!   OpenTelemetry bridge of Flare. Laravel continues incoming `traceparent`
+//!   headers, and adds them to outgoing HTTP calls and queued jobs. The spans go
+//!   out under the instrumentation scope `laravel`, with the names, the kinds and
+//!   the attributes that Laravel gives them. The Flare backend recognizes the
+//!   spans of Laravel by that scope, and maps them to the requests, the commands
+//!   and the jobs of Flare. The provider only adds data that Laravel does not
+//!   record. The provider adds no Flare attributes to these spans, like
+//!   `flare.span_type` or the entry point.
+//! - The command span of the process gets the arguments of the process in
+//!   `process.command_args`, without the program, like
+//!   `["posts:publish", "--force"]`. The PHP client of Flare sends the same
+//!   attribute. The scheduler starts the command of a task as a new process, like
+//!   `app --no-interaction posts:publish`, so that command gets the arguments of
+//!   the new process. A command that runs inside another span of the same
+//!   process, like a command that a test runs, does not get the arguments.
+//! - The provider adds the Flare `tracing` layer to the logger of Laravel. The
+//!   layer keeps breadcrumbs for reports. Logs go to Flare only with
+//!   `FLARE_SEND_LOGS`, like `FLARE_SEND_LOGS=info`, or the `send_logs` setting of
+//!   [`Flare`], because logs use your Flare log quota.
+//! - A middleware adds the URL, the server address and port, the redacted
+//!   headers, the client IP address and the user agent to reports and to the span
+//!   of the request.
+//!
+//! In the `testing` environment of Laravel, the provider does nothing.
+//!
+//! # Panics
+//!
+//! Laravel catches the panics of requests, jobs and scheduled tasks, and the
+//! provider reports them as failures. The provider does not install the panic
+//! hook of Flare. Laravel installs its own panic hook before any provider runs,
+//! and a Flare hook on top of that hook reports each caught panic a second time.
+//!
+//! To also report the panics that Laravel does not catch, like a panic in a thread
+//! that the app starts, start Flare in `main` with `#[flareapp::main]`. The Flare
+//! panic hook then sits below the panic hook of Laravel.
+//!
+//! # Limits
+//!
+//! - A report has the whole stack trace of the error only when `RUST_BACKTRACE` or
+//!   `RUST_LIB_BACKTRACE` is on, because Laravel captures the stack trace only
+//!   then. Without that stack trace, a report has one frame: the place where the
+//!   error started, like the `?` that converted the error. The report of a panic
+//!   always has one frame, the place of the panic.
+//! - The provider finds a call of `laravel::report()` by its name on the call
+//!   stack. A binary without symbols has no names, for example a build with
+//!   `strip = true`. Each report of such a binary is not handled, also a report
+//!   from `laravel::report()`.
+//! - The provider replaces the OTLP exporter of Laravel, which the `OTEL_*`
+//!   variables configure. Flare gets the spans instead.
+//! - Reports do not have the user yet.
+
+mod command;
+mod config;
+mod phases;
+mod report;
+mod request;
+mod spans;
+
+use std::fmt;
+use std::sync::{Mutex, PoisonError};
+
+use laravel::config::app::Environment;
+use laravel::config::{Config as LaravelConfig, Env};
+use laravel::container::Registrar;
+use laravel::foundation::ServiceProvider;
+
+use flareapp_core::{Config, Guard};
+
+pub use crate::config::Flare;
+use crate::phases::PhaseMiddleware;
+
+/// The name of the framework in the resource, `flare.framework.name`.
+const FRAMEWORK: &str = "laravel";
+
+/// The Laravel service provider that connects Flare to the app.
+///
+/// Apps create the provider with `flareapp::laravel::provider`, which adds the
+/// default transport of `flareapp` to the config. See [the crate docs](crate) for
+/// what the provider does.
+pub struct FlareServiceProvider {
+    /// The config to start the Flare client with. The provider takes the config
+    /// out when the provider starts the Flare client.
+    config: Mutex<Option<Config>>,
+    /// The guard of the Flare client that the provider started. The guard sends
+    /// the waiting data when the application stops.
+    guard: Mutex<Option<Guard>>,
+}
+
+impl FlareServiceProvider {
+    /// Creates the provider. The config needs a transport, because this crate has
+    /// no HTTP client of its own.
+    pub fn new(config: Config) -> Self {
+        Self {
+            config: Mutex::new(Some(config)),
+            guard: Mutex::new(None),
+        }
+    }
+
+    /// Starts the Flare client with the config and the settings of `section`,
+    /// unless a Flare client already runs. `environment` is the environment of
+    /// Laravel. Returns `true` when a Flare client runs after the call.
+    fn start(&self, section: &Flare, environment: &str) -> bool {
+        if flareapp_core::active_client().is_none() {
+            let config = self
+                .config
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(config) = config {
+                let guard = flareapp_core::init(section.apply(config, environment));
+                *self.guard.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
+            }
+        }
+
+        let Some(client) = flareapp_core::active_client() else {
+            return false;
+        };
+        client.set_framework(FRAMEWORK, Some(laravel::VERSION.to_owned()));
+
+        true
+    }
+}
+
+impl fmt::Debug for FlareServiceProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FlareServiceProvider")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServiceProvider for FlareServiceProvider {
+    fn config(&self, config: &mut LaravelConfig, env: &Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        let config = app.config();
+        if matches!(config.app.env, Environment::Testing) {
+            return;
+        }
+        let environment = config.app.env.as_str().to_owned();
+        let section = config.get::<Flare>().cloned().unwrap_or_default();
+        if !self.start(&section, &environment) {
+            return;
+        }
+
+        let mut layer = flareapp_tracing::layer();
+        if let Some(level) = section.send_logs {
+            layer = layer.send_logs(level);
+        }
+        app.logging().layer(layer);
+        app.logging().tracer_provider(spans::tracer_provider());
+        app.errors().report_all(report::report);
+        let middleware = app.middleware().append(request::RequestDetailsMiddleware);
+        PhaseMiddleware::register(middleware);
+    }
+}

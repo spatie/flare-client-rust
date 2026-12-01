@@ -153,7 +153,13 @@ fn request_details<B>(request: &Request<B>, framework: Option<&'static str>) -> 
     // in the `Forwarded` and `X-Forwarded-*` headers.
     let host = forwarded(headers, "host")
         .or_else(|| first_value(headers, "x-forwarded-host"))
-        .or_else(|| uri.host().map(str::to_owned))
+        // `Uri::host` drops the port, so the host comes from the authority. The
+        // user info before the `@` is not part of the host.
+        .or_else(|| {
+            let authority = uri.authority()?.as_str();
+
+            authority.rsplit('@').next().map(str::to_owned)
+        })
         .or_else(|| header(headers, "host"));
     let scheme = forwarded(headers, "proto")
         .or_else(|| first_value(headers, "x-forwarded-proto"))

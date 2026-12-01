@@ -104,7 +104,9 @@ fn request_span(method: Method, path: &str) -> Value {
 fn reports_get_the_request_data() {
     let attributes = report_attributes("/users/7?tab=orders");
 
-    insta::assert_json_snapshot!(test_support::request_data(&attributes));
+    let request_data = test_support::request_data(&attributes);
+
+    insta::assert_snapshot!(test_support::snapshot_json(&request_data));
 }
 
 #[test]

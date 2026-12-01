@@ -11,7 +11,10 @@ use tracing::Subscriber;
 use tracing::span::Attributes;
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::{EntryPoint, LogLine};
+use flareapp_core::{
+    EntryPoint, LogLine, MAX_EVENTS, MAX_SPANS_PER_TRACE, finish_span, parse_kind,
+    sampled_span_flags, set_span_attribute,
+};
 use flareapp_otlp::{
     AnyValue, Event, KeyValue, KeyValueList, Span, SpanId, SpanKind, Status, StatusCode, TraceId,
     find_attribute, now_unix_nanos,
@@ -30,15 +33,6 @@ where
         .find(|candidate| candidate.extensions().get::<SpanData>().is_some())
 }
 
-/// The most spans a trace keeps, the same as the PHP and JS clients.
-const MAX_SPANS_PER_TRACE: usize = 1024;
-
-/// The most attributes a span keeps.
-const MAX_ATTRIBUTES: usize = 128;
-
-/// The most events a span keeps.
-const MAX_EVENTS: usize = 128;
-
 /// The most `flareapp-sqlx` queries a span remembers, see
 /// [`SpanData::expect_query`].
 const MAX_EXPECTED_QUERIES: usize = 32;
@@ -46,15 +40,6 @@ const MAX_EXPECTED_QUERIES: usize = 32;
 /// The W3C flag that says the trace is sampled. It is bit 0 of the flags in a
 /// `traceparent` header, and of the OTLP span `flags`.
 pub(crate) const FLAG_SAMPLED: u32 = 0x01;
-
-/// Bit 8 of the OTLP span `flags`. It says that bit 9 has a value. Without bit 8,
-/// a receiver reads bit 9 as unknown.
-const FLAG_HAS_IS_REMOTE: u32 = 0x100;
-
-/// Bit 9 of the OTLP span `flags`. It says that the parent span is in another
-/// process, like the service that sent an incoming request. Flare reads it to tell
-/// the first span of a service apart from a child span.
-const FLAG_IS_REMOTE: u32 = 0x200;
 
 /// The finished spans of one trace in this process. They wait here until the
 /// local root closes, and then go out together.
@@ -439,7 +424,7 @@ impl SpanData {
         // A remote parent can change these after the span started.
         span.trace_id = self.trace_id;
         span.parent_span_id = self.role.parent_span_id();
-        span.flags = flags(self.role.has_remote_parent());
+        span.flags = sampled_span_flags(self.role.has_remote_parent());
         span.end_time_unix_nano = now_unix_nanos();
 
         self.trace.push(span);
@@ -462,48 +447,16 @@ impl SpanData {
             status_is_explicit: false,
         };
         let mut span = recording.into_span(false, None);
-        span.flags = flags(false);
+        span.flags = sampled_span_flags(false);
 
         self.trace.push(span);
     }
 }
 
-/// Returns the OTLP span `flags` of a sampled span.
-fn flags(parent_is_remote: bool) -> u32 {
-    let flags = FLAG_SAMPLED | FLAG_HAS_IS_REMOTE;
-
-    if parent_is_remote {
-        flags | FLAG_IS_REMOTE
-    } else {
-        flags
-    }
-}
-
 impl Recording {
-    /// Adds the span type, and the entry point on a local root, and returns the
-    /// OTLP span.
+    /// Adds the Flare attributes with [`finish_span`], and returns the OTLP span.
     fn into_span(mut self, is_local_root: bool, entry_point: Option<&EntryPoint>) -> Span {
-        // A `flare.span_type` field wins over the mapped type.
-        if !self.has_attribute("flare.span_type")
-            && let Some(span_type) = self.mapped_span_type(is_local_root)
-        {
-            self.set_attribute("flare.span_type", span_type);
-        }
-        if let Some(entry_point) = entry_point {
-            self.add_entry_point(entry_point);
-        }
-        // Flare groups commands by `process.command`. The PHP client sends the name
-        // of the Artisan command there, so the layer sends the span name, like
-        // `import`.
-        if self.string_attribute("flare.span_type") == Some("command")
-            && !self.has_attribute("process.command")
-        {
-            self.set_attribute("process.command", self.span.name.to_string());
-        }
-        // OpenTelemetry allows a status description only with an error status.
-        if self.span.status.code != StatusCode::Error {
-            self.span.status.message = None;
-        }
+        finish_span(&mut self.span, is_local_root, entry_point);
 
         self.span
     }
@@ -567,23 +520,10 @@ impl Recording {
         }
     }
 
-    /// Sets an attribute, or replaces it when the span already has one with that
-    /// key. Above the limit, new attributes are dropped and counted.
+    /// Sets an attribute with [`set_span_attribute`], which keeps the attribute
+    /// limit.
     fn set_attribute<K: Into<Cow<'static, str>>, V: Into<AnyValue>>(&mut self, key: K, value: V) {
-        let attribute = KeyValue::new(key, value);
-
-        if let Some(existing) = self
-            .span
-            .attributes
-            .iter_mut()
-            .find(|existing| existing.key == attribute.key)
-        {
-            existing.value = attribute.value;
-        } else if self.span.attributes.len() < MAX_ATTRIBUTES {
-            self.span.attributes.push(attribute);
-        } else {
-            self.span.dropped_attributes_count += 1;
-        }
+        set_span_attribute(&mut self.span, key, value);
     }
 
     fn add_event<N: Into<Cow<'static, str>>>(&mut self, name: N, attributes: Vec<KeyValue>) {
@@ -624,64 +564,6 @@ impl Recording {
     fn has_attribute(&self, key: &str) -> bool {
         find_attribute(&self.span.attributes, key).is_some()
     }
-
-    /// Returns the value of a string attribute.
-    fn string_attribute(&self, key: &str) -> Option<&str> {
-        find_attribute(&self.span.attributes, key)?.as_str()
-    }
-
-    /// Picks the Flare span type from the span's kind and attributes.
-    ///
-    /// The types are Flare's generic types, and the rules follow the order Flare
-    /// uses for spans without a type. An `internal` root span becomes an
-    /// `operation`, which Flare lists under Operations. Other spans that match
-    /// nothing get no type, and Flare picks one itself: for example a job for a
-    /// root span of kind `consumer`.
-    fn mapped_span_type(&self, is_local_root: bool) -> Option<&'static str> {
-        let kind = self.span.kind;
-        let has_method = self.has_attribute("http.request.method");
-
-        if self.has_attribute("db.system.name")
-            || self.has_attribute("db.query.text")
-            || self.has_attribute("db.statement")
-        {
-            Some("query")
-        } else if kind == SpanKind::Server && has_method {
-            Some("request")
-        } else if kind == SpanKind::Client && has_method {
-            Some("http_client")
-        } else if is_local_root && kind == SpanKind::Internal {
-            Some("operation")
-        } else {
-            None
-        }
-    }
-
-    /// Adds the entry point to the root span of a trace. Entry point fields that
-    /// the span set itself win.
-    fn add_entry_point(&mut self, entry_point: &EntryPoint) {
-        for (key, value) in entry_point.attributes() {
-            if !self.has_attribute(key) {
-                self.set_attribute(key, value);
-            }
-        }
-    }
-}
-
-/// Parses an `otel.kind` value in any case, like `server` or `Consumer`.
-pub(crate) fn parse_kind(kind: &str) -> Option<SpanKind> {
-    const KINDS: [(&str, SpanKind); 5] = [
-        ("internal", SpanKind::Internal),
-        ("server", SpanKind::Server),
-        ("client", SpanKind::Client),
-        ("producer", SpanKind::Producer),
-        ("consumer", SpanKind::Consumer),
-    ];
-
-    KINDS
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(kind))
-        .map(|&(_, span_kind)| span_kind)
 }
 
 /// Parses an `otel.status_code` value in any case, like `error` or `Ok`.
@@ -757,17 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_otel_kinds_in_any_case() {
-        assert_eq!(parse_kind("server"), Some(SpanKind::Server));
-        assert_eq!(parse_kind("CLIENT"), Some(SpanKind::Client));
-    }
-
-    #[test]
-    fn ignores_unknown_otel_kinds() {
-        assert_eq!(parse_kind("sideways"), None);
-    }
-
-    #[test]
     fn parses_otel_status_codes_in_any_case() {
         assert_eq!(parse_status_code("Error"), Some(StatusCode::Error));
         assert_eq!(parse_status_code("ok"), Some(StatusCode::Ok));
@@ -776,33 +647,6 @@ mod tests {
     #[test]
     fn ignores_unknown_otel_status_codes() {
         assert_eq!(parse_status_code("maybe"), None);
-    }
-
-    #[test]
-    fn counts_the_attributes_above_the_limit() {
-        let mut recording = recording();
-
-        for index in 0..MAX_ATTRIBUTES + 2 {
-            recording.set_attribute(format!("field_{index}"), 1_i64);
-        }
-
-        assert_eq!(
-            (
-                recording.span.attributes.len(),
-                recording.span.dropped_attributes_count
-            ),
-            (MAX_ATTRIBUTES, 2)
-        );
-    }
-
-    #[test]
-    fn replacing_an_attribute_keeps_room_for_others() {
-        let mut recording = recording();
-
-        recording.set_attribute("status", 200_i64);
-        recording.set_attribute("status", 500_i64);
-
-        assert_eq!(recording.span.attributes.len(), 1);
     }
 
     #[test]
