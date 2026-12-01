@@ -1,6 +1,6 @@
 name: Release
 
-# A tag like `v0.2.0` publishes every crate to crates.io and creates the GitHub
+# A tag like `v0.3.1` publishes every crate to crates.io and creates the GitHub
 # release. crates.io trusts this workflow by its file name, so keep the name
 # `release.yml`. See Part 3 of `docs/publishing.md`.
 on:
