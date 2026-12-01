@@ -60,12 +60,19 @@
 //!   `laravel::report()` is handled, and the other reports are not.
 //! - The provider sends the spans of Laravel to Flare as traces, through the
 //!   OpenTelemetry bridge of Flare. Laravel continues incoming `traceparent`
-//!   headers, and adds them to outgoing HTTP calls and queued jobs.
+//!   headers, and adds them to outgoing HTTP calls and queued jobs. The spans go
+//!   out as Laravel records them, under the instrumentation scope `laravel`.
+//!   Flare recognizes the spans of Laravel by that scope, and turns the command
+//!   spans and the job spans into the commands and the jobs of Flare.
 //! - The provider adds the Flare `tracing` layer to the logger of Laravel. The
 //!   layer keeps breadcrumbs for reports. Logs go to Flare only with the
 //!   `send_logs` setting of [`Flare`], because logs use your Flare log quota.
 //! - A middleware adds the URL, the redacted headers, the client IP address and
 //!   the user agent to reports and to the span of the request.
+//! - Middleware of the provider record the phases of each request, as
+//!   laravel-flare does for PHP: the global middleware, the routing, the
+//!   middleware of the `web` and `api` groups, and the response. Each phase
+//!   becomes a child span of the request span.
 //!
 //! In the `testing` environment of Laravel, the provider does nothing.
 //!
@@ -93,9 +100,15 @@
 //!   from `laravel::report()`.
 //! - The provider replaces the OTLP exporter of Laravel, which the `OTEL_*`
 //!   variables configure. Flare gets the spans instead.
+//! - The phase spans are close, but not exact. The app adds the middleware of
+//!   `with_middleware` after the provider, so that middleware can count in the
+//!   phase next to its own phase. The middleware of a single route counts as
+//!   handler time, and the handler has no span. A route outside the `web` and
+//!   `api` groups has no span for the routing and the group middleware.
 //! - Reports do not have the user yet.
 
 mod config;
+mod phases;
 mod report;
 mod request;
 mod spans;
@@ -111,6 +124,7 @@ use laravel::foundation::ServiceProvider;
 use flareapp_core::{Config, Guard};
 
 pub use crate::config::Flare;
+use crate::phases::PhaseMiddleware;
 
 /// The name of the framework in the resource, `flare.framework.name`.
 const FRAMEWORK: &str = "laravel";
@@ -194,6 +208,10 @@ impl ServiceProvider for FlareServiceProvider {
         app.logging().layer(layer);
         app.logging().tracer_provider(spans::tracer_provider());
         app.errors().report_all(report::report);
-        app.middleware().append(request::RequestDetailsMiddleware);
+        app.middleware()
+            .append(request::RequestDetailsMiddleware)
+            .append(PhaseMiddleware::Global)
+            .web(PhaseMiddleware::add_to_group)
+            .api(PhaseMiddleware::add_to_group);
     }
 }

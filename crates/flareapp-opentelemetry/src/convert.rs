@@ -12,8 +12,8 @@ use flareapp_core::{
     sampled_span_flags,
 };
 use flareapp_otlp::{
-    AnyValue, ArrayValue, Event, KeyValue, Link, Span, SpanId, SpanKind, Status, StatusCode,
-    TraceId,
+    AnyValue, ArrayValue, Event, InstrumentationScope, KeyValue, Link, Span, SpanId, SpanKind,
+    Status, StatusCode, TraceId,
 };
 
 /// Returns `true` when `data` is the first span of its trace in this process: the
@@ -22,13 +22,23 @@ pub(crate) fn is_local_root(data: &SpanData) -> bool {
     data.parent_span_id == otel::SpanId::INVALID || data.parent_span_is_remote
 }
 
-/// Converts a sampled span that ended into an OTLP span, runs `map` on the span,
-/// and adds the Flare attributes with [`finish_span`].
+/// Converts a sampled span that ended into an OTLP span, runs `map` and `add` on
+/// the span, and adds the Flare attributes with [`finish_span`].
 ///
-/// A local root also gets the entry point of the trace. Call this function on
-/// the thread that ended the span, because the entry point can come from the
-/// Flare scope of that thread.
-pub(crate) fn span(data: SpanData, map: Option<fn(&mut Span)>) -> Span {
+/// The span keeps its instrumentation scope, so Flare knows which library
+/// recorded the span.
+///
+/// Returns the span, and the new spans that `add` returned. The new spans get the
+/// trace and the flags of the span, and the Flare attributes too. The new spans
+/// have no scope, so they go out under the scope of the Flare client. A local root
+/// also gets the entry point of the trace. Call this function on the thread that
+/// ended the span, because the entry point can come from the Flare scope of that
+/// thread.
+pub(crate) fn span(
+    data: SpanData,
+    map: Option<fn(&mut Span)>,
+    add: Option<fn(&mut Span) -> Vec<Span>>,
+) -> (Span, Vec<Span>) {
     let is_local_root = is_local_root(&data);
     let SpanData {
         span_context,
@@ -43,7 +53,7 @@ pub(crate) fn span(data: SpanData, map: Option<fn(&mut Span)>) -> Span {
         events,
         links,
         status,
-        instrumentation_scope: _,
+        instrumentation_scope,
     } = data;
 
     let mut span = Span {
@@ -59,6 +69,7 @@ pub(crate) fn span(data: SpanData, map: Option<fn(&mut Span)>) -> Span {
         links: links.links.into_iter().map(link).collect(),
         dropped_links_count: links.dropped_count,
         status: span_status(status),
+        scope: Some(scope(&instrumentation_scope)),
         ..Span::new(
             trace_id(span_context.trace_id()),
             span_id(span_context.span_id()),
@@ -74,10 +85,18 @@ pub(crate) fn span(data: SpanData, map: Option<fn(&mut Span)>) -> Span {
     if let Some(map) = map {
         map(&mut span);
     }
+    let mut added = add.map(|add| add(&mut span)).unwrap_or_default();
     let entry_point = is_local_root.then(|| entry_point(&span));
     finish_span(&mut span, is_local_root, entry_point.as_ref());
 
-    span
+    for child in &mut added {
+        child.trace_id = span.trace_id;
+        child.parent_span_id.get_or_insert(span.span_id);
+        child.flags = sampled_span_flags(false);
+        finish_span(child, false, None);
+    }
+
+    (span, added)
 }
 
 /// Returns the entry point of a local root: the entry point of a nested Flare
@@ -93,6 +112,18 @@ fn entry_point(span: &Span) -> EntryPoint {
     }
 
     resolve_entry_point(|| fields.entry_point())
+}
+
+/// Converts the instrumentation scope of a span: the library that recorded the
+/// span, like `laravel`. A scope without a version gets an empty version.
+fn scope(scope: &opentelemetry::InstrumentationScope) -> InstrumentationScope {
+    InstrumentationScope {
+        attributes: scope.attributes().cloned().map(key_value).collect(),
+        ..InstrumentationScope::new(
+            scope.name().to_owned(),
+            scope.version().unwrap_or_default().to_owned(),
+        )
+    }
 }
 
 /// Keeps the first `max` items of `items`, and returns the number of dropped items.
@@ -220,7 +251,7 @@ mod tests {
     use std::time::Duration;
 
     use opentelemetry::trace::{TraceFlags, TraceState};
-    use opentelemetry::{InstrumentationScope, KeyValue as OtelKeyValue};
+    use opentelemetry::{InstrumentationScope as OtelScope, KeyValue as OtelKeyValue};
     use opentelemetry_sdk::trace::{SpanEvents, SpanLinks};
 
     use flareapp_otlp::find_attribute;
@@ -250,12 +281,12 @@ mod tests {
             events: SpanEvents::default(),
             links: SpanLinks::default(),
             status: otel::Status::Unset,
-            instrumentation_scope: InstrumentationScope::builder("laravel").build(),
+            instrumentation_scope: OtelScope::builder("laravel").build(),
         }
     }
 
     fn span_of(data: SpanData) -> Span {
-        span(data, None)
+        span(data, None, None).0
     }
 
     fn string(span: &Span, key: &str) -> Option<String> {
@@ -274,6 +305,32 @@ mod tests {
         assert_eq!(span.name, "checkout");
         assert_eq!(span.start_time_unix_nano, 1_000_000_000);
         assert_eq!(span.end_time_unix_nano, 2_000_000_000);
+    }
+
+    #[test]
+    fn keeps_the_instrumentation_scope() {
+        let mut data = data("checkout", otel::SpanKind::Internal, Vec::new());
+        data.instrumentation_scope = OtelScope::builder("sqlx")
+            .with_version("0.9.0")
+            .with_attributes([OtelKeyValue::new("driver", "sqlite")])
+            .build();
+
+        let span = span_of(data);
+
+        assert_eq!(
+            span.scope,
+            Some(InstrumentationScope {
+                attributes: vec![KeyValue::new("driver", "sqlite")],
+                ..InstrumentationScope::new("sqlx", "0.9.0")
+            })
+        );
+    }
+
+    #[test]
+    fn a_scope_without_a_version_has_an_empty_version() {
+        let span = span_of(data("checkout", otel::SpanKind::Internal, Vec::new()));
+
+        assert_eq!(span.scope, Some(InstrumentationScope::new("laravel", "")));
     }
 
     #[test]
@@ -347,9 +404,10 @@ mod tests {
             flareapp_core::set_span_attribute(span, "flare.span_type", "command");
         }
 
-        let span = span(
+        let (span, _) = span(
             data("import", otel::SpanKind::Internal, Vec::new()),
             Some(command),
+            None,
         );
 
         assert_eq!(string(&span, "flare.span_type").as_deref(), Some("command"));

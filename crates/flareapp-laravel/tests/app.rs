@@ -41,6 +41,24 @@ impl Import {
     }
 }
 
+/// A job that the `/dispatch` route queues.
+#[derive(Debug, laravel::queue::Queueable)]
+struct Thumbnail;
+
+#[laravel::queue::job]
+impl Thumbnail {
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "Laravel jobs are async"
+    )]
+    async fn handle(self) -> laravel::Result<()> {
+        tracing::info!("made the thumbnail");
+
+        Ok(())
+    }
+}
+
 #[expect(clippy::panic, reason = "the route tests a panic")]
 async fn broken_card_reader() -> &'static str {
     panic!("the card reader broke")
@@ -72,6 +90,8 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             ("LOG_LEVEL", "warn"),
             ("DB_CONNECTION", "sqlite"),
             ("DATABASE_URL", "sqlite::memory:"),
+            // The job of `/dispatch` runs right away, in the request.
+            ("QUEUE_CONNECTION", "sync"),
         ]))
         .with_providers(|providers| {
             providers.add(FlareServiceProvider::new(config));
@@ -95,6 +115,14 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
                     Ok::<_, laravel::Error>(format!("{} rows", rows.len()))
                 });
             });
+            routing.api(|route: &mut Router| {
+                route.get("/orders", async || "no orders");
+                route.get("/dispatch", async || {
+                    Thumbnail.dispatch().await?;
+
+                    Ok::<_, laravel::Error>("dispatched")
+                });
+            });
         })
         .with_commands(|commands, _| {
             commands.add::<Import>();
@@ -109,6 +137,8 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     app.get("/report").await.assert_ok();
     app.get("/panic").await.assert_status(500);
     app.get("/answer").await.assert_ok();
+    app.get("/api/orders").await.assert_ok();
+    app.get("/api/dispatch").await.assert_ok();
     app.command("import").await.assert_successful();
 
     // Stopping the logger shuts the tracer provider down, which flushes Flare.
@@ -117,6 +147,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
 
     assert_reports(&transport.bodies("/v1/errors"));
     assert_spans(&transport.spans());
+    assert_scopes(&transport.bodies("/v1/traces"));
     // `send_logs` of the section sends the error lines that Laravel logs.
     assert_ne!(transport.log_records(), Vec::<Value>::new());
 }
@@ -207,7 +238,7 @@ fn assert_reports(reports: &[Value]) {
     );
 }
 
-/// Checks the span of a request, of a query and of a command.
+/// Checks the span of a request, of a query, of a command and of a job.
 fn assert_spans(spans: &[Value]) {
     let request = span_named(spans, "GET /fail");
     assert_eq!(
@@ -241,13 +272,185 @@ fn assert_spans(spans: &[Value]) {
         Some(&string_value("SELECT ? AS answer"))
     );
 
-    let command = span_named(spans, "import");
-    assert_eq!(
-        json_attribute(command, "flare.span_type"),
+    assert_phases(spans);
+    assert_command(spans);
+    assert_job(spans);
+}
+
+/// The attributes that only the Flare backend gives to a command span or a job
+/// span of Laravel.
+const MAPPED_BY_FLARE: [&str; 8] = [
+    "process.command",
+    "laravel.job.name",
+    "laravel.job.class",
+    "laravel.job.uuid",
+    "laravel.job.queue.name",
+    "laravel.job.queue.connection_name",
+    "laravel.job.attempts",
+    "laravel.job.success",
+];
+
+/// Checks that `span` has none of the attributes that the Flare backend adds.
+/// A command span that starts a trace still gets the entry point of the process,
+/// with a handler type like `rust_binary`.
+fn assert_not_mapped(span: &Value) {
+    for key in MAPPED_BY_FLARE {
+        assert_eq!(json_attribute(span, key), None, "{key} in {span:#?}");
+    }
+    let handler_type = json_attribute(span, "flare.entry_point.handler.type")
+        .and_then(|value| value["stringValue"].as_str());
+    assert!(
+        !handler_type.is_some_and(|handler_type| handler_type.starts_with("laravel_")),
+        "{span:#?}"
+    );
+    assert_ne!(
+        json_attribute(span, "flare.span_type"),
         Some(&string_value("command"))
     );
-    assert_eq!(
-        json_attribute(command, "flare.entry_point.handler.type"),
-        Some(&string_value("laravel_command"))
+    assert_ne!(
+        json_attribute(span, "flare.span_type"),
+        Some(&string_value("job"))
     );
+}
+
+/// Checks that the command span goes out as Laravel recorded the span.
+fn assert_command(spans: &[Value]) {
+    let command = span_named(spans, "import");
+    assert_eq!(
+        json_attribute(command, "target"),
+        Some(&string_value("laravel::console"))
+    );
+    assert_eq!(
+        json_attribute(command, "command"),
+        Some(&string_value("import"))
+    );
+    assert_not_mapped(command);
+}
+
+/// Checks the span of the job that `/api/dispatch` queued. The span goes out as
+/// Laravel recorded the span.
+#[expect(clippy::panic, reason = "a missing job span fails the test")]
+fn assert_job(spans: &[Value]) {
+    let job = spans
+        .iter()
+        .find(|span| json_attribute(span, "target") == Some(&string_value("laravel::queue")))
+        .unwrap_or_else(|| panic!("no job span in {spans:#?}"));
+    // The kind `consumer`.
+    assert_eq!(job["kind"], 5);
+    let name = json_attribute(job, "job")
+        .and_then(|value| value["stringValue"].as_str())
+        .unwrap_or_default();
+    assert!(name.ends_with("Thumbnail"), "{job:#?}");
+    assert_eq!(
+        json_attribute(job, "connection"),
+        Some(&string_value("sync"))
+    );
+    assert_eq!(json_attribute(job, "attempt"), Some(&string_value("1")));
+    for field in ["id", "queue"] {
+        assert_ne!(json_attribute(job, field), None, "{field} in {job:#?}");
+    }
+    assert_not_mapped(job);
+
+    // The job continues the trace of the request that dispatched the job.
+    let request = span_named(spans, "GET /api/dispatch");
+    assert_eq!(job["traceId"], request["traceId"]);
+    assert_eq!(job["parentSpanId"], request["spanId"]);
+}
+
+/// Returns the name of the instrumentation scope that `body`, the body of a trace
+/// request, sends the span named `name` under.
+fn scope_of<'a>(body: &'a Value, name: &str) -> Option<&'a str> {
+    body["resourceSpans"][0]["scopeSpans"]
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            entry["spans"]
+                .as_array()
+                .is_some_and(|spans| spans.iter().any(|span| span["name"] == name))
+        })?["scope"]["name"]
+        .as_str()
+}
+
+/// Checks that the spans of Laravel go out under the scope `laravel`, and the
+/// phase spans under the scope of the Flare client. Flare recognizes the spans of
+/// Laravel by that scope.
+fn assert_scopes(bodies: &[Value]) {
+    let scope = |name: &str| bodies.iter().find_map(|body| scope_of(body, name));
+
+    assert_eq!(scope("import"), Some("laravel"), "{bodies:#?}");
+    assert_eq!(scope("GET /api/orders"), Some("laravel"));
+    assert_eq!(scope("Routing"), Some("flareapp"));
+
+    // A trace stays in one request, also with two scopes.
+    let orders = bodies
+        .iter()
+        .find(|body| scope_of(body, "GET /api/orders").is_some());
+    assert_eq!(
+        orders.and_then(|body| scope_of(body, "Routing")),
+        Some("flareapp")
+    );
+}
+
+/// Returns the phase spans of `request`, in the order of their start.
+fn phases<'a>(spans: &'a [Value], request: &Value) -> Vec<&'a Value> {
+    let mut phases: Vec<&Value> = spans
+        .iter()
+        .filter(|span| span["parentSpanId"] == request["spanId"])
+        .filter(|span| {
+            json_attribute(span, "flare.span_type")
+                .and_then(|value| value["stringValue"].as_str())
+                .is_some_and(|span_type| span_type.starts_with("php_"))
+        })
+        .collect();
+    phases.sort_by_key(|span| span["startTimeUnixNano"].as_u64());
+
+    phases
+}
+
+/// Checks the phase spans of a route in the `api` group, and of a route outside
+/// the groups.
+fn assert_phases(spans: &[Value]) {
+    let orders = span_named(spans, "GET /api/orders");
+    let order_phases = phases(spans, orders);
+    let names: Vec<&Value> = order_phases.iter().map(|phase| &phase["name"]).collect();
+    assert_eq!(
+        names,
+        [
+            "Global Middleware (before)",
+            "Routing",
+            "Middleware (before)",
+            "Response"
+        ],
+        "{order_phases:#?}"
+    );
+    assert_eq!(
+        json_attribute(order_phases[1], "flare.span_type"),
+        Some(&string_value("php_routing"))
+    );
+    // The phases before the handler follow each other without a gap, and the
+    // response ends with the request.
+    assert_eq!(
+        order_phases[0]["startTimeUnixNano"],
+        orders["startTimeUnixNano"]
+    );
+    assert_eq!(
+        order_phases[1]["startTimeUnixNano"],
+        order_phases[0]["endTimeUnixNano"]
+    );
+    assert_eq!(
+        order_phases[2]["startTimeUnixNano"],
+        order_phases[1]["endTimeUnixNano"]
+    );
+    assert_eq!(
+        order_phases[3]["endTimeUnixNano"],
+        orders["endTimeUnixNano"]
+    );
+    assert_eq!(json_attribute(orders, "flare.laravel.routing_end"), None);
+
+    let answer = span_named(spans, "GET /answer");
+    let names: Vec<Value> = phases(spans, answer)
+        .iter()
+        .map(|phase| phase["name"].clone())
+        .collect();
+    assert_eq!(names, ["Global Middleware (before)", "Response"]);
 }
