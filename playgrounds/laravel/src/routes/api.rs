@@ -1,5 +1,6 @@
 //! The API routes, under `/api`. They query the database, so each query becomes a
-//! query span in the trace of its request.
+//! query span in the trace of its request. The routes of the shop, of the queue
+//! and of the fake payment provider are under `/api` too.
 
 use laravel::db;
 use laravel::routing::{Params, Router};
@@ -10,6 +11,9 @@ pub fn routes(route: &mut Router) {
     route.get("/users/{user}", show);
     route.get("/users/{user}/orders", orders);
     route.get("/query-error", query_error);
+    super::shop::routes(route);
+    super::payments::routes(route);
+    super::queue::routes(route);
 }
 
 /// Lists the users, with one query.
