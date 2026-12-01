@@ -8,8 +8,8 @@ use opentelemetry::{Array, Value};
 use opentelemetry_sdk::trace::SpanData;
 
 use flareapp_core::{
-    EntryFields, EntryPoint, MAX_ATTRIBUTES, MAX_EVENTS, finish_span, resolve_entry_point,
-    sampled_span_flags,
+    EntryFields, EntryPoint, MAX_ATTRIBUTES, MAX_EVENTS, clear_status_message_unless_error,
+    finish_span, resolve_entry_point, sampled_span_flags,
 };
 use flareapp_otlp::{
     AnyValue, ArrayValue, Event, InstrumentationScope, KeyValue, Link, Span, SpanId, SpanKind,
@@ -18,23 +18,32 @@ use flareapp_otlp::{
 
 /// Returns `true` when `data` is the first span of its trace in this process: the
 /// span has no parent, or the parent is in another process.
+/// [`flareapp_core::is_local_root`] has the same check on the OTLP span, after
+/// this crate sets the flags.
 pub(crate) fn is_local_root(data: &SpanData) -> bool {
     data.parent_span_id == otel::SpanId::INVALID || data.parent_span_is_remote
 }
 
-/// Converts a sampled span that ended into an OTLP span, runs `add` on the span,
-/// and adds the Flare attributes with [`finish_span`].
+/// Converts a sampled span that ended into an OTLP span, runs `enrich` on the
+/// span, and adds the Flare attributes with [`finish`].
 ///
-/// The span keeps its instrumentation scope, so Flare knows which library
-/// recorded the span.
+/// `enrich` is the callback of [`crate::FlareSpanProcessor::enrich_spans`]. The
+/// callback can change the span, and returns extra spans. The span keeps its
+/// instrumentation scope, so Flare knows which library recorded the span.
+/// `mapped_by_flare` names the scopes whose spans get no Flare attributes, as
+/// [`crate::FlareSpanProcessor::scopes_mapped_by_flare`] sets them.
 ///
-/// Returns the span, and the new spans that `add` returned. The new spans get the
-/// trace and the flags of the span, and the Flare attributes too. The new spans
-/// have no scope, so they go out under the scope of the Flare client. A local root
-/// also gets the entry point of the trace. Call this function on the thread that
-/// ended the span, because the entry point can come from the Flare scope of that
-/// thread.
-pub(crate) fn span(data: SpanData, add: Option<fn(&mut Span) -> Vec<Span>>) -> (Span, Vec<Span>) {
+/// Returns the span, and the extra spans that `enrich` returned. The extra spans
+/// get the trace and the flags of the span, and the Flare attributes too. An
+/// extra span without a scope goes out under the scope of the Flare client. A
+/// local root also gets the entry point of the trace. Call this function on the
+/// thread that ended the span, because the entry point can come from the Flare
+/// scope of that thread.
+pub(crate) fn span(
+    data: SpanData,
+    enrich: Option<fn(&mut Span) -> Vec<Span>>,
+    mapped_by_flare: &[String],
+) -> (Span, Vec<Span>) {
     let is_local_root = is_local_root(&data);
     let SpanData {
         span_context,
@@ -78,18 +87,37 @@ pub(crate) fn span(data: SpanData, add: Option<fn(&mut Span) -> Vec<Span>>) -> (
     span.dropped_attributes_count += truncate(&mut span.attributes, MAX_ATTRIBUTES);
     span.dropped_events_count += truncate(&mut span.events, MAX_EVENTS);
 
-    let mut added = add.map(|add| add(&mut span)).unwrap_or_default();
-    let entry_point = is_local_root.then(|| entry_point(&span));
-    finish_span(&mut span, is_local_root, entry_point.as_ref());
+    let mut extra = enrich.map(|enrich| enrich(&mut span)).unwrap_or_default();
+    finish(&mut span, is_local_root, mapped_by_flare);
 
-    for child in &mut added {
+    for child in &mut extra {
         child.trace_id = span.trace_id;
         child.parent_span_id.get_or_insert(span.span_id);
         child.flags = sampled_span_flags(false);
-        finish_span(child, false, None);
+        finish(child, false, mapped_by_flare);
     }
 
-    (span, added)
+    (span, extra)
+}
+
+/// Adds the Flare attributes to a span with [`finish_span`]. A local root also
+/// gets the entry point of the trace.
+///
+/// A span of a scope in `mapped_by_flare` gets no Flare attributes, because Flare
+/// maps the spans of that scope itself. That span only loses a status message
+/// that OpenTelemetry does not allow.
+fn finish(span: &mut Span, is_local_root: bool, mapped_by_flare: &[String]) {
+    let is_mapped_by_flare = span
+        .scope
+        .as_ref()
+        .is_some_and(|scope| mapped_by_flare.iter().any(|name| *name == scope.name));
+    if is_mapped_by_flare {
+        clear_status_message_unless_error(span);
+        return;
+    }
+
+    let entry_point = is_local_root.then(|| entry_point(span));
+    finish_span(span, is_local_root, entry_point.as_ref());
 }
 
 /// Returns the entry point of a local root: the entry point of a nested Flare
@@ -279,7 +307,145 @@ mod tests {
     }
 
     fn span_of(data: SpanData) -> Span {
-        span(data, None).0
+        span(data, None, &[]).0
+    }
+
+    /// Converts `data` while Flare maps the spans of the scope `laravel` itself.
+    fn mapped_span_of(data: SpanData) -> Span {
+        span(data, None, &["laravel".to_owned()]).0
+    }
+
+    /// The Flare attributes that a span of a scope that Flare maps does not get.
+    const FLARE_ATTRIBUTES: [&str; 4] = [
+        "flare.span_type",
+        "flare.entry_point.type",
+        "flare.entry_point.handler.identifier",
+        "process.command",
+    ];
+
+    /// Returns the Flare attributes that `span` has, out of [`FLARE_ATTRIBUTES`].
+    fn flare_attributes(span: &Span) -> Vec<&'static str> {
+        FLARE_ATTRIBUTES
+            .into_iter()
+            .filter(|key| find_attribute(&span.attributes, key).is_some())
+            .collect()
+    }
+
+    /// Returns the root span of a web request, recorded under the scope `scope`.
+    fn request(scope: &'static str) -> SpanData {
+        let mut data = data(
+            "GET /users/{id}",
+            otel::SpanKind::Server,
+            vec![
+                OtelKeyValue::new("http.request.method", "GET"),
+                OtelKeyValue::new("url.path", "/users/7"),
+            ],
+        );
+        data.instrumentation_scope = OtelScope::builder(scope).build();
+
+        data
+    }
+
+    /// Returns the root span of a command, recorded under the scope `scope`. The
+    /// span has the span type `command`, so the Flare rules add `process.command`.
+    fn command(scope: &'static str) -> SpanData {
+        let mut data = data(
+            "import",
+            otel::SpanKind::Internal,
+            vec![OtelKeyValue::new("flare.span_type", "command")],
+        );
+        data.instrumentation_scope = OtelScope::builder(scope).build();
+
+        data
+    }
+
+    #[test]
+    fn a_span_of_a_mapped_scope_gets_no_flare_attributes() {
+        let span = mapped_span_of(request("laravel"));
+
+        assert_eq!(flare_attributes(&span), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_span_of_another_scope_still_gets_the_flare_attributes() {
+        let span = mapped_span_of(request("axum"));
+
+        assert_eq!(
+            flare_attributes(&span),
+            [
+                "flare.span_type",
+                "flare.entry_point.type",
+                "flare.entry_point.handler.identifier"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_span_of_a_mapped_scope_gets_no_process_command_or_entry_point() {
+        let span = mapped_span_of(command("laravel"));
+
+        assert_eq!(string(&span, "process.command"), None);
+        assert_eq!(string(&span, "flare.entry_point.type"), None);
+    }
+
+    #[test]
+    fn a_command_span_of_another_scope_still_gets_the_process_command() {
+        let span = mapped_span_of(command("clap"));
+
+        assert_eq!(string(&span, "process.command").as_deref(), Some("import"));
+    }
+
+    #[test]
+    fn a_span_of_a_mapped_scope_loses_a_status_message_without_an_error() {
+        let enrich: fn(&mut Span) -> Vec<Span> = |span| {
+            span.status.message = Some("it went fine".to_owned());
+
+            Vec::new()
+        };
+
+        let span = span(
+            data("checkout", otel::SpanKind::Internal, Vec::new()),
+            Some(enrich),
+            &["laravel".to_owned()],
+        )
+        .0;
+
+        assert_eq!(span.status.message, None);
+    }
+
+    #[test]
+    fn a_span_of_a_mapped_scope_keeps_the_attribute_limit_of_flare() {
+        let attributes = (0..MAX_ATTRIBUTES + 5)
+            .map(|index| OtelKeyValue::new(format!("field_{index}"), 1_i64))
+            .collect();
+
+        let span = mapped_span_of(data("checkout", otel::SpanKind::Client, attributes));
+
+        assert_eq!(span.attributes.len(), MAX_ATTRIBUTES);
+        assert_eq!(span.dropped_attributes_count, 5);
+    }
+
+    #[test]
+    fn an_extra_span_without_a_scope_still_gets_the_flare_attributes() {
+        let enrich: fn(&mut Span) -> Vec<Span> = |_| {
+            let mut query = Span::new(
+                TraceId::random(),
+                SpanId::random(),
+                "SELECT users",
+                SpanKind::Client,
+            );
+            query.attributes = vec![KeyValue::new("db.system.name", "sqlite")];
+
+            vec![query]
+        };
+
+        let (_, extra) = span(
+            data("request", otel::SpanKind::Server, Vec::new()),
+            Some(enrich),
+            &["laravel".to_owned()],
+        );
+
+        assert_eq!(flare_attributes(&extra[0]), ["flare.span_type"]);
     }
 
     fn string(span: &Span, key: &str) -> Option<String> {

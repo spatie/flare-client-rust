@@ -1,6 +1,6 @@
 [package]
 name = "flareapp-opentelemetry"
-description = "Sends the spans of the OpenTelemetry SDK to Flare as whole traces."
+description = "Sends the spans of the OpenTelemetry SDK to Flare."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -80,9 +80,9 @@
 //!   module.
 //! - `anyhow`: reports `anyhow::Error`. See the `flareapp::anyhow` module. Turns on
 //!   `backtrace`.
-//! - `opentelemetry`: sends the spans of the OpenTelemetry SDK as whole traces, for
-//!   apps and frameworks that make their spans with `tracing-opentelemetry`. See
-//!   the `flareapp::opentelemetry` module.
+//! - `opentelemetry`: sends the spans of the OpenTelemetry SDK, for apps and
+//!   frameworks that make their spans with `tracing-opentelemetry`. See the
+//!   `flareapp::opentelemetry` module.
 //! - `laravel`: adds a service provider for Laravel for Rust, which sends the
 //!   errors, logs and traces of the app. See the `flareapp::laravel` module. Turns
 //!   on `tracing` and `opentelemetry`, and needs Rust 1.99.

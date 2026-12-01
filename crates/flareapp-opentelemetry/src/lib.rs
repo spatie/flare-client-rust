@@ -3,7 +3,8 @@
 //! Use this crate when an app or a framework makes its spans with the
 //! OpenTelemetry SDK, for example through `tracing-opentelemetry`. Laravel for
 //! Rust is such a framework. [`FlareSpanProcessor`] gets each span that ends, and
-//! sends the spans of one trace to Flare together.
+//! sends the spans to Flare. The processor keeps the spans of one trace together,
+//! so a trace usually takes one request to Flare.
 //!
 //! # Setup
 //!
@@ -28,19 +29,23 @@
 //!     .build();
 //! ```
 //!
-//! # Whole traces
+//! # Keeping a trace together
 //!
-//! Flare drops a span when its parent is not in the same request. So the
-//! processor keeps the spans of a trace until every span that started in the
-//! trace has ended. A child span can end after the first span of the trace in this
-//! process, for example the span of a background task that a request started.
-//! When a span of the trace is still open [`FlareSpanProcessor::wait_for_open_spans`]
-//! after the first span ended, the processor sends the spans that ended. A span
-//! that ends after that is lost.
+//! Flare joins the spans of one trace across requests. Still, the processor keeps
+//! the spans of a trace together when the processor can, so a trace usually takes
+//! one request. The processor keeps the spans of a trace until every span that
+//! started in the trace has ended. A child span can end after the first span of
+//! the trace in this process, for example the span of a background task that a
+//! request started. When a span of the trace is still open
+//! [`FlareSpanProcessor::wait_for_open_spans`] after the first span ended, the
+//! processor sends the spans that ended. A span that ends after that goes out in
+//! a later request.
 //!
 //! The processor checks the time limit when another span ends, and when the
-//! provider flushes or shuts down. Flushing or shutting down the provider also
-//! flushes the Flare client, so the waiting logs and error reports go out too.
+//! provider flushes or shuts down. A shutdown also sends the ended spans of a
+//! trace that still runs, because no span ends after the shutdown. Flushing or
+//! shutting down the provider also flushes the Flare client, so the waiting logs
+//! and error reports go out too.
 //!
 //! # Logs and error reports
 //!
@@ -57,14 +62,18 @@
 //! same as in the `tracing` integration of Flare. Span events stay as they are:
 //! Flare reads the log and exception events of `tracing-opentelemetry` itself.
 //!
+//! The spans of a scope that [`FlareSpanProcessor::scopes_mapped_by_flare`] names
+//! get no Flare attributes, because Flare maps the spans of that scope itself.
+//!
 //! # Instrumentation scopes
 //!
 //! Each span goes to Flare under its instrumentation scope: the name and the
 //! version of the library that recorded the span, like `laravel`. Flare
 //! recognizes the spans of a framework by the name of the scope, and does the
-//! mapping that is specific to that framework. The spans of one trace still go
-//! out in one request, with one `scopeSpans` entry for each scope. A scope
-//! without a version goes out with an empty version.
+//! mapping that is specific to that framework. Name such a scope with
+//! [`FlareSpanProcessor::scopes_mapped_by_flare`]. A trace with spans of more than
+//! one scope still stays together: the request has one `scopeSpans` entry for
+//! each scope. A scope without a version goes out with an empty version.
 
 mod context;
 mod convert;
@@ -88,7 +97,7 @@ use crate::traces::Traces;
 /// How long the processor waits for the open spans of a trace after the first
 /// span of the trace in this process ended. See
 /// [`FlareSpanProcessor::wait_for_open_spans`].
-const DEFAULT_WAIT_FOR_OPEN_SPANS: Duration = Duration::from_secs(10);
+const DEFAULT_WAIT_FOR_OPEN_SPANS: Duration = Duration::from_secs(2);
 
 /// How long a flush of the provider waits for the Flare client, the same as the
 /// default timeout of `flareapp::flush`.
@@ -124,8 +133,9 @@ pub fn sampler() -> Sampler {
 /// A span processor that sends the spans of the OpenTelemetry SDK to Flare.
 ///
 /// Add the processor to a tracer provider, or build a provider with
-/// [`tracer_provider`]. The processor only sends sampled spans, and sends the spans
-/// of one trace together. See [whole traces](crate#whole-traces).
+/// [`tracer_provider`]. The processor only sends sampled spans, and keeps the
+/// spans of one trace together when the processor can. See
+/// [keeping a trace together](crate#keeping-a-trace-together).
 ///
 /// The processor never blocks the app: the spans go to the queue of the Flare
 /// client, and the worker thread of the Flare client sends them. Without a Flare
@@ -135,11 +145,14 @@ pub fn sampler() -> Sampler {
 pub struct FlareSpanProcessor {
     traces: Mutex<Traces>,
     wait_for_open_spans: Duration,
-    add_spans: Option<fn(&mut Span) -> Vec<Span>>,
+    enrich_spans: Option<fn(&mut Span) -> Vec<Span>>,
+    /// The names of the instrumentation scopes whose spans get no Flare
+    /// attributes. See [`FlareSpanProcessor::scopes_mapped_by_flare`].
+    scopes_mapped_by_flare: Vec<String>,
 }
 
 impl FlareSpanProcessor {
-    /// Creates a processor that waits 10 seconds for open spans. See
+    /// Creates a processor that waits 2 seconds for open spans. See
     /// [`FlareSpanProcessor::wait_for_open_spans`].
     ///
     /// A processor does nothing until a tracer provider gets the processor. From
@@ -149,31 +162,87 @@ impl FlareSpanProcessor {
         Self {
             traces: Mutex::new(Traces::default()),
             wait_for_open_spans: DEFAULT_WAIT_FOR_OPEN_SPANS,
-            add_spans: None,
+            enrich_spans: None,
+            scopes_mapped_by_flare: Vec::new(),
         }
     }
 
-    /// Runs `add` on each span that ends, before the Flare rules add the span
-    /// type and the entry point, and sends the spans that `add` returns in the trace of that span.
+    /// Sets a callback that gets each span that ended, before the Flare rules add
+    /// the span type and the entry point.
     ///
-    /// Framework integrations use this function to turn data on a span into child
-    /// spans, like the phases of a request. `add` can remove that data from the
-    /// span. Each new span gets the trace and the flags of the span. A new span
-    /// without a parent gets the span as its parent. A new span without a scope
-    /// goes out under the scope of the Flare client. The Flare rules then add the
-    /// span type, as for every other span.
-    pub fn add_spans(mut self, add: fn(&mut Span) -> Vec<Span>) -> Self {
-        self.add_spans = Some(add);
+    /// The callback can change the span, for example add attributes or remove
+    /// them. The callback returns extra spans, which the processor sends with the
+    /// span, in the trace of the span. Return an empty list to send no extra
+    /// spans.
+    ///
+    /// Framework integrations use this function to add data that the framework
+    /// does not record, like the arguments of a command, and to turn data on a
+    /// span into child spans, like the phases of a request. Each extra span gets
+    /// the trace and the flags of the span. An extra span without a parent gets
+    /// the span as its parent. An extra span without a scope goes out under the
+    /// scope of the Flare client. The Flare rules then add the span type, as for
+    /// every other span.
+    pub fn enrich_spans(mut self, enrich: fn(&mut Span) -> Vec<Span>) -> Self {
+        self.enrich_spans = Some(enrich);
+
+        self
+    }
+
+    /// Names the instrumentation scopes whose spans Flare maps itself. The
+    /// processor adds no Flare attributes to the spans of these scopes.
+    ///
+    /// Flare recognizes the spans of some frameworks by the name of their scope,
+    /// like `laravel`, and gives those spans their span types and entry points
+    /// itself. For a span of a scope in this list, the processor does not add
+    /// `flare.span_type`, the `flare.entry_point.*` attributes or
+    /// `process.command`. Flare then gets the span as the framework recorded the
+    /// span. The processor still keeps the attribute limit and the event limit of
+    /// Flare. The processor also still removes the status message of a span
+    /// without the error status, because OpenTelemetry allows a status message
+    /// only with the error status.
+    ///
+    /// A name must match the name of a scope exactly. The extra spans of
+    /// [`FlareSpanProcessor::enrich_spans`] are checked by their own scope. An
+    /// extra span without a scope goes out under the scope of the Flare client, so
+    /// that span still gets the Flare attributes.
+    ///
+    /// Error reports and log records do not read the attributes that the
+    /// processor adds, so this setting does not change their entry point.
+    ///
+    /// By default, the list is empty, and every span gets the Flare attributes.
+    /// Each call replaces the list of an earlier call.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flareapp_opentelemetry::FlareSpanProcessor;
+    ///
+    /// let processor = FlareSpanProcessor::new().scopes_mapped_by_flare(["laravel"]);
+    /// ```
+    pub fn scopes_mapped_by_flare<I, S>(mut self, scopes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.scopes_mapped_by_flare = scopes.into_iter().map(Into::into).collect();
 
         self
     }
 
     /// Sets how long the processor waits for the open spans of a trace, after the
-    /// first span of the trace in this process ended. The default is 10 seconds.
+    /// first span of the trace in this process ended. The default is 2 seconds.
     ///
     /// After this time, the processor sends the spans of the trace that ended. A
-    /// span that ends later is lost. A longer time keeps more late spans, like
-    /// the spans of background tasks, but the trace reaches Flare later.
+    /// span that ends later still goes out, in a later request. The processor
+    /// groups these late spans in the same way: a late span goes out when the last
+    /// open span of the trace ends, or once this time passed after the late span
+    /// ended. The processor checks the time only when another span ends, and on a
+    /// flush, so in a quiet process a late span can wait longer.
+    ///
+    /// Flare joins the spans of one trace across requests, so this time does not
+    /// decide which spans Flare gets. A longer time keeps more of a trace in one
+    /// request, like the spans of background tasks, but the trace reaches Flare
+    /// later.
     pub fn wait_for_open_spans(mut self, limit: Duration) -> Self {
         self.wait_for_open_spans = limit;
 
@@ -188,11 +257,10 @@ impl FlareSpanProcessor {
         self.traces.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sends the traces whose first span ended, and waits until the Flare client
-    /// sent them, at most `timeout`.
-    fn flush(&self, timeout: Duration) -> OTelSdkResult {
-        let ended = self.traces().take_ended();
-        send(ended);
+    /// Sends `traces`, and waits until the Flare client sent them, at most
+    /// `timeout`.
+    fn send_and_wait(traces: Vec<Vec<Span>>, timeout: Duration) -> OTelSdkResult {
+        send(traces);
 
         if flareapp_core::flush(timeout) {
             Ok(())
@@ -225,10 +293,10 @@ impl SpanProcessor for FlareSpanProcessor {
         let is_local_root = convert::is_local_root(&data);
         // Convert before the lock: the conversion reads the Flare scope of this
         // thread, and the lock stays short.
-        let (span, added) = convert::span(data, self.add_spans);
+        let (span, extra) = convert::span(data, self.enrich_spans, &self.scopes_mapped_by_flare);
         let ready = self.traces().end(
             span,
-            added,
+            extra,
             is_local_root,
             Instant::now(),
             self.wait_for_open_spans,
@@ -238,11 +306,17 @@ impl SpanProcessor for FlareSpanProcessor {
     }
 
     fn force_flush(&self) -> OTelSdkResult {
-        self.flush(FLUSH_TIMEOUT)
+        let ended = self.traces().take_ended();
+
+        Self::send_and_wait(ended, FLUSH_TIMEOUT)
     }
 
+    // No span ends after a shutdown, so the ended spans of a trace that still runs
+    // go out too.
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        self.flush(timeout)
+        let spans = self.traces().take_all();
+
+        Self::send_and_wait(spans, timeout)
     }
 
     // The tracer provider calls this function once, when the provider is built
@@ -252,8 +326,8 @@ impl SpanProcessor for FlareSpanProcessor {
     }
 }
 
-/// Queues each trace on the Flare client, which sends the spans of a trace in one
-/// request. Does nothing without a Flare client.
+/// Queues the spans of each trace on the Flare client. The Flare client sends the
+/// spans of one list in one request. Does nothing without a Flare client.
 fn send(traces: Vec<Vec<Span>>) {
     if traces.is_empty() {
         return;

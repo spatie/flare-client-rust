@@ -1,6 +1,8 @@
 //! Sends spans of the OpenTelemetry SDK through the processor to a fake
 //! transport, and reads what the Flare client sent.
 
+use std::time::Duration;
+
 use opentelemetry::trace::{Span as _, SpanKind, TraceContextExt, Tracer, TracerProvider as _};
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_sdk::trace::SdkTracerProvider;
@@ -85,6 +87,32 @@ fn adds_the_span_types_and_the_entry_point_of_the_trace() {
 }
 
 #[test]
+fn spans_of_a_scope_that_flare_maps_get_no_flare_attributes() {
+    let transport = test_support::run(
+        |config| config.traces_sample_rate(1.0),
+        || {
+            let processor = FlareSpanProcessor::new().scopes_mapped_by_flare(["test"]);
+            let provider = SdkTracerProvider::builder()
+                .with_span_processor(processor)
+                .build();
+            request(&provider);
+        },
+    );
+
+    let spans = transport.spans();
+    assert_eq!(spans.len(), 2, "{spans:#?}");
+    for span in &spans {
+        for key in [
+            "flare.span_type",
+            "flare.entry_point.type",
+            "flare.entry_point.handler.identifier",
+        ] {
+            assert_eq!(string(span, key), None, "{key} in {span:#?}");
+        }
+    }
+}
+
+#[test]
 fn waits_for_a_child_that_ends_after_its_root() {
     let transport = test_support::run(
         |config| config.traces_sample_rate(1.0),
@@ -112,16 +140,46 @@ fn a_flush_sends_a_trace_whose_child_is_still_open() {
             let provider = flareapp_opentelemetry::tracer_provider();
             let tracer = provider.tracer("test");
             let request = Context::current_with_span(tracer.start("request"));
-            let _background = tracer.start_with_context("background", &request);
+            let mut background = tracer.start_with_context("background", &request);
             request.span().end();
 
             provider.force_flush().unwrap();
+            background.end();
+        },
+    );
+
+    // The child ends after the flush, so the child goes out in a later request.
+    let requests = transport.bodies("/v1/traces");
+    let names: Vec<_> = requests
+        .iter()
+        .map(|body| &body["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["name"])
+        .collect();
+    assert_eq!(names, ["request", "background"], "{requests:#?}");
+    let spans = transport.spans();
+    let request = span_named(&spans, "request");
+    let background = span_named(&spans, "background");
+    assert_eq!(background["parentSpanId"], request["spanId"]);
+}
+
+#[test]
+fn sends_a_child_that_ends_after_the_time_limit() {
+    let transport = test_support::run(
+        |config| config.traces_sample_rate(1.0),
+        || {
+            let provider = SdkTracerProvider::builder()
+                .with_span_processor(FlareSpanProcessor::new().wait_for_open_spans(Duration::ZERO))
+                .build();
+            let tracer = provider.tracer("test");
+            let request = Context::current_with_span(tracer.start("request"));
+            let mut background = tracer.start_with_context("background", &request);
+            request.span().end();
+
+            background.end();
         },
     );
 
     let spans = transport.spans();
-    assert_eq!(spans.len(), 1, "{spans:#?}");
-    assert_eq!(spans[0]["name"], "request");
+    assert_eq!(spans.len(), 2, "{spans:#?}");
 }
 
 #[test]
@@ -216,12 +274,12 @@ fn waiting_span(span: &mut flareapp_otlp::Span) -> Vec<flareapp_otlp::Span> {
 }
 
 #[test]
-fn sends_the_added_spans_in_the_trace_of_their_span() {
+fn sends_the_extra_spans_in_the_trace_of_their_span() {
     let transport = test_support::run(
         |config| config.traces_sample_rate(1.0),
         || {
             let provider = SdkTracerProvider::builder()
-                .with_span_processor(FlareSpanProcessor::new().add_spans(waiting_span))
+                .with_span_processor(FlareSpanProcessor::new().enrich_spans(waiting_span))
                 .build();
             let tracer = provider.tracer("test");
             tracer
@@ -237,7 +295,7 @@ fn sends_the_added_spans_in_the_trace_of_their_span() {
     assert_eq!(spans.len(), 2, "{spans:#?}");
     let request = span_named(&spans, "request");
     let waiting = span_named(&spans, "waiting");
-    // The added span is a span of the Flare client, not of the scope `test`.
+    // The extra span is a span of the Flare client, not of the scope `test`.
     let scopes = &transport.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"];
     assert_eq!(scopes[0]["scope"]["name"], "test");
     assert_eq!(scopes[0]["spans"][0]["name"], "request");
