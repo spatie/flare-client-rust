@@ -148,6 +148,7 @@
 
 mod command;
 mod config;
+mod content_lines;
 mod phases;
 mod report;
 mod request;
@@ -160,6 +161,9 @@ use laravel::config::app::Environment;
 use laravel::config::{Config as LaravelConfig, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
+
+use tracing_subscriber::Layer as _;
+use tracing_subscriber::filter::filter_fn;
 
 use flareapp_core::{Config, Guard};
 
@@ -245,7 +249,8 @@ impl ServiceProvider for FlareServiceProvider {
         if let Some(level) = section.send_logs {
             layer = layer.send_logs(level);
         }
-        app.logging().layer(layer);
+        app.logging()
+            .layer(layer.with_filter(filter_fn(content_lines::allows)));
         app.logging().tracer_provider(spans::tracer_provider());
         app.errors().report_all(report::report);
         let middleware = app.middleware().append(request::RequestDetailsMiddleware);
