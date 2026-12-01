@@ -287,9 +287,15 @@ impl EntryFields {
 
     /// Returns a command entry point. Flare lists the entry point under the span
     /// name, like `import`. The value of the entry point is the command line of the
-    /// process.
+    /// process. With a framework, the handler type is the command type of the
+    /// framework, like `laravel_command`.
     fn command(&self) -> EntryPoint {
-        EntryPoint::current_process().handler_identifier(self.span_name())
+        let entry_point = EntryPoint::current_process().handler_identifier(self.span_name());
+
+        match self.framework.as_deref() {
+            Some(framework) => entry_point.handler_type(format!("{framework}_command")),
+            None => entry_point,
+        }
     }
 
     /// Returns a web entry point. Flare lists the entry point under the method and
@@ -312,12 +318,17 @@ impl EntryFields {
     /// Returns a job entry point. Flare lists the entry point under the span name,
     /// like `handle_order_message`. The value of the entry point is the queue name
     /// from `messaging.destination.name`, or the span name when the span has no
-    /// queue name.
+    /// queue name. With a framework, the handler type is the job type of the
+    /// framework, like `laravel_job`.
     fn queue(&self) -> EntryPoint {
         let name = self.span_name();
         let queue = self.destination.as_deref().unwrap_or(name);
+        let entry_point = EntryPoint::queue(queue).handler_identifier(name);
 
-        EntryPoint::queue(queue).handler_identifier(name)
+        match self.framework.as_deref() {
+            Some(framework) => entry_point.handler_type(format!("{framework}_job")),
+            None => entry_point,
+        }
     }
 
     /// Returns `otel.name` when the span sets it, and the name of the span
@@ -511,5 +522,42 @@ mod tests {
 
         assert_eq!(fields.kind.as_deref(), Some("consumer"));
         assert_eq!(fields.destination.as_deref(), Some("orders"));
+    }
+
+    /// Returns the handler type of the entry point of `fields`.
+    fn handler_type(fields: &EntryFields) -> Option<String> {
+        fields
+            .entry_point()?
+            .attributes()
+            .into_iter()
+            .find_map(|(key, value)| (key == "flare.entry_point.handler.type").then_some(value))
+    }
+
+    #[test]
+    fn a_command_of_a_framework_gets_the_command_type_of_the_framework() {
+        let mut fields = EntryFields::new("command");
+        fields.set("flare.span_type", || "command".to_owned());
+        fields.set("otel.name", || "posts:publish".to_owned());
+        fields.set("flare.framework.name", || "laravel".to_owned());
+
+        assert_eq!(handler_type(&fields).as_deref(), Some("laravel_command"));
+    }
+
+    #[test]
+    fn a_job_of_a_framework_gets_the_job_type_of_the_framework() {
+        let mut fields = EntryFields::new("job");
+        fields.set("otel.kind", || "consumer".to_owned());
+        fields.set("otel.name", || "podcasts.process".to_owned());
+        fields.set("flare.framework.name", || "laravel".to_owned());
+
+        assert_eq!(handler_type(&fields).as_deref(), Some("laravel_job"));
+    }
+
+    #[test]
+    fn a_job_without_a_framework_has_no_handler_type() {
+        let mut fields = EntryFields::new("job");
+        fields.set("otel.kind", || "consumer".to_owned());
+
+        assert_eq!(handler_type(&fields), None);
     }
 }
