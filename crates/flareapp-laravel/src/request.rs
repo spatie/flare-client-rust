@@ -5,7 +5,8 @@
 //! no headers and no client IP address. A global middleware reads them from the
 //! request. Laravel reports a failed request in its error boundary, which runs
 //! outside the middleware of the app. So the middleware stores the details on the
-//! span of the request, where the reporter finds them.
+//! span of the request, where the reporter finds them. The middleware also gives
+//! the entry point of the request the full URL and the framework.
 
 use laravel::http::{Middleware, Next, Request, Response};
 use opentelemetry::trace::TraceContextExt as _;
@@ -67,6 +68,7 @@ fn record(request: &Request) {
     let attributes = details.into_attributes();
     let span = tracing::Span::current();
     set_span_attributes(&span, &attributes);
+    add_entry_fields(&span, &attributes);
     span.with_subscriber(|(id, dispatch)| {
         if let Some(span) = dispatch
             .downcast_ref::<Registry>()
@@ -77,9 +79,36 @@ fn record(request: &Request) {
     });
 }
 
+/// Adds the redacted full URL and the framework to the entry point of the request.
+/// Reports and logs inside the request get that entry point.
+///
+/// The `tracing` span of Laravel has `url.path`, and gets `http.route` during the
+/// routing, but the span has no field for the full URL or the framework. With
+/// these two values, the entry point has the full URL as its value. When Laravel
+/// records the route, the entry point also gets the handler type
+/// `laravel_route`, like `axum_route` for axum.
+fn add_entry_fields(span: &tracing::Span, attributes: &[(&'static str, Value)]) {
+    let url = attributes
+        .iter()
+        .find_map(|(key, value)| match (*key, value) {
+            ("url.full", Value::String(url)) => Some(("url.full", url.as_str())),
+            _ => None,
+        });
+
+    flareapp_tracing::add_entry_fields(
+        span,
+        url.into_iter().chain([("flare.framework.name", FRAMEWORK)]),
+    );
+}
+
 /// Adds the request data to the OpenTelemetry span of the request. Each header
 /// becomes an `http.request.header.<name>` attribute with a list of values, the
-/// OpenTelemetry name. Laravel already sets the method, the path and the route.
+/// OpenTelemetry name. A whole number, like `server.port`, becomes an int
+/// attribute.
+///
+/// Laravel already sets the method, the path, the scheme and the route. The span
+/// does not get `flare.framework.name`, because Flare maps the spans of Laravel
+/// itself. The resource and the error reports still name the framework.
 fn set_span_attributes(span: &tracing::Span, attributes: &[(&'static str, Value)]) {
     if !span.context().span().is_recording() {
         return;
@@ -87,7 +116,7 @@ fn set_span_attributes(span: &tracing::Span, attributes: &[(&'static str, Value)
 
     for (key, value) in attributes {
         match (*key, value) {
-            ("http.request.method" | "url.path" | "url.scheme", _) => {}
+            ("http.request.method" | "url.path" | "url.scheme" | "flare.framework.name", _) => {}
             ("http.request.headers", Value::Object(headers)) => {
                 for (name, value) in headers {
                     if let Some(value) = value.as_str() {
@@ -100,6 +129,11 @@ fn set_span_attributes(span: &tracing::Span, attributes: &[(&'static str, Value)
                 }
             }
             (key, Value::String(value)) => span.set_attribute(key, value.clone()),
+            (key, Value::Number(number)) => {
+                if let Some(number) = number.as_i64() {
+                    span.set_attribute(key, number);
+                }
+            }
             _ => {}
         }
     }

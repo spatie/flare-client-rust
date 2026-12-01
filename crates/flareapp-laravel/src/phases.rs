@@ -11,12 +11,31 @@
 //! of the `web` and `api` groups runs after the routing. The middleware of a
 //! single route runs inside the group middleware, so that middleware counts as
 //! handler time. The handler has no span of its own, as in laravel-flare.
+//!
+//! The phase spans are close, but not exact. The app adds the middleware of
+//! `with_middleware` after the provider, so that middleware can count in the
+//! phase next to its own phase. A route outside the `web` and `api` groups has no
+//! span for the routing and the group middleware.
+//!
+//! The phase spans are off for now. See [`PHASE_SPANS`].
 
-use laravel::http::{Middleware, MiddlewareGroup, Next, Request, Response};
+use laravel::http::{Middleware, MiddlewareConfig, MiddlewareGroup, Next, Request, Response};
 use opentelemetry::trace::TraceContextExt as _;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use flareapp_otlp::{AnyValue, KeyValue, Span, SpanId, SpanKind, now_unix_nanos};
+
+/// Turns the phase spans on or off. The phase spans stay off until the Flare
+/// backend knows their span types, like `laravel_otel_routing`.
+///
+/// While the phase spans are off, the provider does not add [`PhaseMiddleware`].
+/// So the request span gets no times, and the app does no work for the phases.
+/// The span processor also does not call [`phase_spans`].
+///
+/// To turn the phase spans on, set this constant to `true`. Then call
+/// `assert_phases` again in `tests/app.rs`, and describe the phase spans in the
+/// crate docs.
+pub(crate) const PHASE_SPANS: bool = false;
 
 /// The target of the request spans of Laravel.
 const REQUEST_TARGET: &str = "laravel::request";
@@ -50,8 +69,19 @@ pub(crate) enum PhaseMiddleware {
 }
 
 impl PhaseMiddleware {
+    /// Adds the phase middleware to the end of the global middleware, and to the
+    /// `web` and `api` groups. Does nothing while [`PHASE_SPANS`] is off.
+    pub(crate) fn register(middleware: &mut MiddlewareConfig) {
+        if PHASE_SPANS {
+            middleware
+                .append(Self::Global)
+                .web(Self::add_to_group)
+                .api(Self::add_to_group);
+        }
+    }
+
     /// Adds the middleware of the groups to the start and to the end of `group`.
-    pub(crate) fn add_to_group(group: &mut MiddlewareGroup) {
+    fn add_to_group(group: &mut MiddlewareGroup) {
         group.prepend(Self::GroupStart).append(Self::GroupEnd);
     }
 
@@ -103,9 +133,10 @@ fn record_time(span: &tracing::Span, key: &'static str) {
 ///
 /// A phase without both of its times gets no span. A route outside the `web` and
 /// `api` groups only gets the global middleware and the response. The span types
-/// are the types of laravel-flare, because the Flare backend knows these types.
-/// The response span has no status code, because the backend counts a
-/// `php_response` span with a status code as a request.
+/// start with `laravel_otel_`, like `laravel_otel_routing`. laravel-flare uses
+/// `php_` types for the same phases, like `php_routing`. The response span has no
+/// status code, because the backend counts a `php_response` span with a status
+/// code as a request.
 pub(crate) fn phase_spans(span: &mut Span) -> Vec<Span> {
     if span.kind != SpanKind::Server {
         return Vec::new();
@@ -128,20 +159,20 @@ pub(crate) fn phase_spans(span: &mut Span) -> Vec<Span> {
     let phases = [
         (
             "Global Middleware (before)",
-            "php_global_before_middleware",
+            "laravel_otel_global_before_middleware",
             global_end.map(|_| span.start_time_unix_nano),
             global_end,
         ),
-        ("Routing", "php_routing", global_end, routing_end),
+        ("Routing", "laravel_otel_routing", global_end, routing_end),
         (
             "Middleware (before)",
-            "php_before_middleware",
+            "laravel_otel_before_middleware",
             routing_end,
             middleware_end,
         ),
         (
             "Response",
-            "php_response",
+            "laravel_otel_response",
             handler_end.or(router_end),
             Some(span.end_time_unix_nano),
         ),
@@ -253,13 +284,18 @@ mod tests {
             [
                 (
                     "Global Middleware (before)",
-                    "php_global_before_middleware",
+                    "laravel_otel_global_before_middleware",
                     100,
                     110
                 ),
-                ("Routing", "php_routing", 110, 115),
-                ("Middleware (before)", "php_before_middleware", 115, 130),
-                ("Response", "php_response", 180, 200),
+                ("Routing", "laravel_otel_routing", 110, 115),
+                (
+                    "Middleware (before)",
+                    "laravel_otel_before_middleware",
+                    115,
+                    130
+                ),
+                ("Response", "laravel_otel_response", 180, 200),
             ]
         );
         assert!(
@@ -281,11 +317,11 @@ mod tests {
             [
                 (
                     "Global Middleware (before)",
-                    "php_global_before_middleware",
+                    "laravel_otel_global_before_middleware",
                     100,
                     110
                 ),
-                ("Response", "php_response", 185, 200),
+                ("Response", "laravel_otel_response", 185, 200),
             ]
         );
     }
@@ -300,7 +336,7 @@ mod tests {
             summary(&phases),
             [(
                 "Global Middleware (before)",
-                "php_global_before_middleware",
+                "laravel_otel_global_before_middleware",
                 100,
                 200
             )]

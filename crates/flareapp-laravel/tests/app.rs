@@ -16,7 +16,7 @@ use laravel::config::Env;
 use laravel::console::Console;
 use laravel::routing::Router;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use flareapp_core::test_support::{FakeTransport, json_attribute, span_named, string_value};
 use flareapp_core::{Config, OtlpProtocol};
@@ -35,6 +35,8 @@ impl Import {
         reason = "Laravel commands are async"
     )]
     async fn handle(self, console: &mut Console) -> laravel::Result<()> {
+        tracing::error!("the import skipped a row");
+        laravel::report(std::io::Error::other("a row has no price"));
         console.info("Imported");
 
         Ok(())
@@ -53,6 +55,8 @@ impl Thumbnail {
         reason = "Laravel jobs are async"
     )]
     async fn handle(self) -> laravel::Result<()> {
+        tracing::error!("the thumbnail lost its colors");
+        laravel::report(std::io::Error::other("the image is too large"));
         tracing::info!("made the thumbnail");
 
         Ok(())
@@ -105,6 +109,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
                     Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
                 });
                 route.get("/report", async || {
+                    tracing::error!("the disk is almost full");
                     laravel::report(std::io::Error::other("disk full"));
                     "reported"
                 });
@@ -145,11 +150,14 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     drop(logs);
     flareapp_core::flush(Duration::from_secs(2));
 
-    assert_reports(&transport.bodies("/v1/errors"));
+    let reports = transport.bodies("/v1/errors");
+    // `send_logs` of the section sends the error lines.
+    let logs = transport.log_records();
+    assert_reports(&reports);
+    assert_entry_points(&reports, &logs);
     assert_spans(&transport.spans());
     assert_scopes(&transport.bodies("/v1/traces"));
-    // `send_logs` of the section sends the error lines that Laravel logs.
-    assert_ne!(transport.log_records(), Vec::<Value>::new());
+    assert_no_phases(&transport.spans());
 }
 
 #[test]
@@ -196,9 +204,9 @@ fn stack_traces_are_on() -> bool {
 }
 
 /// Checks the reports of the failed request, the call of `laravel::report()`
-/// and the panic.
+/// and the panic. The command and the job call `laravel::report()` too.
 fn assert_reports(reports: &[Value]) {
-    assert_eq!(reports.len(), 3, "{reports:#?}");
+    assert_eq!(reports.len(), 5, "{reports:#?}");
 
     let failed = report(reports, "the refund gateway timed out");
     assert_eq!(failed["exceptionClass"], "laravel::error::Message");
@@ -238,20 +246,105 @@ fn assert_reports(reports: &[Value]) {
     );
 }
 
+/// Returns the attribute `key` of a report or a log record. A report has its
+/// attributes as a JSON object, and a log record has them as OTLP attributes.
+fn entry_point_attribute<'a>(item: &'a Value, key: &str) -> Option<&'a str> {
+    match &item["attributes"] {
+        Value::Object(attributes) => attributes.get(key)?.as_str(),
+        _ => json_attribute(item, key)?["stringValue"].as_str(),
+    }
+}
+
+/// Checks that `item`, a report or a log record, has the entry point type
+/// `kind`, and a handler identifier for which `identifier` returns `true`.
+fn assert_entry_point<F: FnOnce(&str) -> bool>(item: &Value, kind: &str, identifier: F) {
+    assert_eq!(
+        entry_point_attribute(item, "flare.entry_point.type"),
+        Some(kind),
+        "{item:#?}"
+    );
+    assert!(
+        entry_point_attribute(item, "flare.entry_point.handler.identifier").is_some_and(identifier),
+        "{item:#?}"
+    );
+}
+
+/// Returns the log record whose message is `message`.
+#[expect(clippy::panic, reason = "a missing log record fails the test")]
+fn log<'a>(logs: &'a [Value], message: &str) -> &'a Value {
+    logs.iter()
+        .find(|log| log["body"]["stringValue"] == message)
+        .unwrap_or_else(|| panic!("no log record with the message {message} in {logs:#?}"))
+}
+
+/// Checks the entry points of the reports and the log records of a request, a
+/// job and a command. The entry points come from the `tracing` spans of Laravel,
+/// not from the attributes of the spans that go to Flare.
+fn assert_entry_points(reports: &[Value], logs: &[Value]) {
+    let is_report_route = |identifier: &str| identifier == "GET /report";
+    for item in [
+        report(reports, "disk full"),
+        log(logs, "the disk is almost full"),
+    ] {
+        assert_entry_point(item, "web", is_report_route);
+        // The middleware adds the full URL and the framework to the entry point.
+        assert!(
+            entry_point_attribute(item, "flare.entry_point.value")
+                .is_some_and(|url| url.starts_with("http") && url.ends_with("/report")),
+            "{item:#?}"
+        );
+        assert_eq!(
+            entry_point_attribute(item, "flare.entry_point.handler.type"),
+            Some("laravel_route"),
+            "{item:#?}"
+        );
+    }
+
+    let is_job = |identifier: &str| identifier.ends_with("Thumbnail");
+    assert_entry_point(report(reports, "the image is too large"), "queue", is_job);
+    assert_entry_point(log(logs, "the thumbnail lost its colors"), "queue", is_job);
+
+    // A command span of Laravel has no entry point, so the command line of the
+    // process is the entry point.
+    let is_process = |identifier: &str| !identifier.is_empty();
+    assert_entry_point(report(reports, "a row has no price"), "cli", is_process);
+    assert_entry_point(log(logs, "the import skipped a row"), "cli", is_process);
+}
+
+/// The attributes that the Flare client does not add to the spans of Laravel,
+/// because the Flare backend maps the spans of Laravel itself.
+const FLARE_ATTRIBUTES: [&str; 7] = [
+    "flare.span_type",
+    "flare.entry_point.type",
+    "flare.entry_point.value",
+    "flare.entry_point.handler.identifier",
+    "flare.entry_point.handler.type",
+    "process.command",
+    "flare.framework.name",
+];
+
+/// Checks that `span` has none of the Flare attributes.
+fn assert_no_flare_attributes(span: &Value) {
+    for key in FLARE_ATTRIBUTES {
+        assert_eq!(json_attribute(span, key), None, "{key} in {span:#?}");
+    }
+}
+
 /// Checks the span of a request, of a query, of a command and of a job.
 fn assert_spans(spans: &[Value]) {
     let request = span_named(spans, "GET /fail");
-    assert_eq!(
-        json_attribute(request, "flare.span_type"),
-        Some(&string_value("request"))
-    );
+    assert_no_flare_attributes(request);
     assert_eq!(
         json_attribute(request, "url.full"),
         Some(&string_value("http://localhost:8000/fail"))
     );
     assert_eq!(
-        json_attribute(request, "flare.entry_point.handler.type"),
-        Some(&string_value("laravel_route"))
+        json_attribute(request, "server.address"),
+        Some(&string_value("localhost"))
+    );
+    assert_eq!(
+        json_attribute(request, "server.port"),
+        Some(&json!({ "intValue": 8000 }))
     );
 
     // Laravel replaces the literals of the SQL with `?`, and names the span after
@@ -259,10 +352,7 @@ fn assert_spans(spans: &[Value]) {
     let query = span_named(spans, "SELECT");
     let answer = span_named(spans, "GET /answer");
     assert_eq!(query["parentSpanId"], answer["spanId"]);
-    assert_eq!(
-        json_attribute(query, "flare.span_type"),
-        Some(&string_value("query"))
-    );
+    assert_no_flare_attributes(query);
     assert_eq!(
         json_attribute(query, "db.system.name"),
         Some(&string_value("sqlite"))
@@ -272,15 +362,12 @@ fn assert_spans(spans: &[Value]) {
         Some(&string_value("SELECT ? AS answer"))
     );
 
-    assert_phases(spans);
     assert_command(spans);
     assert_job(spans);
 }
 
-/// The attributes that only the Flare backend gives to a command span or a job
-/// span of Laravel.
-const MAPPED_BY_FLARE: [&str; 8] = [
-    "process.command",
+/// The attributes that only the Flare backend gives to a job span of Laravel.
+const MAPPED_BY_FLARE: [&str; 7] = [
     "laravel.job.name",
     "laravel.job.class",
     "laravel.job.uuid",
@@ -290,27 +377,13 @@ const MAPPED_BY_FLARE: [&str; 8] = [
     "laravel.job.success",
 ];
 
-/// Checks that `span` has none of the attributes that the Flare backend adds.
-/// A command span that starts a trace still gets the entry point of the process,
-/// with a handler type like `rust_binary`.
+/// Checks that `span` goes out as Laravel recorded the span: without the Flare
+/// attributes, and without the attributes that the Flare backend adds.
 fn assert_not_mapped(span: &Value) {
+    assert_no_flare_attributes(span);
     for key in MAPPED_BY_FLARE {
         assert_eq!(json_attribute(span, key), None, "{key} in {span:#?}");
     }
-    let handler_type = json_attribute(span, "flare.entry_point.handler.type")
-        .and_then(|value| value["stringValue"].as_str());
-    assert!(
-        !handler_type.is_some_and(|handler_type| handler_type.starts_with("laravel_")),
-        "{span:#?}"
-    );
-    assert_ne!(
-        json_attribute(span, "flare.span_type"),
-        Some(&string_value("command"))
-    );
-    assert_ne!(
-        json_attribute(span, "flare.span_type"),
-        Some(&string_value("job"))
-    );
 }
 
 /// Checks that the command span goes out as Laravel recorded the span.
@@ -323,6 +396,17 @@ fn assert_command(spans: &[Value]) {
     assert_eq!(
         json_attribute(command, "command"),
         Some(&string_value("import"))
+    );
+    // The command runs in this test process, so the command span gets the
+    // arguments of the test binary.
+    let args: Vec<Value> = std::env::args()
+        .skip(1)
+        .map(|arg| string_value(&arg))
+        .collect();
+    assert_eq!(
+        json_attribute(command, "process.command_args"),
+        Some(&json!({ "arrayValue": { "values": args } })),
+        "{command:#?}"
     );
     assert_not_mapped(command);
 }
@@ -371,24 +455,13 @@ fn scope_of<'a>(body: &'a Value, name: &str) -> Option<&'a str> {
         .as_str()
 }
 
-/// Checks that the spans of Laravel go out under the scope `laravel`, and the
-/// phase spans under the scope of the Flare client. Flare recognizes the spans of
-/// Laravel by that scope.
+/// Checks that the spans of Laravel go out under the scope `laravel`. Flare
+/// recognizes the spans of Laravel by that scope.
 fn assert_scopes(bodies: &[Value]) {
     let scope = |name: &str| bodies.iter().find_map(|body| scope_of(body, name));
 
     assert_eq!(scope("import"), Some("laravel"), "{bodies:#?}");
     assert_eq!(scope("GET /api/orders"), Some("laravel"));
-    assert_eq!(scope("Routing"), Some("flareapp"));
-
-    // A trace stays in one request, also with two scopes.
-    let orders = bodies
-        .iter()
-        .find(|body| scope_of(body, "GET /api/orders").is_some());
-    assert_eq!(
-        orders.and_then(|body| scope_of(body, "Routing")),
-        Some("flareapp")
-    );
 }
 
 /// Returns the phase spans of `request`, in the order of their start.
@@ -399,7 +472,7 @@ fn phases<'a>(spans: &'a [Value], request: &Value) -> Vec<&'a Value> {
         .filter(|span| {
             json_attribute(span, "flare.span_type")
                 .and_then(|value| value["stringValue"].as_str())
-                .is_some_and(|span_type| span_type.starts_with("php_"))
+                .is_some_and(|span_type| span_type.starts_with("laravel_otel_"))
         })
         .collect();
     phases.sort_by_key(|span| span["startTimeUnixNano"].as_u64());
@@ -407,9 +480,32 @@ fn phases<'a>(spans: &'a [Value], request: &Value) -> Vec<&'a Value> {
     phases
 }
 
+/// Checks that no phase spans go out, and that no times of the phases stay on a
+/// span, because the phase spans are off. See `PHASE_SPANS` in `src/phases.rs`.
+fn assert_no_phases(spans: &[Value]) {
+    for name in ["GET /api/orders", "GET /answer"] {
+        let request = span_named(spans, name);
+        assert_eq!(phases(spans, request), Vec::<&Value>::new(), "{name}");
+    }
+    for span in spans {
+        let has_times = span["attributes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|attribute| attribute["key"].as_str())
+            .any(|key| key.starts_with("flare.laravel."));
+        assert!(!has_times, "{span:#?}");
+    }
+}
+
 /// Checks the phase spans of a route in the `api` group, and of a route outside
-/// the groups.
-fn assert_phases(spans: &[Value]) {
+/// the groups. The phase spans go out under the scope of the Flare client, in the
+/// same request to Flare as their request span.
+#[expect(
+    dead_code,
+    reason = "the phase spans are off; call this function instead of `assert_no_phases` when `PHASE_SPANS` is on"
+)]
+fn assert_phases(spans: &[Value], bodies: &[Value]) {
     let orders = span_named(spans, "GET /api/orders");
     let order_phases = phases(spans, orders);
     let names: Vec<&Value> = order_phases.iter().map(|phase| &phase["name"]).collect();
@@ -425,7 +521,7 @@ fn assert_phases(spans: &[Value]) {
     );
     assert_eq!(
         json_attribute(order_phases[1], "flare.span_type"),
-        Some(&string_value("php_routing"))
+        Some(&string_value("laravel_otel_routing"))
     );
     // The phases before the handler follow each other without a gap, and the
     // response ends with the request.
@@ -453,4 +549,13 @@ fn assert_phases(spans: &[Value]) {
         .map(|phase| phase["name"].clone())
         .collect();
     assert_eq!(names, ["Global Middleware (before)", "Response"]);
+
+    // A trace stays in one request, also with two scopes.
+    let orders = bodies
+        .iter()
+        .find(|body| scope_of(body, "GET /api/orders").is_some());
+    assert_eq!(
+        orders.and_then(|body| scope_of(body, "Routing")),
+        Some("flareapp")
+    );
 }
