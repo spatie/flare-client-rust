@@ -202,6 +202,15 @@ impl Exporter {
             }
         };
 
+        if outcome == Outcome::QuotaReached {
+            debug::print(
+                Level::WARN,
+                format_args!(
+                    "{signal:?} dropped: the Flare quota for this data is used up this month"
+                ),
+            );
+            return;
+        }
         if outcome != Outcome::Sent {
             let level = if outcome == Outcome::Rejected {
                 Level::ERROR

@@ -56,6 +56,9 @@ pub(super) enum Outcome {
     /// The server refused the batch. Trying again does not help, so the batch is
     /// dropped.
     Rejected,
+    /// The monthly quota for the data is used up. Trying again does not help
+    /// before the quota resets, so the batch is dropped.
+    QuotaReached,
     /// The request failed for now. Try again later, after the wait from
     /// `Retry-After` when the server sent one.
     Retry(Option<Duration>),
@@ -65,6 +68,7 @@ pub(super) enum Outcome {
 pub(super) fn classify(result: &Result<Response, TransportError>) -> Outcome {
     match result {
         Ok(response) if (200..300).contains(&response.status) => Outcome::Sent,
+        Ok(response) if response.status == 429 && response.quota_reached => Outcome::QuotaReached,
         // OTLP/HTTP only allows retries for these status codes.
         Ok(response) if matches!(response.status, 429 | 502 | 503 | 504) => {
             Outcome::Retry(response.retry_after)
@@ -125,6 +129,31 @@ mod tests {
             classify(&Ok(Response::new(429).with_retry_after_header("60"))),
             Outcome::Retry(Some(secs(60)))
         );
+    }
+
+    #[test]
+    fn a_429_with_a_used_up_quota_is_dropped() {
+        let response = Response::new(429)
+            .with_retry_after_header("60")
+            .with_quota_header("1");
+
+        assert_eq!(classify(&Ok(response)), Outcome::QuotaReached);
+    }
+
+    /// Flare sends the quota header on every response, with the value `0` when
+    /// the quota is not used up. A `429` then comes from the rate limit.
+    #[test]
+    fn a_429_with_quota_left_is_retried() {
+        let response = Response::new(429).with_quota_header("0");
+
+        assert_eq!(classify(&Ok(response)), Outcome::Retry(None));
+    }
+
+    #[test]
+    fn a_used_up_quota_on_a_success_is_sent() {
+        let response = Response::new(200).with_quota_header("1");
+
+        assert_eq!(classify(&Ok(response)), Outcome::Sent);
     }
 
     #[test]
