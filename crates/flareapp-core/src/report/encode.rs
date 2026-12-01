@@ -22,9 +22,9 @@ use crate::scope::{Breadcrumb, Glow, Query, User};
 /// below that.
 const MAX_REPORT_BYTES: usize = 512 * 1024;
 
-/// The event type of a database query. The timeline of Flare shows only this
-/// type as a query, with the SQL and the connection.
-const QUERY_EVENT: &str = "php_query";
+/// The event type of a database query. The timeline of Flare shows this type as
+/// a query, with the SQL and the connection.
+const QUERY_EVENT: &str = "query";
 
 /// How many frames a trimmed report keeps.
 const MAX_TRIMMED_FRAMES: usize = 50;
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(
             *event,
             json!({
-                "type": "php_query",
+                "type": "query",
                 "startTimeUnixNano": 1,
                 "endTimeUnixNano": 6,
                 "attributes": {
@@ -697,7 +697,7 @@ mod tests {
             .flatten()
             .map(|event| &event["type"])
             .collect();
-        assert_eq!(types, ["php_query", "glow", "php_query"]);
+        assert_eq!(types, ["query", "glow", "query"]);
     }
 
     #[test]

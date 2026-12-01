@@ -312,7 +312,7 @@ fn assert_query_events(reports: &[Value]) {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|event| event["type"] == "php_query")
+        .filter(|event| event["type"] == "query")
         .collect();
     let statements: Vec<&Value> = queries
         .iter()
