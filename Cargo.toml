@@ -44,7 +44,7 @@ futures-core = "0.3.34"
 gethostname = "1.1.0"
 http = "1.5.0"
 httpdate = "1.0.3"
-laravel-rust = { version = "0.1.0", default-features = false }
+laravel-rust = { version = "0.1.2", default-features = false }
 log = { version = "0.4.34", features = ["std"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "logs"] }
