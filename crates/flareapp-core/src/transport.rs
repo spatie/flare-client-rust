@@ -26,6 +26,18 @@ impl Signal {
             Self::Traces => "/v1/traces",
         }
     }
+
+    /// Returns the response header that says whether the monthly quota for this
+    /// kind of data is used up, like `x-trace-quota-reached`. Flare sends the
+    /// header with the value `1` when the quota is used up. A transport passes the
+    /// value to [`Response::with_quota_header`].
+    pub fn quota_header(self) -> &'static str {
+        match self {
+            Self::Errors => "x-error-quota-reached",
+            Self::Logs => "x-log-quota-reached",
+            Self::Traces => "x-trace-quota-reached",
+        }
+    }
 }
 
 /// An HTTP `POST` request to Flare, ready to send.
@@ -54,6 +66,9 @@ pub struct Response {
     /// How long the server asks the Flare client to wait before it tries again.
     /// Comes from the `Retry-After` header.
     pub retry_after: Option<Duration>,
+    /// `true` when Flare says that the monthly quota for the data of the request
+    /// is used up. Comes from the header that [`Signal::quota_header`] names.
+    pub quota_reached: bool,
     /// The response body. In debug mode, the Flare client reads the partial
     /// success of an OTLP response from it, and prints the body of a failed request.
     pub body: Vec<u8>,
@@ -65,8 +80,30 @@ impl Response {
         Self {
             status,
             retry_after: None,
+            quota_reached: false,
             body: Vec::new(),
         }
+    }
+
+    /// Reads the value of the quota header that [`Signal::quota_header`] names
+    /// for the request. The value `1` means that the monthly quota is used up.
+    ///
+    /// A `429` response with a used-up quota drops the batch. A retry cannot
+    /// succeed before the quota resets. Other `429` responses, like from the rate
+    /// limit, are tried again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flareapp_core::Response;
+    ///
+    /// assert!(Response::new(429).with_quota_header("1").quota_reached);
+    /// assert!(!Response::new(429).with_quota_header("0").quota_reached);
+    /// ```
+    pub fn with_quota_header(mut self, value: &str) -> Self {
+        self.quota_reached = value.trim() == "1";
+
+        self
     }
 
     /// Reads the wait time from the value of a `Retry-After` header.
@@ -131,8 +168,9 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
 ///
 /// - Return every HTTP response as a [`Response`], also a response with an error
 ///   status like 503. Copy the `Retry-After` header with
-///   [`Response::with_retry_after_header`]. The Flare client then decides if it
-///   tries again, and when.
+///   [`Response::with_retry_after_header`], and the quota header that
+///   [`Signal::quota_header`] names with [`Response::with_quota_header`]. The
+///   Flare client then decides if it tries again, and when.
 /// - Return a [`TransportError`] only when no HTTP response came back, for example
 ///   when the connection failed or timed out.
 ///
@@ -153,23 +191,31 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
 ///             .map_err(TransportError::new)?;
 ///
 ///         // Every HTTP status becomes a response, also an error status.
-///         let mut response = Response::new(answer.status).with_body(answer.body);
-///         if let Some(retry_after) = &answer.retry_after {
+///         let mut response = Response::new(answer.status);
+///         if let Some(retry_after) = answer.header("retry-after") {
 ///             response = response.with_retry_after_header(retry_after);
 ///         }
+///         if let Some(quota) = answer.header(request.signal.quota_header()) {
+///             response = response.with_quota_header(quota);
+///         }
 ///
-///         Ok(response)
+///         Ok(response.with_body(answer.body))
 ///     }
 /// }
 ///
 /// let config = Config::new().transport(MyHttpClient);
 /// # struct Answer {
 /// #     status: u16,
-/// #     retry_after: Option<String>,
+/// #     headers: Vec<(String, String)>,
 /// #     body: Vec<u8>,
 /// # }
+/// # impl Answer {
+/// #     fn header(&self, name: &str) -> Option<&str> {
+/// #         self.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+/// #     }
+/// # }
 /// # fn post(_: &str, _: &[(&str, String)], _: &[u8]) -> Result<Answer, std::io::Error> {
-/// #     Ok(Answer { status: 503, retry_after: Some("120".to_owned()), body: b"busy".to_vec() })
+/// #     Ok(Answer { status: 503, headers: vec![("retry-after".to_owned(), "120".to_owned())], body: b"busy".to_vec() })
 /// # }
 /// ```
 pub trait Transport: Send + Sync + fmt::Debug + 'static {

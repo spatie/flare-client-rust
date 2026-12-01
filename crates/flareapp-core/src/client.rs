@@ -975,6 +975,20 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
+    /// Like a project that used up its trace quota. The flush of a shutdown then
+    /// does not wait for a retry that cannot succeed.
+    #[test]
+    fn a_used_up_quota_drops_the_batch_without_a_retry() {
+        let transport = FakeTransport::default();
+        transport.respond_with(Response::new(429).with_quota_header("1"));
+        let client = Client::start(config(&transport)).unwrap();
+
+        client.send_trace(vec![span()]);
+
+        assert!(client.flush(WAIT));
+        assert_eq!(transport.requests().len(), 1);
+    }
+
     #[test]
     fn a_report_does_not_wait_for_logs_that_retry_later() {
         let transport = FakeTransport::default();
