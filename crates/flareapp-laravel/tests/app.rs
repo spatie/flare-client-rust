@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use laravel::Application;
 use laravel::config::Env;
-use laravel::console::Console;
+use laravel::console::{Console, clap};
 use laravel::routing::Router;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use serde_json::{Value, json};

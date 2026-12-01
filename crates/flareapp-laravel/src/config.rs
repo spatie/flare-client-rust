@@ -10,8 +10,8 @@ use flareapp_core::Config;
 
 /// The settings of Flare in a Laravel app.
 ///
-/// Laravel reads the section from its environment, so `.env`, `.env.testing` and
-/// the `with_env` overrides of tests all apply. A setting that the section leaves
+/// Laravel reads the section from its environment, so `.env` and the variables
+/// of the process apply. A setting that the section leaves
 /// empty keeps the value of the config that the app passed to the provider, like
 /// the value of `flareapp::config!()`. A setting that the section sets wins.
 ///

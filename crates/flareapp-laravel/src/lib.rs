@@ -45,9 +45,10 @@
 //!
 //! The provider reads the [`Flare`] config section, from the environment of
 //! Laravel: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`,
-//! `FLARE_ENDPOINT`, `FLARE_DEBUG` and `FLARE_SEND_LOGS`. So `.env`,
-//! `.env.testing` and the `with_env` overrides of tests all apply. An app changes
-//! the settings in a `with_config` callback. See [`Flare`].
+//! `FLARE_ENDPOINT`, `FLARE_DEBUG` and `FLARE_SEND_LOGS`. So `.env` and the
+//! variables of the process apply. An app changes the settings in a
+//! `with_config` callback. See [`Flare`]. Tests of the app run in the `testing`
+//! environment, where the provider does nothing.
 //!
 //! A setting that the section sets wins over the same setting of the config that
 //! the app passes to the provider. A setting that the section leaves empty keeps

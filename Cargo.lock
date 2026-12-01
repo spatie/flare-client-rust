@@ -1506,7 +1506,6 @@ name = "flareapp-laravel"
 version = "0.3.1"
 dependencies = [
  "backtrace",
- "clap",
  "flareapp-backtrace",
  "flareapp-core",
  "flareapp-opentelemetry",
