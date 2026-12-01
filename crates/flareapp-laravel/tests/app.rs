@@ -191,6 +191,7 @@ fn app(config: Config) -> Application {
 
                     Ok::<_, laravel::Error>(format!("{} rows", rows.len()))
                 });
+                route.get("/lookup", lookup);
             });
             routing.api(|route: &mut Router| {
                 route.get("/orders", async || "no orders");
@@ -239,6 +240,7 @@ async fn send_requests(app: &Application) {
     .await
     .assert_status(500);
     app.get("/answer").await.assert_ok();
+    app.get("/lookup").await.assert_status(500);
     app.get("/api/orders").await.assert_ok();
     app.get("/api/dispatch").await.assert_ok();
     app.command("import").await.assert_successful();
@@ -279,9 +281,61 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     assert_scopes(&transport.bodies("/v1/traces"));
     assert_no_phases(&transport.spans());
     assert_reset_link_is_redacted(&reports, &logs, &transport.spans());
+    assert_query_events(&reports);
 
     drop(app);
     assert!(flareapp_core::active_client().is_none());
+}
+
+/// The value that the `/lookup` route binds to its query.
+const BOUND_EMAIL: &str = "zoe@example.com";
+
+/// Runs a query with a bound value and a literal, and then fails.
+async fn lookup() -> laravel::Result<String> {
+    let email = BOUND_EMAIL;
+    laravel::db::query!("SELECT {email} AS email, 'platinum' AS tier")
+        .select()
+        .await?;
+
+    Err(laravel::Error::msg("the lookup broke"))
+}
+
+/// Checks that the report of `/lookup` has the query of that request, without
+/// the bound value and the literal, and none of the query of `/answer`. Without
+/// the `database` feature, the provider records no queries.
+fn assert_query_events(reports: &[Value]) {
+    if !cfg!(feature = "database") {
+        return;
+    }
+    let failed = report(reports, "the lookup broke");
+    let queries: Vec<&Value> = failed["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["type"] == "php_query")
+        .collect();
+    let statements: Vec<&Value> = queries
+        .iter()
+        .map(|query| &query["attributes"]["db.statement"])
+        .collect();
+    assert_eq!(statements, ["SELECT ? AS email, ? AS tier"], "{failed:#?}");
+
+    let query = queries[0];
+    assert_eq!(query["attributes"]["laravel.db.connection"], "sqlite");
+    assert!(
+        query["attributes"]["code.file.path"]
+            .as_str()
+            .is_some_and(|file| file.ends_with("tests/app.rs")),
+        "{query:#?}"
+    );
+    let start = query["startTimeUnixNano"].as_u64().unwrap_or_default();
+    let end = query["endTimeUnixNano"].as_u64().unwrap_or_default();
+    assert!(start > 0 && start <= end, "{query:#?}");
+
+    let text = failed.to_string();
+    for value in [BOUND_EMAIL, "platinum"] {
+        assert!(!text.contains(value), "{value} in {failed:#?}");
+    }
 }
 
 /// The token of the password reset request in the test.
@@ -380,7 +434,7 @@ fn stack_traces_are_on() -> bool {
 /// Checks the reports of the failed request, the call of `laravel::report()`
 /// and the panic. The command and the job call `laravel::report()` too.
 fn assert_reports(reports: &[Value]) {
-    assert_eq!(reports.len(), 9, "{reports:#?}");
+    assert_eq!(reports.len(), 10, "{reports:#?}");
 
     for report in reports {
         assert_eq!(report["attributes"]["app.reviewed"], true, "{report:#?}");

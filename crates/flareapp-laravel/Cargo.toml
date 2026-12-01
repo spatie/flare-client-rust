@@ -11,6 +11,15 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# Add the queries of a request or a job to the reports. An app turns on the
+# feature of its database driver. Laravel does not build without a driver, so
+# `database` alone only builds in an app that turns on a driver of Laravel.
+database = ["laravel-rust/database"]
+database-sqlite = ["database", "laravel-rust/database-sqlite"]
+database-postgres = ["database", "laravel-rust/database-postgres"]
+database-mysql = ["database", "laravel-rust/database-mysql"]
+
 [dependencies]
 backtrace.workspace = true
 flareapp-backtrace.workspace = true

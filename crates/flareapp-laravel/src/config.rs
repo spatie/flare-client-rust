@@ -30,6 +30,10 @@ use flareapp_core::Config;
 /// });
 /// ```
 ///
+/// To keep the database queries out of the reports, set
+/// `FLARE_REPORT_QUERIES=false`, or set `report_queries` to `false` in the
+/// callback.
+///
 /// When a variable has a value that does not parse, like `FLARE_DEBUG=maybe`,
 /// Laravel refuses to start, and lists the variable with every other problem.
 /// The `Debug` output hides the API key, while keeping the other settings visible.
@@ -57,6 +61,13 @@ pub struct Flare {
     /// default, because logs use your Flare log quota.
     #[env("FLARE_SEND_LOGS")]
     pub send_logs: Option<Level>,
+    /// Adds the database queries of a request, a command or a job to the error
+    /// reports of that piece of work. On by default. A query goes to Flare
+    /// without its bound values, and with every literal of the SQL replaced by
+    /// `?`. The setting needs the feature of the database driver, like
+    /// `database-postgres` of this crate or `laravel-postgres` of `flareapp`.
+    #[env("FLARE_REPORT_QUERIES", default = true)]
+    pub report_queries: bool,
 }
 
 impl fmt::Debug for Flare {
@@ -68,6 +79,7 @@ impl fmt::Debug for Flare {
             .field("endpoint", &self.endpoint)
             .field("debug", &self.debug)
             .field("send_logs", &self.send_logs)
+            .field("report_queries", &self.report_queries)
             .finish()
     }
 }
@@ -203,6 +215,23 @@ mod tests {
         }
         assert_eq!(section.key.as_deref(), Some("private-project-key"));
         assert!(format!("{:?}", Flare::default()).contains("key: None"));
+    }
+
+    #[test]
+    fn reports_queries_by_default() {
+        let section = Flare::from_env(&laravel::config::Env::default());
+
+        assert!(section.report_queries);
+        assert!(Flare::default().report_queries);
+    }
+
+    #[test]
+    fn flare_report_queries_turns_the_queries_off() {
+        let env = laravel::config::Env::from_iter([("FLARE_REPORT_QUERIES", "false")]);
+
+        let section = Flare::from_env(&env);
+
+        assert!(!section.report_queries);
     }
 
     #[test]

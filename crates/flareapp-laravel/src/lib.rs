@@ -45,10 +45,10 @@
 //!
 //! The provider reads the [`Flare`] config section, from the environment of
 //! Laravel: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`,
-//! `FLARE_ENDPOINT`, `FLARE_DEBUG` and `FLARE_SEND_LOGS`. So `.env` and the
-//! variables of the process apply. An app changes the settings in a
-//! `with_config` callback. See [`Flare`]. Tests of the app run in the `testing`
-//! environment, where the provider does nothing.
+//! `FLARE_ENDPOINT`, `FLARE_DEBUG`, `FLARE_SEND_LOGS` and
+//! `FLARE_REPORT_QUERIES`. So `.env` and the variables of the process apply. An
+//! app changes the settings in a `with_config` callback. See [`Flare`]. Tests of
+//! the app run in the `testing` environment, where the provider does nothing.
 //!
 //! A setting that the section sets wins over the same setting of the config that
 //! the app passes to the provider. A setting that the section leaves empty keeps
@@ -60,9 +60,9 @@
 //! - The provider starts the Flare client with the config and the [`Flare`]
 //!   section, or reuses the Flare client if the client is already running, for
 //!   example from `#[flareapp::main]`. A reused client keeps its settings, so the
-//!   section then only changes `send_logs`. When neither the section nor the
-//!   config has an environment, the environment of Laravel (`APP_ENV`) becomes
-//!   the Flare environment.
+//!   section then only changes `send_logs` and `report_queries`. When neither
+//!   the section nor the config has an environment, the environment of Laravel
+//!   (`APP_ENV`) becomes the Flare environment.
 //! - The provider reports every failure of the app: failed requests, jobs,
 //!   scheduled tasks and workflows, and calls of `laravel::report()`. A failure
 //!   is an error with a `5xx` status, as Laravel decides. A report from
@@ -109,6 +109,13 @@
 //!   Flare shows for Laravel jobs.
 //! - With [`FlareServiceProvider::user`], the reports of web requests get the
 //!   logged-in user.
+//! - With the feature of the database driver, like `database-postgres`, a report
+//!   shows the database queries of the request, command or job on the timeline,
+//!   like the PHP client of Flare. A query shows the SQL, the connection, the
+//!   time and the place in the code. A report keeps the last 100 queries.
+//!   `FLARE_REPORT_QUERIES=false` turns the queries off. The features
+//!   `laravel-sqlite`, `laravel-postgres` and `laravel-mysql` of `flareapp` turn
+//!   on these features.
 //!
 //! # Privacy
 //!
@@ -124,6 +131,9 @@
 //!   request, like `GET /orders 200 3ms`. The line quotes the raw path, which can
 //!   hold a reset token. The request span already has the method, the route and
 //!   the status.
+//! - A query on the timeline of a report never has the bound values. The
+//!   provider replaces every literal in the SQL with `?`, like Laravel does for
+//!   its query spans.
 //! - On a route with a `token` parameter, like `/reset-password/{token}` or
 //!   `/reset/t-{token}`, the provider redacts the path segment of the token. The
 //!   provider also redacts the value of the `email` query parameter. This happens
@@ -206,11 +216,15 @@
 //! - An error that the app reports before the routing, like in a global
 //!   middleware after the middleware of the provider, still has the token of a
 //!   reset link in its URL, because the route is not known yet.
+//! - The timeline of a report shows no failed queries, and no queries on a
+//!   native sqlx connection, because Laravel tells query listeners only about
+//!   the other queries. The message of a failed query has the SQL.
 
 mod command;
 mod config;
 mod content_lines;
 mod phases;
+mod queries;
 mod redact;
 mod registry_span;
 mod report;
@@ -228,7 +242,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use laravel::auth::Authenticatable;
 use laravel::config::app::Environment;
 use laravel::config::{Config as LaravelConfig, Env};
-use laravel::container::Registrar;
+use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
@@ -237,6 +251,7 @@ use flareapp_core::{Config, Guard, User};
 
 pub use crate::config::Flare;
 use crate::phases::PhaseMiddleware;
+use crate::queries::QueryListener;
 use crate::user::{FindUser, UserLookup, UserMiddleware};
 
 /// The name of the framework in the resource, `flare.framework.name`.
@@ -257,6 +272,9 @@ pub struct FlareServiceProvider {
     /// Finds the logged-in user of a web request, when the app turned on
     /// [`FlareServiceProvider::user`].
     user: Option<Arc<dyn FindUser>>,
+    /// The query listener, which the `register` hook turns on and the `boot`
+    /// hook registers.
+    queries: QueryListener,
 }
 
 impl FlareServiceProvider {
@@ -267,6 +285,7 @@ impl FlareServiceProvider {
             config: Mutex::new(Some(config)),
             guard: Mutex::new(None),
             user: None,
+            queries: QueryListener::default(),
         }
     }
 
@@ -353,6 +372,9 @@ impl ServiceProvider for FlareServiceProvider {
         if !self.start(&section, &environment) {
             return;
         }
+        if section.report_queries {
+            self.queries.turn_on();
+        }
 
         let mut layer = flareapp_tracing::layer();
         if let Some(level) = section.send_logs {
@@ -376,5 +398,11 @@ impl ServiceProvider for FlareServiceProvider {
                 web.append(user);
             });
         }
+    }
+
+    fn boot(&self, _app: &Container) -> impl Future<Output = laravel::Result<()>> + Send {
+        self.queries.listen();
+
+        std::future::ready(Ok(()))
     }
 }

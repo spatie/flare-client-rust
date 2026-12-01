@@ -205,6 +205,17 @@ fn change_innermost(change: &mut ChangeScope<'_>) {
     });
 }
 
+/// Returns `true` when the current span is a work span or sits inside a work
+/// span.
+#[cfg(feature = "database")]
+pub(crate) fn inside_work() -> bool {
+    with_registry_span(&tracing::Span::current(), |span| {
+        span.scope()
+            .any(|span| span.extensions().get::<WorkScope>().is_some())
+    })
+    .unwrap_or(false)
+}
+
 /// Runs `read` on the scope of each work span around the current span, the
 /// outermost work span first.
 fn read_from_the_root(read: &mut ReadScope<'_>) {
@@ -215,4 +226,37 @@ fn read_from_the_root(read: &mut ReadScope<'_>) {
             }
         }
     });
+}
+
+#[cfg(all(test, feature = "database"))]
+mod tests {
+    use tracing_subscriber::Registry;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    use super::*;
+
+    /// Runs `check` with a subscriber that has the layer of this module.
+    fn with_layer<F: FnOnce()>(check: F) {
+        tracing::subscriber::with_default(Registry::default().with(WorkScopeLayer), check);
+    }
+
+    #[test]
+    fn a_span_inside_a_request_is_inside_work() {
+        with_layer(|| {
+            let _request = tracing::info_span!(target: "laravel::request", "request").entered();
+            let _query = tracing::debug_span!(target: "laravel::db", "db_query").entered();
+
+            assert!(inside_work());
+        });
+    }
+
+    #[test]
+    fn other_spans_are_not_inside_work() {
+        with_layer(|| {
+            assert!(!inside_work());
+
+            let _worker = tracing::info_span!(target: "laravel::queue", "worker").entered();
+            assert!(!inside_work());
+        });
+    }
 }

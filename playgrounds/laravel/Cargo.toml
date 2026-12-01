@@ -19,7 +19,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 dotenvy.workspace = true
-flareapp = { workspace = true, features = ["laravel"] }
+flareapp = { workspace = true, features = ["laravel-sqlite"] }
 laravel-rust = { workspace = true, features = ["database-sqlite"] }
 serde.workspace = true
 serde_json.workspace = true
