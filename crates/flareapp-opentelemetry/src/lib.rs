@@ -64,8 +64,7 @@
 //! recognizes the spans of a framework by the name of the scope, and does the
 //! mapping that is specific to that framework. The spans of one trace still go
 //! out in one request, with one `scopeSpans` entry for each scope. A scope
-//! without a version gets the version of the Flare client, because Flare requires
-//! a scope version.
+//! without a version goes out with an empty version.
 
 mod context;
 mod convert;
@@ -136,7 +135,6 @@ pub fn sampler() -> Sampler {
 pub struct FlareSpanProcessor {
     traces: Mutex<Traces>,
     wait_for_open_spans: Duration,
-    map_spans: Option<fn(&mut Span)>,
     add_spans: Option<fn(&mut Span) -> Vec<Span>>,
 }
 
@@ -151,25 +149,12 @@ impl FlareSpanProcessor {
         Self {
             traces: Mutex::new(Traces::default()),
             wait_for_open_spans: DEFAULT_WAIT_FOR_OPEN_SPANS,
-            map_spans: None,
             add_spans: None,
         }
     }
 
-    /// Runs `map` on each span that ends, before the Flare rules add the span type
-    /// and the entry point.
-    ///
-    /// Framework integrations use this function to give the spans of their
-    /// framework a Flare type, like `command`, or a handler type. The Flare rules
-    /// keep an attribute that `map` sets, like `flare.span_type`.
-    pub fn map_spans(mut self, map: fn(&mut Span)) -> Self {
-        self.map_spans = Some(map);
-
-        self
-    }
-
-    /// Runs `add` on each span that ends, after the [`map_spans`] function, and
-    /// sends the spans that `add` returns in the trace of that span.
+    /// Runs `add` on each span that ends, before the Flare rules add the span
+    /// type and the entry point, and sends the spans that `add` returns in the trace of that span.
     ///
     /// Framework integrations use this function to turn data on a span into child
     /// spans, like the phases of a request. `add` can remove that data from the
@@ -177,8 +162,6 @@ impl FlareSpanProcessor {
     /// without a parent gets the span as its parent. A new span without a scope
     /// goes out under the scope of the Flare client. The Flare rules then add the
     /// span type, as for every other span.
-    ///
-    /// [`map_spans`]: FlareSpanProcessor::map_spans
     pub fn add_spans(mut self, add: fn(&mut Span) -> Vec<Span>) -> Self {
         self.add_spans = Some(add);
 
@@ -242,7 +225,7 @@ impl SpanProcessor for FlareSpanProcessor {
         let is_local_root = convert::is_local_root(&data);
         // Convert before the lock: the conversion reads the Flare scope of this
         // thread, and the lock stays short.
-        let (span, added) = convert::span(data, self.map_spans, self.add_spans);
+        let (span, added) = convert::span(data, self.add_spans);
         let ready = self.traces().end(
             span,
             added,

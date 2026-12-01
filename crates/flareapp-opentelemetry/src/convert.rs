@@ -22,8 +22,8 @@ pub(crate) fn is_local_root(data: &SpanData) -> bool {
     data.parent_span_id == otel::SpanId::INVALID || data.parent_span_is_remote
 }
 
-/// Converts a sampled span that ended into an OTLP span, runs `map` and `add` on
-/// the span, and adds the Flare attributes with [`finish_span`].
+/// Converts a sampled span that ended into an OTLP span, runs `add` on the span,
+/// and adds the Flare attributes with [`finish_span`].
 ///
 /// The span keeps its instrumentation scope, so Flare knows which library
 /// recorded the span.
@@ -34,11 +34,7 @@ pub(crate) fn is_local_root(data: &SpanData) -> bool {
 /// also gets the entry point of the trace. Call this function on the thread that
 /// ended the span, because the entry point can come from the Flare scope of that
 /// thread.
-pub(crate) fn span(
-    data: SpanData,
-    map: Option<fn(&mut Span)>,
-    add: Option<fn(&mut Span) -> Vec<Span>>,
-) -> (Span, Vec<Span>) {
+pub(crate) fn span(data: SpanData, add: Option<fn(&mut Span) -> Vec<Span>>) -> (Span, Vec<Span>) {
     let is_local_root = is_local_root(&data);
     let SpanData {
         span_context,
@@ -82,9 +78,6 @@ pub(crate) fn span(
     span.dropped_attributes_count += truncate(&mut span.attributes, MAX_ATTRIBUTES);
     span.dropped_events_count += truncate(&mut span.events, MAX_EVENTS);
 
-    if let Some(map) = map {
-        map(&mut span);
-    }
     let mut added = add.map(|add| add(&mut span)).unwrap_or_default();
     let entry_point = is_local_root.then(|| entry_point(&span));
     finish_span(&mut span, is_local_root, entry_point.as_ref());
@@ -286,7 +279,7 @@ mod tests {
     }
 
     fn span_of(data: SpanData) -> Span {
-        span(data, None, None).0
+        span(data, None).0
     }
 
     fn string(span: &Span, key: &str) -> Option<String> {
@@ -395,26 +388,6 @@ mod tests {
         assert_eq!(
             string(&span, "flare.entry_point.handler.identifier").as_deref(),
             Some("send-invoice")
-        );
-    }
-
-    #[test]
-    fn the_map_runs_before_the_flare_rules() {
-        fn command(span: &mut Span) {
-            flareapp_core::set_span_attribute(span, "flare.span_type", "command");
-        }
-
-        let (span, _) = span(
-            data("import", otel::SpanKind::Internal, Vec::new()),
-            Some(command),
-            None,
-        );
-
-        assert_eq!(string(&span, "flare.span_type").as_deref(), Some("command"));
-        assert_eq!(string(&span, "process.command").as_deref(), Some("import"));
-        assert_eq!(
-            string(&span, "flare.entry_point.type").as_deref(),
-            Some("cli")
         );
     }
 

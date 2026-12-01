@@ -217,18 +217,12 @@ struct ResourceSpans<'a> {
 /// entry.
 #[derive(Serialize)]
 pub(crate) struct ScopeSpans<'a> {
-    /// The scope as the spans have it, to find the entry of a span.
-    #[serde(skip)]
-    key: Option<&'a InstrumentationScope>,
-    pub(crate) scope: Cow<'a, InstrumentationScope>,
+    pub(crate) scope: &'a InstrumentationScope,
     pub(crate) spans: Vec<&'a Span>,
 }
 
 /// Groups spans by their scope, in the order the scopes first appear. A span
 /// without a scope goes in the entry of `default`, the scope of the Flare client.
-///
-/// A scope without a version gets the version of `default`, because Flare
-/// requires a scope version.
 pub(crate) fn by_scope<'a, I>(default: &'a InstrumentationScope, spans: I) -> Vec<ScopeSpans<'a>>
 where
     I: IntoIterator<Item = &'a Span>,
@@ -236,13 +230,12 @@ where
     let mut groups: Vec<ScopeSpans<'a>> = Vec::new();
 
     for span in spans {
-        let key = span.scope.as_ref();
+        let scope = span.scope.as_ref().unwrap_or(default);
 
-        match groups.iter_mut().find(|group| group.key == key) {
+        match groups.iter_mut().find(|group| group.scope == scope) {
             Some(group) => group.spans.push(span),
             None => groups.push(ScopeSpans {
-                key,
-                scope: sent_scope(default, key),
+                scope,
                 spans: vec![span],
             }),
         }
@@ -251,25 +244,10 @@ where
     groups
 }
 
-/// Returns the scope to send for the spans with the scope `scope`.
-fn sent_scope<'a>(
-    default: &'a InstrumentationScope,
-    scope: Option<&'a InstrumentationScope>,
-) -> Cow<'a, InstrumentationScope> {
-    match scope {
-        None => Cow::Borrowed(default),
-        Some(scope) if scope.version.is_empty() => Cow::Owned(InstrumentationScope {
-            version: default.version.clone(),
-            ..scope.clone()
-        }),
-        Some(scope) => Cow::Borrowed(scope),
-    }
-}
-
 /// Encodes spans as the JSON body for `/v1/traces`. All spans share one resource.
 /// The spans of each scope become one `scopeSpans` entry, and a span without a
 /// scope goes in the entry of `scope`, the scope of the Flare client. A scope
-/// without a version gets the version of `scope`, because Flare requires one.
+/// keeps its version, also an empty version.
 ///
 /// # Errors
 ///
