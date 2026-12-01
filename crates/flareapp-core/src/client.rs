@@ -235,10 +235,11 @@ impl Client {
         }));
     }
 
-    /// Queues all finished spans of one trace for sending. Returns right away.
+    /// Queues finished spans of one trace for sending. Returns right away.
     ///
-    /// Flare drops a span when its parent is not in the same request, so the
-    /// spans of a trace always go out together.
+    /// The spans go out together in one request. Flare joins the spans of one
+    /// trace across requests, so a caller can also send a trace in parts, like the
+    /// spans that end after the rest of the trace went out.
     pub fn send_trace(&self, spans: Vec<Span>) {
         if !spans.is_empty() {
             self.send(Message::Trace(spans));
