@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Poll};
 
 use pin_project_lite::pin_project;
@@ -263,10 +263,96 @@ fn clone_entries(map: &BTreeMap<String, Value>) -> impl Iterator<Item = (String,
 /// flareapp_core::configure_scope(|scope| scope.set_user(User::new("42")));
 /// ```
 pub fn configure_scope<F: FnOnce(&mut Scope)>(configure: F) {
-    match with_scope_stack(|stack| stack.last().map(Scope::settings)).flatten() {
-        Some(before) => configure_nested_scope(&before, configure),
-        None => configure_app_scope(configure),
+    if let Some(before) = with_scope_stack(|stack| stack.last().map(Scope::settings)).flatten() {
+        configure_nested_scope(&before, configure);
+    } else if let Some(before) = work_scope_settings() {
+        configure_work_scope(&before, configure);
+    } else {
+        configure_app_scope(configure);
     }
+}
+
+/// The functions of the integration that keeps a scope for each piece of work,
+/// like each request, job or command of a framework. See [`set_scope_source`].
+///
+/// A framework like Laravel for Rust runs each request without a [`with_scope`]
+/// call around the request. Without a scope source, the breadcrumbs, the glows
+/// and the user of every request then land in the app-wide scope, and every
+/// report gets the data of other requests.
+///
+/// The Flare integrations use this type. This type is not part of the public API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct ScopeSource {
+    /// Runs `change` on the scope of the innermost piece of work that runs now.
+    /// Does not run `change` when no piece of work runs now. The change then goes
+    /// to the app-wide scope.
+    pub change: fn(&mut ChangeScope<'_>),
+    /// Runs `read` on the scope of each piece of work that runs now, the outermost
+    /// piece of work first.
+    pub read: fn(&mut ReadScope<'_>),
+}
+
+/// The change that [`ScopeSource::change`] runs on the scope of a piece of work.
+#[doc(hidden)]
+pub type ChangeScope<'a> = dyn FnMut(&mut Scope) + 'a;
+
+/// The function that [`ScopeSource::read`] runs on the scope of each piece of
+/// work.
+#[doc(hidden)]
+pub type ReadScope<'a> = dyn FnMut(&Scope) + 'a;
+
+/// The scope source, when an integration set one.
+static SCOPE_SOURCE: OnceLock<ScopeSource> = OnceLock::new();
+
+/// Sets the integration that keeps a scope for each piece of work. Only the first
+/// call has an effect.
+///
+/// With a scope source, breadcrumbs, glows and [`configure_scope`] go to the scope
+/// of the current piece of work, unless a [`with_scope`] call runs on the thread.
+/// A report gets the app-wide scope, then the scopes of the source, then the
+/// scopes of the thread.
+///
+/// The Flare integrations use this function. This function is not part of the
+/// public API.
+#[doc(hidden)]
+pub fn set_scope_source(source: ScopeSource) {
+    let _ = SCOPE_SOURCE.set(source);
+}
+
+/// Runs `change` on the scope of the current piece of work. Returns `change`
+/// again when no scope source is set, or when no piece of work runs now.
+fn change_work_scope<F: FnOnce(&mut Scope)>(change: F) -> Option<F> {
+    let Some(source) = SCOPE_SOURCE.get() else {
+        return Some(change);
+    };
+
+    let mut change = Some(change);
+    (source.change)(&mut |scope| {
+        if let Some(change) = change.take() {
+            change(scope);
+        }
+    });
+
+    change
+}
+
+/// Returns the settings of the scope of the current piece of work, or `None`
+/// when no piece of work runs now.
+fn work_scope_settings() -> Option<Scope> {
+    let mut settings = None;
+    let _ = change_work_scope(|scope| settings = Some(scope.settings()));
+
+    settings
+}
+
+/// Runs `configure` on a copy of `before`, the settings of the scope of the
+/// current piece of work. Then the function applies the changes to that scope.
+/// No lock is held while `configure` runs, as in [`configure_nested_scope`].
+fn configure_work_scope<F: FnOnce(&mut Scope)>(before: &Scope, configure: F) {
+    let mut after = before.clone();
+    configure(&mut after);
+    let _ = change_work_scope(|scope| scope.apply_changes(before, after));
 }
 
 /// Runs `configure` on a copy of `before`, the settings of the innermost nested
@@ -378,12 +464,13 @@ pub fn add_log_breadcrumb<M: Into<String>>(message: M, level: Level, fields: Vec
     add_to_current_scope(|scope| scope.add_breadcrumb(breadcrumb));
 }
 
-/// Runs `add` on the innermost scope of this thread, or on the app-wide scope
-/// when this thread has no nested scope.
+/// Runs `add` on the innermost scope of this thread. Without a nested scope, the
+/// function runs `add` on the scope of the current piece of work, see
+/// [`ScopeSource`], and otherwise on the app-wide scope.
 fn add_to_current_scope<F: FnOnce(&mut Scope)>(add: F) {
     // The closure below takes `add` out of the `Option` only when this thread has
     // a nested scope. Otherwise `add` stays here, and the code after the closure
-    // runs `add` on the app-wide scope.
+    // runs `add` on the next scope.
     let mut add = Some(add);
     with_scope_stack(|stack| {
         if let Some(scope) = stack.last_mut()
@@ -393,7 +480,7 @@ fn add_to_current_scope<F: FnOnce(&mut Scope)>(add: F) {
         }
     });
 
-    if let Some(add) = add {
+    if let Some(add) = add.and_then(change_work_scope) {
         add(&mut write_app_scope());
     }
 }
@@ -499,10 +586,14 @@ pub trait ScopeFutureExt: Future + Sized {
 
 impl<F: Future> ScopeFutureExt for F {}
 
-/// Returns the scope a report on this thread gets: the app-wide scope with the
-/// scopes of this thread on top.
+/// Returns the scope a report on this thread gets: the app-wide scope, then the
+/// scopes of the current pieces of work (see [`ScopeSource`]), then the scopes of
+/// this thread on top.
 pub(crate) fn current_scope() -> Scope {
     let mut scope = read_app_scope().clone();
+    if let Some(source) = SCOPE_SOURCE.get() {
+        (source.read)(&mut |work| scope.merge(work));
+    }
     with_scope_stack(|stack| {
         for nested in stack.iter() {
             scope.merge(nested);
@@ -979,5 +1070,100 @@ mod tests {
         });
 
         assert_eq!(app_entry_point(), Some(EntryPoint::queue("send-invoice")));
+    }
+
+    thread_local! {
+        /// The scope of the piece of work that runs on this thread, for the scope
+        /// source of the tests. Other tests keep `None`, so the source does nothing
+        /// for them.
+        static WORK_SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `change` on the work scope of this thread, when there is one.
+    fn change_test_work_scope(change: &mut ChangeScope<'_>) {
+        WORK_SCOPE.with_borrow_mut(|scope| {
+            if let Some(scope) = scope {
+                change(scope);
+            }
+        });
+    }
+
+    /// Runs `read` on the work scope of this thread, when there is one.
+    fn read_test_work_scope(read: &mut ReadScope<'_>) {
+        WORK_SCOPE.with_borrow(|scope| {
+            if let Some(scope) = scope {
+                read(scope);
+            }
+        });
+    }
+
+    /// Runs `work` as a piece of work with a scope of the scope source, and
+    /// returns that scope afterwards.
+    fn in_work_scope<F: FnOnce()>(work: F) -> Scope {
+        set_scope_source(ScopeSource {
+            change: change_test_work_scope,
+            read: read_test_work_scope,
+        });
+        WORK_SCOPE.set(Some(Scope::default()));
+        work();
+
+        WORK_SCOPE.take().unwrap_or_default()
+    }
+
+    #[test]
+    fn glows_and_breadcrumbs_go_to_the_scope_of_the_work() {
+        let work = in_work_scope(|| {
+            glow("cart updated", Level::Info, json!({}));
+            add_log_breadcrumb("order placed", Level::Info, Vec::new());
+        });
+
+        assert_eq!(glow_names(&work), ["cart updated"]);
+        assert_eq!(work.breadcrumbs.len(), 1);
+        let app = read_app_scope();
+        assert!(!glow_names(&app).contains(&"cart updated"));
+        assert!(
+            !app.breadcrumbs
+                .iter()
+                .any(|breadcrumb| breadcrumb.message == "order placed")
+        );
+    }
+
+    #[test]
+    fn configure_scope_changes_the_scope_of_the_work() {
+        let work = in_work_scope(|| {
+            configure_scope(|scope| scope.set_user(User::new("work-user")));
+        });
+
+        assert_eq!(work.user.map(|user| user.id), Some("work-user".to_owned()));
+        let app_user = read_app_scope().user.as_ref().map(|user| user.id.clone());
+        assert_ne!(app_user.as_deref(), Some("work-user"));
+    }
+
+    #[test]
+    fn a_report_gets_the_scope_of_the_work_below_the_nested_scopes() {
+        let mut seen = None;
+        in_work_scope(|| {
+            configure_scope(|scope| {
+                scope.set_context("step", "work");
+                scope.set_context("order", 7);
+            });
+            with_scope(
+                |scope| scope.set_context("step", "nested"),
+                || seen = Some(current_scope()),
+            );
+        });
+
+        let seen = seen.unwrap_or_default();
+        assert_eq!(seen.context.get("order"), Some(&json!(7)));
+        assert_eq!(seen.context.get("step"), Some(&json!("nested")));
+    }
+
+    #[test]
+    fn a_nested_scope_wins_over_the_scope_of_the_work() {
+        let work = in_work_scope(|| {
+            with_scope(|_| {}, || glow("inside", Level::Info, json!({})));
+        });
+
+        assert!(work.glows.is_empty());
     }
 }

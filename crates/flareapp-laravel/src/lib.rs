@@ -155,6 +155,7 @@ mod report;
 mod request;
 mod spans;
 mod sqlx_lines;
+mod work_scope;
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -254,6 +255,8 @@ impl ServiceProvider for FlareServiceProvider {
             content_lines::allows(metadata) && sqlx_lines::allows(metadata)
         })));
         app.logging().layer(request::RouteRedactionLayer);
+        app.logging().layer(work_scope::WorkScopeLayer);
+        flareapp_core::set_scope_source(work_scope::SOURCE);
         app.logging().tracer_provider(spans::tracer_provider());
         app.errors().report_all(report::report);
         let middleware = app.middleware().append(request::RequestDetailsMiddleware);

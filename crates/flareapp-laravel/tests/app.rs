@@ -448,6 +448,12 @@ fn assert_no_mail_content(reports: &[Value], logs: &[Value]) {
     let breadcrumbs = failed["events"].to_string();
     assert!(breadcrumbs.contains("the app line stays"), "{failed:#?}");
 
+    // Each request has a scope of its own, so a later report has none of the
+    // breadcrumbs of this request.
+    let later = report(reports, "the reset page broke")["events"].to_string();
+    assert!(!later.contains("the app line stays"), "{later}");
+    assert!(!later.contains("the refund gateway timed out"), "{later}");
+
     let everything = format!("{reports:?}{logs:?}");
     for text in [
         "Reset your password",
