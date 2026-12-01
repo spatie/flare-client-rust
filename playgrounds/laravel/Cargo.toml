@@ -20,5 +20,16 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros"] }
 tracing.workspace = true
 
-[lints]
-workspace = true
+# The playground is an app, not a library, so the documentation lints of the workspace do not
+# apply. The app keeps the default lints of Rust and Clippy, as a new Laravel app does, and the
+# lints of the workspace against panics and unsafe code.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unwrap_used = "warn"
