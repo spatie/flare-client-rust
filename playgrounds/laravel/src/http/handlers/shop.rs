@@ -1,11 +1,11 @@
-//! The shop routes, under `/api/shop`. The routes do what the endpoints of a real
-//! shop do, so their traces are big: tens of queries, concurrent queries, cache
+//! The shop handlers, behind the routes under `/api/shop`. The handlers do what the
+//! endpoints of a real shop do, so their traces are big: tens of queries, concurrent queries, cache
 //! reads, an outgoing HTTP request, queued jobs and background work.
 
 use laravel::cache;
 use laravel::db;
 use laravel::http::{Json, client};
-use laravel::routing::{Params, Router};
+use laravel::routing::Params;
 use laravel::task;
 use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
@@ -17,46 +17,43 @@ use crate::shop;
 /// The cache key of the product list.
 const PRODUCTS_KEY: &str = "shop:products";
 
-/// Registers the shop routes.
-pub fn routes(route: &mut Router) {
-    route.get("/shop/dashboard", dashboard);
-    route.get("/shop/products", products);
-    route.get("/shop/search/{term}", search);
-    route.get("/shop/orders/{order}", order);
-    route.get("/shop/customers/{customer}/history", history);
-    route.get("/shop/reports/sales", sales_report);
-    route.post("/shop/checkout", checkout);
-}
-
 /// A product of the shop, with the price in cents.
 #[derive(Debug, Serialize, Deserialize)]
-struct Product {
-    id: i64,
-    name: String,
-    price: i64,
-    stock: i64,
+pub struct Product {
+    /// The id of the product.
+    pub id: i64,
+    /// The name of the product.
+    pub name: String,
+    /// The price in cents.
+    pub price: i64,
+    /// The number of items in stock.
+    pub stock: i64,
 }
 
 /// The body of a checkout: the customer and the products in the cart.
 #[laravel::input]
 #[derive(Debug)]
-struct Checkout {
-    customer: i64,
-    items: Vec<CartItem>,
+pub struct Checkout {
+    /// The id of the customer.
+    pub customer: i64,
+    /// The products in the cart.
+    pub items: Vec<CartItem>,
 }
 
 /// A product in the cart.
 #[laravel::input]
 #[derive(Debug)]
-struct CartItem {
-    product: i64,
-    quantity: i64,
+pub struct CartItem {
+    /// The id of the product.
+    pub product: i64,
+    /// The number of items.
+    pub quantity: i64,
 }
 
 /// Shows the numbers of the shop. Four queries run at the same time, the best
 /// selling products come from the cache, and the latest orders read their
 /// customers one by one, an N+1 query pattern.
-async fn dashboard() -> laravel::Result<Json<Value>> {
+pub async fn dashboard() -> laravel::Result<Json<Value>> {
     let (revenue, orders, customers, low_stock) = task::try_join!(
         db::query!("SELECT COALESCE(SUM(total), 0) FROM orders").scalar::<i64>(),
         db::query!("SELECT COUNT(*) FROM orders").scalar::<i64>(),
@@ -90,7 +87,7 @@ async fn dashboard() -> laravel::Result<Json<Value>> {
 
 /// Lists the products. The cache keeps the list for 30 seconds, so only a cache
 /// miss reads the database.
-async fn products() -> laravel::Result<Json<Vec<Product>>> {
+pub async fn products() -> laravel::Result<Json<Vec<Product>>> {
     let products = cache::remember(PRODUCTS_KEY, 30.seconds(), || async {
         let rows = db::query!("SELECT id, name, price, stock FROM products ORDER BY name")
             .select()
@@ -113,7 +110,7 @@ async fn products() -> laravel::Result<Json<Vec<Product>>> {
 }
 
 /// Finds the products whose name contains `term`.
-async fn search(Params(term): Params<String>) -> laravel::Result<Json<Value>> {
+pub async fn search(Params(term): Params<String>) -> laravel::Result<Json<Value>> {
     let pattern = format!("%{term}%");
     let rows = db::query!("SELECT id, name FROM products WHERE name LIKE {pattern} ORDER BY name")
         .select()
@@ -129,7 +126,7 @@ async fn search(Params(term): Params<String>) -> laravel::Result<Json<Value>> {
 
 /// Shows an order. The route reads the order, the customer and the items, and
 /// then each product on its own, an N+1 query pattern.
-async fn order(Params(id): Params<i64>) -> laravel::Result<Json<Value>> {
+pub async fn order(Params(id): Params<i64>) -> laravel::Result<Json<Value>> {
     let orders = db::query!("SELECT user_id, total FROM orders WHERE id = {id}")
         .select()
         .await?;
@@ -139,10 +136,9 @@ async fn order(Params(id): Params<i64>) -> laravel::Result<Json<Value>> {
     let user_id: i64 = order.try_get("user_id")?;
     let customer = shop::customer_name(user_id).await?;
 
-    let items =
-        db::query!("SELECT product_id, quantity, price FROM order_items WHERE order_id = {id}")
-            .select()
-            .await?;
+    let items = db::query!("SELECT product_id, quantity, price FROM order_items WHERE order_id = {id}")
+        .select()
+        .await?;
     let mut lines = Vec::new();
     for item in &items {
         let product_id: i64 = item.try_get("product_id")?;
@@ -166,7 +162,7 @@ async fn order(Params(id): Params<i64>) -> laravel::Result<Json<Value>> {
 
 /// Shows the orders of a customer, with one query for the orders and one query
 /// for the products of each order. A customer has about five orders.
-async fn history(Params(customer): Params<i64>) -> laravel::Result<Json<Value>> {
+pub async fn history(Params(customer): Params<i64>) -> laravel::Result<Json<Value>> {
     let Some(name) = shop::customer_name(customer).await? else {
         return Err(laravel::abort(404));
     };
@@ -197,15 +193,11 @@ async fn history(Params(customer): Params<i64>) -> laravel::Result<Json<Value>> 
 
     // The loyalty tier comes from a slow service, so the cache keeps the tier for
     // five minutes.
-    let tier: String = cache::remember(
-        &format!("shop:tier:{customer}"),
-        5.minutes(),
-        || async move {
-            task::sleep(25.milliseconds()).await;
+    let tier: String = cache::remember(&format!("shop:tier:{customer}"), 5.minutes(), || async move {
+        task::sleep(25.milliseconds()).await;
 
-            Ok(if spent > 50_000 { "gold" } else { "silver" }.to_owned())
-        },
-    )
+        Ok(if spent > 50_000 { "gold" } else { "silver" }.to_owned())
+    })
     .await?;
 
     Ok(Json(json!({
@@ -218,10 +210,8 @@ async fn history(Params(customer): Params<i64>) -> laravel::Result<Json<Value>> 
 
 /// Builds the sales report: one query for each product, about 30 queries, and
 /// then a slow render step. Flare lists the route as a slow route.
-async fn sales_report() -> laravel::Result<Json<Value>> {
-    let products = db::query!("SELECT id, name FROM products ORDER BY id")
-        .select()
-        .await?;
+pub async fn sales_report() -> laravel::Result<Json<Value>> {
+    let products = db::query!("SELECT id, name FROM products ORDER BY id").select().await?;
     let mut lines = Vec::new();
     for product in &products {
         let id: i64 = product.try_get("id")?;
@@ -265,16 +255,13 @@ async fn sales_report() -> laravel::Result<Json<Value>> {
 /// An empty cart, an unknown product or too little stock gives a `422`. A
 /// declined card gives a `402`. When the payment provider is down, the checkout
 /// fails with a server error, which Flare reports.
-async fn checkout(Json(checkout): Json<Checkout>) -> laravel::Result<Json<Value>> {
+pub async fn checkout(Json(checkout): Json<Checkout>) -> laravel::Result<Json<Value>> {
     if checkout.items.is_empty() {
         return Err(laravel::abort_with(422, "the cart is empty"));
     }
     let customer = checkout.customer;
     if shop::customer_name(customer).await?.is_none() {
-        return Err(laravel::abort_with(
-            422,
-            format!("customer {customer} does not exist"),
-        ));
+        return Err(laravel::abort_with(422, format!("customer {customer} does not exist")));
     }
     laravel::context::add("customer", customer);
 
@@ -286,10 +273,7 @@ async fn checkout(Json(checkout): Json<Checkout>) -> laravel::Result<Json<Value>
             .select()
             .await?;
         let Some(row) = rows.first() else {
-            return Err(laravel::abort_with(
-                422,
-                format!("product {product} does not exist"),
-            ));
+            return Err(laravel::abort_with(422, format!("product {product} does not exist")));
         };
         let stock: i64 = row.try_get("stock")?;
         if stock < item.quantity {
@@ -343,13 +327,7 @@ async fn checkout(Json(checkout): Json<Checkout>) -> laravel::Result<Json<Value>
 
         Ok(())
     })?;
-    tracing::info!(
-        order_id,
-        customer,
-        total,
-        items = lines.len(),
-        "placed an order"
-    );
+    tracing::info!(order_id, customer, total, items = lines.len(), "placed an order");
 
     Ok(Json(json!({
         "order": order_id,

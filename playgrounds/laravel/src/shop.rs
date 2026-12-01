@@ -61,9 +61,7 @@ pub async fn top_products() -> laravel::Result<Vec<TopProduct>> {
 ///
 /// Fails when the query fails.
 pub async fn customer_name(id: i64) -> laravel::Result<Option<String>> {
-    let rows = db::query!("SELECT name FROM users WHERE id = {id}")
-        .select()
-        .await?;
+    let rows = db::query!("SELECT name FROM users WHERE id = {id}").select().await?;
 
     rows.first().map(|row| row.try_get("name")).transpose()
 }

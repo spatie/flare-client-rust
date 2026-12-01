@@ -1,30 +1,26 @@
-//! A fake payment provider, under `/api/payments`. The checkout calls the provider
+//! The handler of a fake payment provider, under `/api/payments`. The checkout calls the provider
 //! with an outgoing HTTP request, as a real shop calls Stripe. That request sends
 //! a `traceparent` header, so the request to the provider is part of the trace of
 //! the checkout.
 
 use laravel::http::{Json, StatusCode};
-use laravel::routing::Router;
 use laravel::task;
 use laravel::time::ToSpan;
 use serde_json::{Value, json};
 
-/// Registers the routes of the payment provider.
-pub fn routes(route: &mut Router) {
-    route.post("/payments/charges", charge);
-}
-
 /// A charge of a card, with the amount in cents.
 #[laravel::input]
 #[derive(Debug)]
-struct Charge {
-    amount: i64,
-    customer: i64,
+pub struct Charge {
+    /// The amount in cents.
+    pub amount: i64,
+    /// The id of the customer.
+    pub customer: i64,
 }
 
 /// Charges a card. The provider takes 30 to 90 milliseconds. The provider
 /// declines one in eleven charges, and is down for one in seventeen charges.
-async fn charge(Json(charge): Json<Charge>) -> (StatusCode, Json<Value>) {
+pub async fn charge(Json(charge): Json<Charge>) -> (StatusCode, Json<Value>) {
     task::sleep((30 + charge.amount % 61).milliseconds()).await;
 
     if charge.amount % 17 == 0 {

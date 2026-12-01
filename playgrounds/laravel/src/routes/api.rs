@@ -1,74 +1,33 @@
-//! The API routes, under `/api`. They query the database, so each query becomes a
-//! query span in the trace of its request. The routes of the shop, of the queue
-//! and of the fake payment provider are under `/api` too.
+//! The API routes, under `/api`. The routes of the users, the shop, the queue and
+//! the fake payment provider all live here.
 
-use laravel::db;
-use laravel::routing::{Params, Router};
+use laravel::prelude::*;
+use serde_json::json;
+
+use crate::http::handlers::{payments, queue, shop, users};
 
 /// Registers the API routes.
 pub fn routes(route: &mut Router) {
-    route.get("/users", index);
-    route.get("/users/{user}", show);
-    route.get("/users/{user}/orders", orders);
-    route.get("/query-error", query_error);
-    super::shop::routes(route);
-    super::payments::routes(route);
-    super::queue::routes(route);
-}
+    route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
 
-/// Lists the users, with one query.
-async fn index() -> laravel::Result<String> {
-    let users = db::query!("SELECT id, name FROM users ORDER BY id")
-        .select()
-        .await?;
-    let names = users
-        .iter()
-        .map(|user| user.try_get::<String>("name"))
-        .collect::<laravel::Result<Vec<_>>>()?;
+    route.get("/users", users::index);
+    route.get("/users/{user}", users::show);
+    route.get("/users/{user}/orders", users::orders);
+    route.get("/query-error", users::query_error);
 
-    Ok(names.join(", "))
-}
+    route.get("/shop/dashboard", shop::dashboard);
+    route.get("/shop/products", shop::products);
+    route.get("/shop/search/{term}", shop::search);
+    route.get("/shop/orders/{order}", shop::order);
+    route.get("/shop/customers/{customer}/history", shop::history);
+    route.get("/shop/reports/sales", shop::sales_report);
+    route.post("/shop/checkout", shop::checkout);
 
-/// Shows one user, with a query that binds the id from the route.
-async fn show(Params(id): Params<i64>) -> laravel::Result<String> {
-    let users = db::query!("SELECT name, email FROM users WHERE id = {id}")
-        .select()
-        .await?;
-    let Some(user) = users.first() else {
-        return Err(laravel::abort(404));
-    };
-    let name: String = user.try_get("name")?;
-    let email: String = user.try_get("email")?;
+    route.post("/payments/charges", payments::charge);
 
-    Ok(format!("{name} <{email}>"))
-}
-
-/// Shows the orders of a user, with two queries in one request.
-async fn orders(Params(id): Params<i64>) -> laravel::Result<String> {
-    let users = db::query!("SELECT name FROM users WHERE id = {id}")
-        .select()
-        .await?;
-    let Some(user) = users.first() else {
-        return Err(laravel::abort(404));
-    };
-    let name: String = user.try_get("name")?;
-    let orders = db::query!("SELECT total FROM orders WHERE user_id = {id} ORDER BY id")
-        .select()
-        .await?;
-    let totals = orders
-        .iter()
-        .map(|order| order.try_get::<i64>("total"))
-        .collect::<laravel::Result<Vec<_>>>()?;
-
-    Ok(format!("{name} has {} orders: {totals:?}", totals.len()))
-}
-
-/// Queries a table that does not exist, so the query fails, and the request
-/// fails too.
-async fn query_error() -> laravel::Result<String> {
-    db::query!("SELECT * FROM invoices WHERE paid = 0")
-        .select()
-        .await?;
-
-    Ok("The query worked".to_owned())
+    route.get("/queue/job", queue::job);
+    route.get("/queue/failing", queue::failing);
+    route.get("/queue/delayed", queue::delayed);
+    route.get("/queue/chain", queue::chain);
+    route.get("/queue/batch", queue::batch);
 }

@@ -46,6 +46,7 @@ http = "1.5.0"
 httpdate = "1.0.3"
 laravel-rust = { version = "0.1.2", default-features = false }
 log = { version = "0.4.34", features = ["std"] }
+mimalloc = "0.1.52"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "logs"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
@@ -67,6 +68,7 @@ sqlx-sqlite = { version = "0.9.0", default-features = false }
 symbolic-common = "13.9.0"
 symbolic-debuginfo = "13.9.0"
 syn = { version = "3.0.9", features = ["full"] }
+thiserror = "2.0.21"
 tower-layer = "0.3.3"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", default-features = false }

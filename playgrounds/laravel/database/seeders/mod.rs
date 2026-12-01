@@ -28,7 +28,11 @@ pub async fn database() -> laravel::Result<()> {
         for id in 1..=CUSTOMERS {
             let name = customer_name(id);
             let email = format!("customer{id}@example.com");
-            db::query!(tx, "INSERT INTO users (id, name, email) VALUES ({id}, {name}, {email})")
+            // The customers cannot log in, because "!" is not a valid password hash.
+            db::query!(
+                tx,
+                "INSERT INTO users (id, name, email, password) VALUES ({id}, {name}, {email}, '!')"
+            )
                 .insert()
                 .await?;
         }

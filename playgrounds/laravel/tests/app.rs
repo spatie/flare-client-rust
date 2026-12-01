@@ -1,32 +1,31 @@
-//! Builds the playground app from `app::configure()`, as the tests of a real
-//! Laravel app do, and checks the API routes and the shop on an in-memory SQLite
-//! database with the seed data.
+//! Checks the API routes and the shop on an in-memory SQLite database with the
+//! seed data.
 
-use laravel::Application;
+#![allow(
+    missing_docs,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::impl_trait_in_params,
+    clippy::unused_async_trait_impl,
+    unused_qualifications,
+    unreachable_pub,
+    missing_debug_implementations,
+    clippy::return_self_not_must_use,
+    reason = "the layout comes from `laravel new`, and the Laravel macros generate public items"
+)]
+
 use laravel::http::client;
-use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
-use serde_json::json;
+use laravel::testing::prelude::*;
 
-/// Returns the app with the seed data, in the `testing` environment.
-fn app() -> Application {
-    app::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        // `for_testing` reads `.env` of the playground first, which can set another
-        // environment. In the `testing` environment, the Flare provider does nothing.
-        .with_env("APP_ENV", "testing")
-        .with_env("DB_CONNECTION", "sqlite")
-        .with_env("DATABASE_URL", "sqlite::memory:")
-        // The jobs of the checkout run right away, in the request.
-        .with_env("QUEUE_CONNECTION", "sync")
-        .refresh_database()
-        .seed(app::seeders::database)
-        .create()
+use app::seeders;
+
+/// Returns the test app with the seed data.
+fn seeded() -> Application {
+    app::testing::configure().seed(seeders::database).create()
 }
 
-#[tokio::test]
-async fn the_api_routes_read_the_seeded_database() {
-    let app = app();
-
+#[laravel::test(app = seeded)]
+async fn the_api_routes_read_the_seeded_database(app: Application) {
     app.get("/api/users")
         .await
         .assert_ok()
@@ -38,10 +37,8 @@ async fn the_api_routes_read_the_seeded_database() {
     app.get("/api/users/99").await.assert_status(404);
 }
 
-#[tokio::test]
-async fn the_shop_routes_answer() {
-    let app = app();
-
+#[laravel::test(app = seeded)]
+async fn the_shop_routes_answer(app: Application) {
     app.get("/api/shop/dashboard")
         .await
         .assert_ok()
@@ -66,10 +63,8 @@ async fn the_shop_routes_answer() {
     app.get("/api/shop/reports/sales").await.assert_ok();
 }
 
-#[tokio::test]
-async fn the_payment_provider_declines_some_charges_and_is_down_for_others() {
-    let app = app();
-
+#[laravel::test]
+async fn the_payment_provider_declines_some_charges_and_is_down_for_others(app: Application) {
     app.post("/api/payments/charges")
         .json(json!({ "amount": 1_000, "customer": 1 }))
         .await
@@ -86,10 +81,8 @@ async fn the_payment_provider_declines_some_charges_and_is_down_for_others() {
         .assert_status(503);
 }
 
-#[tokio::test]
-async fn the_checkout_places_an_order() {
-    let app = app();
-
+#[laravel::test(app = seeded)]
+async fn the_checkout_places_an_order(app: Application) {
     app.scope(async || {
         let _payments = client::fake().with(
             "/api/payments/charges",
@@ -120,10 +113,8 @@ async fn the_checkout_places_an_order() {
     .await;
 }
 
-#[tokio::test]
-async fn the_queue_routes_dispatch_jobs() {
-    let app = app();
-
+#[laravel::test(app = seeded)]
+async fn the_queue_routes_dispatch_jobs(app: Application) {
     // The `sync` connection runs each job right away, and ignores the delay.
     app.get("/api/queue/job").await.assert_ok();
     app.get("/api/queue/delayed").await.assert_ok();
@@ -131,7 +122,5 @@ async fn the_queue_routes_dispatch_jobs() {
     app.get("/api/queue/batch").await.assert_ok();
     // On the `sync` connection, the error of the job is the error of the request.
     app.get("/api/queue/failing").await.assert_status(500);
-    app.command("shop:send-newsletter")
-        .await
-        .assert_successful();
+    app.command("shop:send-newsletter").await.assert_successful();
 }
