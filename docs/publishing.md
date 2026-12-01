@@ -122,20 +122,17 @@ If a publish fails with status 429, the error gives a time. Wait until that time
 
 ### 1. Choose the version
 
-Before 1.0, Cargo treats the middle number as the major version:
+The workspace uses patch-only releases. Check the latest published version of every crate before choosing the next patch version. For example, the release after 0.3.0 is 0.3.1. All 17 crates share the version, including crates without API changes.
 
-- If the release breaks the public API of any crate, raise the middle number: 0.1.3 becomes 0.2.0.
-- In other cases, raise the last number: 0.1.3 becomes 0.1.4.
-
-The tool `cargo-semver-checks` finds API changes that break code of users.
+This project policy also applies to breaking changes. Cargo normally treats a pre-1.0 minor release as a compatibility boundary, so describe any breaking changes explicitly in the release notes. The tool `cargo-semver-checks` can help identify them.
 
 ### 2. Raise the version in a pull request
 
-1. Create a branch from `main`, for example `release-0.2.0`.
-2. In the root `Cargo.toml`, change the version in `[workspace.package]`. Also change the `version` of the 14 `flareapp` crates in `[workspace.dependencies]`. Search the file for the old version to find all 15 lines.
+1. Create a branch from `main`, for example `release-0.3.1`.
+2. In the root `Cargo.toml`, change the version in `[workspace.package]` and all 16 internal requirements in `[workspace.dependencies]`. Each crate inherits the shared version.
 3. Run `cargo check --workspace`. Cargo then writes the new versions to `Cargo.lock`.
-4. If the middle number changed, change the version in the installation example in `README.md`.
-5. Commit `Cargo.toml`, `Cargo.lock` and `README.md`. Open a pull request, and merge the pull request when CI passes.
+4. Update any versioned installation examples. The README uses `cargo add flareapp`, so it does not need a version edit.
+5. Commit the release changes. Open a pull request, and merge the pull request when its own CI passes.
 
 ### 3. Tag the release
 
@@ -146,8 +143,8 @@ Run these commands in the root of the repository. Use the new version in the tag
 ```sh
 git switch main
 git pull
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.1
+git push origin v0.3.1
 ```
 
 The tag starts the `Release` workflow, which publishes the crates and creates the GitHub release. Part 3 explains the workflow.
