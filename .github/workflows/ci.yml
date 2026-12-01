@@ -100,6 +100,12 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     steps:
+      # The test binaries of the whole workspace, with Laravel for Rust, need more
+      # disk space than the runner has free. These preinstalled tools are not used.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
