@@ -326,10 +326,10 @@ fn a_scope_keeps_its_version_and_attributes() {
 }
 
 #[test]
-fn a_scope_without_a_version_gets_the_version_of_the_flare_client() {
+fn a_scope_without_a_version_keeps_an_empty_version() {
     let entries = scope_spans_json();
 
-    assert_eq!(entries[1]["scope"]["version"], "0.1.0");
+    assert_eq!(entries[1]["scope"]["version"], "");
 }
 
 #[test]
@@ -471,7 +471,7 @@ mod spec {
             scopes,
             [
                 ("flareapp", "0.1.0", 2),
-                ("laravel", "0.1.0", 1),
+                ("laravel", "", 1),
                 ("sqlx", "0.9.0", 1)
             ]
         );

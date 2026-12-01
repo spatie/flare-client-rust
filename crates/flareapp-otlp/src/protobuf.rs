@@ -34,7 +34,7 @@ where
     let scope_spans = by_scope(scope, spans)
         .into_iter()
         .map(|group| trace_proto::ScopeSpans {
-            scope: Some(scope_message(&group.scope)),
+            scope: Some(scope_message(group.scope)),
             spans: group.spans.into_iter().map(span_message).collect(),
             schema_url: String::new(),
         })

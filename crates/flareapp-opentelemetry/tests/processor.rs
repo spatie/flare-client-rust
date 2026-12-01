@@ -185,11 +185,9 @@ fn sends_the_spans_under_their_instrumentation_scope() {
         })
         .collect();
     scopes.sort_unstable();
-    // A scope without a version gets the version of the Flare client.
-    let version = env!("CARGO_PKG_VERSION");
     assert_eq!(
         scopes,
-        [("laravel", version, "request"), ("sqlx", "0.9.0", "query")]
+        [("laravel", "", "request"), ("sqlx", "0.9.0", "query")]
     );
 }
 
