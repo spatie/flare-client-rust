@@ -90,7 +90,17 @@ where
     // a value runs app code, and that code can lock the span too.
     let mut recorded = EntryFields::default();
     values.record(&mut EntryVisitor(&mut recorded));
-    if recorded.is_empty() {
+    merge(span, recorded);
+}
+
+/// Copies the fields that `added` has set over the stored fields of `span`, and
+/// updates the entry point of the span. Does nothing for a span that cannot have
+/// an entry point, and for an `added` without fields.
+pub(crate) fn merge<S>(span: &SpanRef<'_, S>, added: EntryFields)
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    if added.is_empty() {
         return;
     }
 
@@ -98,7 +108,7 @@ where
     let Some(fields) = extensions.get_mut::<EntryFields>() else {
         return;
     };
-    fields.merge(recorded);
+    fields.merge(added);
     let entry_point = fields.entry_point();
     set_entry_point(&mut extensions, entry_point);
 }

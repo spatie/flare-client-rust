@@ -128,6 +128,43 @@ fn a_route_recorded_later_names_the_request() {
     );
 }
 
+/// Like the request span of Laravel for Rust, which has no field for the full URL
+/// or the framework. The Flare integration adds them with `add_entry_fields`.
+#[test]
+fn added_entry_fields_give_logs_the_url_and_the_route_handler_type() {
+    let recorder = run(layer().send_logs(Level::INFO), || {
+        let request = tracing::info_span!(
+            "request",
+            otel.kind = "server",
+            http.request.method = "GET",
+            url.path = "/users/7",
+            http.route = tracing::field::Empty,
+        );
+        let _entered = request.enter();
+        add_entry_fields(
+            &request,
+            [
+                ("url.full", "https://shop.test/users/7"),
+                ("flare.framework.name", "laravel"),
+                ("user_agent.original", "curl"),
+            ],
+        );
+        request.record("http.route", "/users/{id}");
+        tracing::info!("after routing");
+    });
+
+    let record = &recorder.log_records()[0];
+    assert_eq!(
+        json_attribute(record, "flare.entry_point.value"),
+        Some(&string_value("https://shop.test/users/7"))
+    );
+    assert_eq!(
+        handler_identifier(record),
+        Some(&string_value("GET /users/{id}"))
+    );
+    assert_eq!(handler_type(record), Some(&string_value("laravel_route")));
+}
+
 #[test]
 fn a_status_code_recorded_later_keeps_the_route() {
     let recorder = run(layer().send_logs(Level::INFO), || {

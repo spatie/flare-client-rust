@@ -149,9 +149,9 @@ use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 use crate::entry_spans::read_entry_fields;
 use crate::exceptions::capture_reports;
 use crate::fields::{Fields, severity};
-#[doc(hidden)]
-pub use crate::propagation::expect_sqlx_event;
 pub use crate::propagation::{SpanExt, current_traceparent};
+#[doc(hidden)]
+pub use crate::propagation::{add_entry_fields, expect_sqlx_event};
 use crate::spans::{SpanData, closest_span_with_data};
 use crate::sqlx::Query;
 

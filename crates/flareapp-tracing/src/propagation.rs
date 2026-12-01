@@ -11,8 +11,10 @@ use tracing::Span;
 use tracing_subscriber::Registry;
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
+use flareapp_core::EntryFields;
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
+use crate::entry_spans;
 use crate::spans::{FLAG_SAMPLED, SpanData, closest_span_with_data};
 
 /// The parent span of an incoming request, read from its `traceparent` header.
@@ -198,6 +200,32 @@ pub fn expect_sqlx_event(span: &Span, sql: &str) {
             .extensions_mut()
             .get_mut::<SpanData>()?
             .expect_query(sql.trim().to_owned(), span_id);
+
+        Some(())
+    });
+}
+
+/// Adds values that decide the entry point to `span`, like `url.full` and
+/// `flare.framework.name`, and updates the entry point of the span. Reports and
+/// logs inside the span then get that entry point. Not part of the public API.
+///
+/// A framework that makes its own request span, like Laravel for Rust, has no
+/// `tracing` field on that span for some values. The Flare integration of the
+/// framework knows these values, and adds them with this function. Only the keys
+/// that `flareapp_core::EntryFields` reads count. The function does nothing when
+/// the Flare layer does not run, or when the span cannot have an entry point.
+#[doc(hidden)]
+pub fn add_entry_fields<'a, I>(span: &Span, fields: I)
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut added = EntryFields::default();
+    for (key, value) in fields {
+        added.set(key, || value.to_owned());
+    }
+
+    with_registry_span(span, |span| {
+        entry_spans::merge(&span, added);
 
         Some(())
     });
