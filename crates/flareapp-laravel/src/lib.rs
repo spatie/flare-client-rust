@@ -81,6 +81,26 @@
 //! - A middleware adds the URL, the server address and port, the redacted
 //!   headers, the client IP address and the user agent to reports and to the span
 //!   of the request.
+//! - Each request, command, job, scheduled task, tick and workflow gets a Flare
+//!   scope of its own. So a report only has the breadcrumbs and the glows of its
+//!   own piece of work, and never the data of another request.
+//!
+//! # Privacy
+//!
+//! The provider follows the rules of Laravel for the data that leaves the app:
+//!
+//! - The layer ignores the log lines of Laravel that show the content of a
+//!   message, like the preview of the `log` mailer and the `log` SMS sender.
+//!   Laravel keeps these lines out of its own spans too.
+//! - The layer ignores the statement lines of sqlx (target `sqlx::query`),
+//!   because these lines quote the SQL with its values. The query spans of
+//!   Laravel already carry the SQL without the values.
+//! - On a route with a `token` parameter, like `/reset-password/{token}`, the
+//!   provider redacts the token in the path and the value of the `email` query
+//!   parameter. This happens in the report, the request span and the entry point,
+//!   as soon as Laravel knows the route.
+//! - Like every Flare integration, the provider redacts sensitive headers and
+//!   the signatures of signed URLs, like the `signature` of Laravel.
 //!
 //! # Context and filtering
 //!
@@ -145,6 +165,9 @@
 //! - The provider replaces the OTLP exporter of Laravel, which the `OTEL_*`
 //!   variables configure. Flare gets the spans instead.
 //! - Reports do not have the user yet.
+//! - An error that the app reports before the routing, like in a global
+//!   middleware after the middleware of the provider, still has the token of a
+//!   reset link in its URL, because the route is not known yet.
 
 mod command;
 mod config;
