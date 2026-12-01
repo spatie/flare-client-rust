@@ -89,6 +89,10 @@
 //! - A middleware adds the URL, the server address and port, the redacted
 //!   headers, the client IP address and the user agent to reports and to the span
 //!   of the request.
+//! - The provider adds the command `flare:test`, also when Flare is off. The
+//!   command shows the Flare settings and sends a test report to Flare. Without a
+//!   Flare key, or in the `testing` environment, the command says how to turn
+//!   Flare on and exits with status 1.
 //! - Each request, command, job, scheduled task, tick and workflow gets a Flare
 //!   scope of its own. So a report only has the breadcrumbs and the glows of its
 //!   own piece of work, and never the data of another request.
@@ -213,6 +217,7 @@ mod request;
 mod request_lines;
 mod spans;
 mod sqlx_lines;
+mod test_command;
 mod user;
 mod work_scope;
 
@@ -337,6 +342,7 @@ impl ServiceProvider for FlareServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
+        app.commands().add::<test_command::FlareTest>();
         let config = app.config();
         if matches!(config.app.env, Environment::Testing) {
             return;

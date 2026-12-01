@@ -102,7 +102,7 @@ impl Flare {
 
 /// Returns the text without the spaces around the text, or `None` for a missing
 /// or blank text.
-fn non_blank(text: Option<&str>) -> Option<&str> {
+pub(crate) fn non_blank(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 
