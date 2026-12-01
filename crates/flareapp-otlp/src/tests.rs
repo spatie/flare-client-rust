@@ -114,6 +114,29 @@ fn encoded_traces_protobuf() -> Vec<u8> {
     encode_traces_protobuf(&resource(), &scope(), &[span(), child_span()])
 }
 
+/// Returns `span()` with a new span id, recorded by the library `scope`.
+fn span_of(scope: InstrumentationScope, span_id: u8) -> Span {
+    Span {
+        span_id: SpanId::from_bytes([span_id; 8]),
+        scope: Some(scope),
+        ..span()
+    }
+}
+
+/// Returns a span of the Flare client, a span of `laravel` without a version, a
+/// second span of the Flare client, and a span of `sqlx` with a version.
+fn spans_of_three_scopes() -> [Span; 4] {
+    let mut sqlx = InstrumentationScope::new("sqlx", "0.9.0");
+    sqlx.attributes = vec![KeyValue::new("driver", "sqlite")];
+
+    [
+        span(),
+        span_of(InstrumentationScope::new("laravel", ""), 1),
+        child_span(),
+        span_of(sqlx, 2),
+    ]
+}
+
 fn encoded_logs_protobuf() -> Vec<u8> {
     encode_logs_protobuf(&resource(), &scope_logs(&log_records()))
 }
@@ -251,6 +274,71 @@ fn root_spans_have_a_null_parent() {
     assert_eq!(root.get("parentSpanId"), Some(&serde_json::Value::Null));
 }
 
+/// Returns the `scopeSpans` entries of `spans_of_three_scopes()` in JSON.
+fn scope_spans_json() -> Vec<serde_json::Value> {
+    let body = encode_traces_json(&resource(), &scope(), &spans_of_three_scopes()).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+    value["resourceSpans"][0]["scopeSpans"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn spans_get_one_scope_spans_entry_for_each_scope() {
+    let entries = scope_spans_json();
+
+    let names: Vec<_> = entries
+        .iter()
+        .map(|entry| entry["scope"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["flareapp", "laravel", "sqlx"]);
+}
+
+#[test]
+fn spans_of_one_scope_share_an_entry_in_order() {
+    let entries = scope_spans_json();
+
+    let span_ids: Vec<_> = entries[0]["spans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|span| span["spanId"].as_str().unwrap())
+        .collect();
+    assert_eq!(span_ids, ["051a2b3c4d5e6f70", "a1b2c3d4e5f60718"]);
+    assert_eq!(entries[1]["spans"][0]["spanId"], "0101010101010101");
+}
+
+#[test]
+fn a_scope_keeps_its_version_and_attributes() {
+    let entries = scope_spans_json();
+
+    assert_eq!(
+        entries[2]["scope"],
+        serde_json::json!({
+            "name": "sqlx",
+            "version": "0.9.0",
+            "attributes": [{ "key": "driver", "value": { "stringValue": "sqlite" } }],
+            "droppedAttributesCount": 0,
+        })
+    );
+}
+
+#[test]
+fn a_scope_without_a_version_gets_the_version_of_the_flare_client() {
+    let entries = scope_spans_json();
+
+    assert_eq!(entries[1]["scope"]["version"], "0.1.0");
+}
+
+#[test]
+fn the_scope_is_not_a_field_of_the_span() {
+    let entries = scope_spans_json();
+
+    assert_eq!(entries[1]["spans"][0].get("scope"), None);
+}
+
 /// Checks that the official OTLP types for Rust can read the JSON and the protobuf
 /// we send, and that both hold the same data.
 mod spec {
@@ -356,6 +444,38 @@ mod spec {
         assert_eq!(spans[0].parent_span_id, Vec::<u8>::new());
         assert_eq!(spans[0].trace_id, TRACE_ID_BYTES);
         assert_eq!(spans[0].flags, 0x101);
+    }
+
+    #[test]
+    fn protobuf_groups_the_spans_by_scope_like_the_json() {
+        let spans = spans_of_three_scopes();
+
+        let protobuf = encode_traces_protobuf(&resource(), &scope(), &spans);
+        let json = encode_traces_json(&resource(), &scope(), &spans).unwrap();
+
+        let request = ExportTraceServiceRequest::decode(protobuf.as_slice()).unwrap();
+        let scopes: Vec<_> = request.resource_spans[0]
+            .scope_spans
+            .iter()
+            .map(|entry| {
+                let scope = entry.scope.as_ref().unwrap();
+
+                (
+                    scope.name.as_str(),
+                    scope.version.as_str(),
+                    entry.spans.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("flareapp", "0.1.0", 2),
+                ("laravel", "0.1.0", 1),
+                ("sqlx", "0.9.0", 1)
+            ]
+        );
+        assert_eq!(request, json_traces(&json));
     }
 
     #[test]

@@ -121,7 +121,9 @@ impl Batchable for ResolvedReport {
 }
 
 /// All finished spans of one trace. Flare drops a span when its parent is not in
-/// the same request, so a trace is never split over two requests.
+/// the same request, so a trace is never split over two requests. The spans of a
+/// trace can have different instrumentation scopes. Each scope then gets its own
+/// `scopeSpans` entry in that one request.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Trace(pub(crate) Vec<Span>);
 
@@ -649,6 +651,38 @@ mod tests {
         let scope_logs = encoded_scope_logs(&[log_of("shop::auth", "one")]);
 
         assert_eq!(scope_logs[0]["scope"]["version"], "1.2.3");
+    }
+
+    #[test]
+    fn a_trace_with_two_scopes_stays_in_one_request() {
+        let scope = InstrumentationScope::new("flareapp", "1.2.3");
+        let framework = Span {
+            scope: Some(InstrumentationScope::new("laravel", "")),
+            ..span()
+        };
+        let trace = Trace(vec![framework, span()]);
+
+        let body = Trace::encode(
+            &Resource::new(Vec::new()),
+            &scope,
+            &[trace],
+            OtlpProtocol::HttpJson,
+        )
+        .unwrap();
+
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let scopes: Vec<_> = json["resourceSpans"][0]["scopeSpans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["scope"]["name"].as_str().unwrap(),
+                    entry["spans"].as_array().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(scopes, [("laravel", 1), ("flareapp", 1)]);
     }
 
     #[test]

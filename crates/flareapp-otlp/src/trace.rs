@@ -149,11 +149,16 @@ pub struct Span {
     pub dropped_links_count: u32,
     /// Whether the operation succeeded.
     pub status: Status,
+    /// The library that recorded the span, like `laravel`. `None` for a span that
+    /// the Flare client recorded itself. The encoders write the scope on the
+    /// `scopeSpans` entry of the span, not on the span.
+    #[serde(skip)]
+    pub scope: Option<InstrumentationScope>,
 }
 
 impl Span {
-    /// Creates a span without a parent, attributes, events or links, and with an
-    /// unset status. The start and end times are 0.
+    /// Creates a span without a parent, attributes, events, links or scope, and
+    /// with an unset status. The start and end times are 0.
     ///
     /// # Examples
     ///
@@ -190,44 +195,81 @@ impl Span {
             links: Vec::new(),
             dropped_links_count: 0,
             status: Status::default(),
+            scope: None,
         }
     }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ExportTraceServiceRequest<'a, L> {
-    resource_spans: [ResourceSpans<'a, L>; 1],
+struct ExportTraceServiceRequest<'a> {
+    resource_spans: [ResourceSpans<'a>; 1],
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ResourceSpans<'a, L> {
+struct ResourceSpans<'a> {
     resource: &'a Resource,
-    scope_spans: [ScopeSpans<'a, L>; 1],
+    scope_spans: Vec<ScopeSpans<'a>>,
 }
 
+/// The spans of one request that share an instrumentation scope: one `scopeSpans`
+/// entry.
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ScopeSpans<'a, L> {
-    scope: &'a InstrumentationScope,
-    spans: L,
+pub(crate) struct ScopeSpans<'a> {
+    /// The scope as the spans have it, to find the entry of a span.
+    #[serde(skip)]
+    key: Option<&'a InstrumentationScope>,
+    pub(crate) scope: Cow<'a, InstrumentationScope>,
+    pub(crate) spans: Vec<&'a Span>,
 }
 
-/// Writes the spans of an iterator as one JSON list, without collecting them first.
-struct SpanList<I>(I);
-
-impl<'a, I> Serialize for SpanList<I>
+/// Groups spans by their scope, in the order the scopes first appear. A span
+/// without a scope goes in the entry of `default`, the scope of the Flare client.
+///
+/// A scope without a version gets the version of `default`, because Flare
+/// requires a scope version.
+pub(crate) fn by_scope<'a, I>(default: &'a InstrumentationScope, spans: I) -> Vec<ScopeSpans<'a>>
 where
-    I: Iterator<Item = &'a Span> + Clone,
+    I: IntoIterator<Item = &'a Span>,
 {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.clone())
+    let mut groups: Vec<ScopeSpans<'a>> = Vec::new();
+
+    for span in spans {
+        let key = span.scope.as_ref();
+
+        match groups.iter_mut().find(|group| group.key == key) {
+            Some(group) => group.spans.push(span),
+            None => groups.push(ScopeSpans {
+                key,
+                scope: sent_scope(default, key),
+                spans: vec![span],
+            }),
+        }
+    }
+
+    groups
+}
+
+/// Returns the scope to send for the spans with the scope `scope`.
+fn sent_scope<'a>(
+    default: &'a InstrumentationScope,
+    scope: Option<&'a InstrumentationScope>,
+) -> Cow<'a, InstrumentationScope> {
+    match scope {
+        None => Cow::Borrowed(default),
+        Some(scope) if scope.version.is_empty() => Cow::Owned(InstrumentationScope {
+            version: default.version.clone(),
+            ..scope.clone()
+        }),
+        Some(scope) => Cow::Borrowed(scope),
     }
 }
 
-/// Encodes spans as the JSON body for `/v1/traces`. All spans share one resource
-/// and one scope.
+/// Encodes spans as the JSON body for `/v1/traces`. All spans share one resource.
+/// The spans of each scope become one `scopeSpans` entry, and a span without a
+/// scope goes in the entry of `scope`, the scope of the Flare client. A scope
+/// without a version gets the version of `scope`, because Flare requires one.
 ///
 /// # Errors
 ///
@@ -235,20 +277,16 @@ where
 /// this does not happen in practice.
 pub fn encode_traces_json<'a, I>(
     resource: &Resource,
-    scope: &InstrumentationScope,
+    scope: &'a InstrumentationScope,
     spans: I,
 ) -> serde_json::Result<Vec<u8>>
 where
     I: IntoIterator<Item = &'a Span>,
-    I::IntoIter: Clone,
 {
     serde_json::to_vec(&ExportTraceServiceRequest {
         resource_spans: [ResourceSpans {
             resource,
-            scope_spans: [ScopeSpans {
-                scope,
-                spans: SpanList(spans.into_iter()),
-            }],
+            scope_spans: by_scope(scope, spans),
         }],
     })
 }

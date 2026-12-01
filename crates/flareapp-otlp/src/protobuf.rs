@@ -14,29 +14,36 @@ use opentelemetry_proto::tonic::resource::v1 as resource_proto;
 use opentelemetry_proto::tonic::trace::v1 as trace_proto;
 use prost::Message;
 
+use crate::trace::by_scope;
 use crate::{
     AnyValue, Event, InstrumentationScope, KeyValue, Link, LogRecord, Resource, ScopeLogs, Span,
     SpanId, TraceId,
 };
 
 /// Encodes spans as the protobuf body for `/v1/traces`. All spans share one
-/// resource and one scope.
+/// resource. The spans of each scope become one `scopeSpans` entry, as in
+/// [`encode_traces_json`](crate::encode_traces_json).
 pub fn encode_traces_protobuf<'a, I>(
     resource: &Resource,
-    scope: &InstrumentationScope,
+    scope: &'a InstrumentationScope,
     spans: I,
 ) -> Vec<u8>
 where
     I: IntoIterator<Item = &'a Span>,
 {
+    let scope_spans = by_scope(scope, spans)
+        .into_iter()
+        .map(|group| trace_proto::ScopeSpans {
+            scope: Some(scope_message(&group.scope)),
+            spans: group.spans.into_iter().map(span_message).collect(),
+            schema_url: String::new(),
+        })
+        .collect();
+
     ExportTraceServiceRequest {
         resource_spans: vec![trace_proto::ResourceSpans {
             resource: Some(resource_message(resource)),
-            scope_spans: vec![trace_proto::ScopeSpans {
-                scope: Some(scope_message(scope)),
-                spans: spans.into_iter().map(span_message).collect(),
-                schema_url: String::new(),
-            }],
+            scope_spans,
             schema_url: String::new(),
         }],
     }
