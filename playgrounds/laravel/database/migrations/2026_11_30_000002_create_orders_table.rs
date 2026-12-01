@@ -1,10 +1,12 @@
 use laravel::db::AnyTransaction;
 
-/// Creates the `orders` table, with the total of each order in cents.
-pub(crate) async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.query("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, total INTEGER NOT NULL)")
-        .statement()
-        .await?;
-
-    Ok(())
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("orders", |table| {
+            table.id();
+            table.foreign_id("user_id").constrained().cascade_on_delete();
+            table.big_integer("total");
+            table.timestamps();
+        })
+        .await
 }

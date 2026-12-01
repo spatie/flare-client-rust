@@ -1,21 +1,20 @@
-use laravel::queue::job;
-use laravel::time::ToSpan;
+use laravel::prelude::*;
+use laravel::queue::{Queueable, job};
+use laravel::task;
 
-use crate::shop;
+use crate::models::User;
 
 /// Sends the newsletter to one customer.
-#[derive(Debug, laravel::queue::Queueable)]
+#[derive(Queueable)]
 pub struct SendNewsletter {
-    /// The id of the customer.
-    pub customer: i64,
+    pub customer: User,
 }
 
 #[job]
 impl SendNewsletter {
     async fn handle(self) -> laravel::Result<()> {
-        let name = shop::customer_name(self.customer).await?;
-        laravel::task::sleep(20.milliseconds()).await;
-        tracing::info!(customer = self.customer, name = ?name, "sent the newsletter");
+        task::sleep(20.milliseconds()).await;
+        tracing::info!(customer = self.customer.id, name = %self.customer.name, "sent the newsletter");
 
         Ok(())
     }

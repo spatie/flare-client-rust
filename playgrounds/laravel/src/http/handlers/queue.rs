@@ -1,9 +1,9 @@
-//! The queue handlers, behind the routes under `/api/queue`. Each handler dispatches jobs in another
-//! way. Run `queue:work` to run the jobs. Laravel stores the trace of the request
-//! in each job, so the attempts of the jobs are spans in the trace of the request.
+//! The queue handlers, under `/api/queue`. Each handler dispatches jobs in another way. Run
+//! `queue:work` to run the jobs. Laravel stores the trace of the request in each job, so the
+//! attempts of the jobs are spans in the trace of the request.
 
+use laravel::prelude::*;
 use laravel::queue;
-use laravel::time::ToSpan;
 
 use crate::jobs::{ResizeImage, SyncInventory};
 
@@ -28,8 +28,8 @@ pub async fn delayed() -> laravel::Result<String> {
     Ok(format!("Dispatched job {id}, which runs in five seconds"))
 }
 
-/// Dispatches a chain of three jobs. The worker dispatches each next job when the
-/// job before it succeeds, so the next job continues the trace of that job.
+/// Dispatches a chain of three jobs. The worker dispatches the next job when a job succeeds, so
+/// the next job continues the trace of that job.
 pub async fn chain() -> laravel::Result<&'static str> {
     queue::chain((
         ResizeImage { image: 3 },
