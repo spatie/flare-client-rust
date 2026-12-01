@@ -39,18 +39,22 @@ impl Traces {
         self.pending.entry(trace_id).or_default().open += 1;
     }
 
-    /// Adds a span that ended, and returns the traces that are ready to send.
+    /// Adds a span that ended, with the `added` spans that the processor made from
+    /// the span, and returns the traces that are ready to send.
     ///
     /// A trace is ready when the last open span of the trace ends. A trace is also
     /// ready when its local root ended longer than `wait` ago, also when spans of
-    /// the trace are still open. Those spans are lost when they end.
+    /// the trace are still open. Those spans are lost when they end. The `added`
+    /// spans never started in the SDK, so they do not count as open spans.
     ///
     /// The span is dropped when the trace already has [`MAX_SPANS_PER_TRACE`]
     /// spans. A local root is always kept, because the other spans need their
-    /// root.
+    /// root. The `added` spans go only with their span, as far as the limit
+    /// allows.
     pub(crate) fn end(
         &mut self,
         span: Span,
+        added: Vec<Span>,
         is_local_root: bool,
         now: Instant,
         wait: Duration,
@@ -68,6 +72,8 @@ impl Traces {
         trace.has_local_root |= is_local_root;
         if is_local_root || trace.spans.len() < MAX_SPANS_PER_TRACE - 1 {
             trace.spans.push(span);
+            let room = (MAX_SPANS_PER_TRACE - 1).saturating_sub(trace.spans.len());
+            trace.spans.extend(added.into_iter().take(room));
         }
 
         if trace.open == 0 {
@@ -163,8 +169,8 @@ mod tests {
         traces.start(trace_id);
         traces.start(trace_id);
 
-        let after_child = traces.end(span(trace_id, "child"), false, now, WAIT);
-        let after_root = traces.end(span(trace_id, "root"), true, now, WAIT);
+        let after_child = traces.end(span(trace_id, "child"), Vec::new(), false, now, WAIT);
+        let after_root = traces.end(span(trace_id, "root"), Vec::new(), true, now, WAIT);
 
         assert_eq!(after_child, Vec::<Vec<Span>>::new());
         assert_eq!(names(&after_root), [["child", "root"]]);
@@ -179,8 +185,8 @@ mod tests {
         traces.start(trace_id);
         traces.start(trace_id);
 
-        let after_root = traces.end(span(trace_id, "request"), true, now, WAIT);
-        let after_child = traces.end(span(trace_id, "background"), false, now, WAIT);
+        let after_root = traces.end(span(trace_id, "request"), Vec::new(), true, now, WAIT);
+        let after_child = traces.end(span(trace_id, "background"), Vec::new(), false, now, WAIT);
 
         assert_eq!(after_root, Vec::<Vec<Span>>::new());
         assert_eq!(names(&after_child), [["request", "background"]]);
@@ -194,10 +200,10 @@ mod tests {
         let now = Instant::now();
         traces.start(waiting);
         traces.start(waiting);
-        traces.end(span(waiting, "request"), true, now, WAIT);
+        traces.end(span(waiting, "request"), Vec::new(), true, now, WAIT);
         traces.start(other);
 
-        let later = traces.end(span(other, "other"), true, now + WAIT, WAIT);
+        let later = traces.end(span(other, "other"), Vec::new(), true, now + WAIT, WAIT);
 
         assert_eq!(names(&later), [vec!["request"], vec!["other"]]);
     }
@@ -209,13 +215,32 @@ mod tests {
         let now = Instant::now();
         traces.start(trace_id);
         traces.start(trace_id);
-        traces.end(span(trace_id, "request"), true, now, WAIT);
+        traces.end(span(trace_id, "request"), Vec::new(), true, now, WAIT);
         traces.take_ended();
 
-        let late = traces.end(span(trace_id, "background"), false, now, WAIT);
+        let late = traces.end(span(trace_id, "background"), Vec::new(), false, now, WAIT);
 
         assert_eq!(late, Vec::<Vec<Span>>::new());
         assert_eq!(traces.pending_count(), 0);
+    }
+
+    #[test]
+    fn added_spans_go_with_their_span_and_are_not_open_spans() {
+        let mut traces = Traces::default();
+        let trace_id = TraceId::random();
+        let now = Instant::now();
+        traces.start(trace_id);
+        traces.start(trace_id);
+
+        let added = vec![span(trace_id, "routing"), span(trace_id, "response")];
+        let after_root = traces.end(span(trace_id, "request"), added, true, now, WAIT);
+        let after_child = traces.end(span(trace_id, "query"), Vec::new(), false, now, WAIT);
+
+        assert_eq!(after_root, Vec::<Vec<Span>>::new());
+        assert_eq!(
+            names(&after_child),
+            [["request", "routing", "response", "query"]]
+        );
     }
 
     #[test]
@@ -224,7 +249,13 @@ mod tests {
         let trace_id = TraceId::random();
         traces.start(trace_id);
 
-        let ready = traces.end(span(trace_id, "orphan"), false, Instant::now(), WAIT);
+        let ready = traces.end(
+            span(trace_id, "orphan"),
+            Vec::new(),
+            false,
+            Instant::now(),
+            WAIT,
+        );
 
         assert_eq!(ready, Vec::<Vec<Span>>::new());
         assert_eq!(traces.pending_count(), 0);
@@ -238,7 +269,7 @@ mod tests {
         let now = Instant::now();
         traces.start(ended);
         traces.start(ended);
-        traces.end(span(ended, "request"), true, now, WAIT);
+        traces.end(span(ended, "request"), Vec::new(), true, now, WAIT);
         traces.start(running);
 
         let flushed = traces.take_ended();
@@ -257,9 +288,9 @@ mod tests {
         }
 
         for _ in 0..MAX_SPANS_PER_TRACE + 10 {
-            traces.end(span(trace_id, "child"), false, now, WAIT);
+            traces.end(span(trace_id, "child"), Vec::new(), false, now, WAIT);
         }
-        let ready = traces.end(span(trace_id, "root"), true, now, WAIT);
+        let ready = traces.end(span(trace_id, "root"), Vec::new(), true, now, WAIT);
 
         let spans = ready.first().map_or(0, Vec::len);
         assert_eq!(spans, MAX_SPANS_PER_TRACE);

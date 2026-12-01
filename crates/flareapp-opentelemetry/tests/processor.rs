@@ -150,6 +150,108 @@ fn a_provider_of_the_app_keeps_its_own_sampler() {
 }
 
 #[test]
+fn sends_the_spans_under_their_instrumentation_scope() {
+    let transport = test_support::run(
+        |config| config.traces_sample_rate(1.0),
+        || {
+            let provider = flareapp_opentelemetry::tracer_provider();
+            let framework = provider.tracer("laravel");
+            let library = provider.tracer_with_scope(
+                opentelemetry::InstrumentationScope::builder("sqlx")
+                    .with_version("0.9.0")
+                    .build(),
+            );
+            let request = Context::current_with_span(framework.start("request"));
+            library.start_with_context("query", &request).end();
+
+            request.span().end();
+        },
+    );
+
+    // Both scopes are in the one request of the trace.
+    let requests = transport.bodies("/v1/traces");
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    let entries = &requests[0]["resourceSpans"][0]["scopeSpans"];
+    let mut scopes: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["scope"]["name"].as_str().unwrap(),
+                entry["scope"]["version"].as_str().unwrap(),
+                entry["spans"][0]["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    scopes.sort_unstable();
+    // A scope without a version gets the version of the Flare client.
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        scopes,
+        [("laravel", version, "request"), ("sqlx", "0.9.0", "query")]
+    );
+}
+
+/// Turns the `test.waited` attribute of a span into a child span, as a framework
+/// integration does with the phases of a request.
+fn waiting_span(span: &mut flareapp_otlp::Span) -> Vec<flareapp_otlp::Span> {
+    let Some(index) = span
+        .attributes
+        .iter()
+        .position(|attribute| attribute.key == "test.waited")
+    else {
+        return Vec::new();
+    };
+    span.attributes.remove(index);
+
+    vec![flareapp_otlp::Span {
+        start_time_unix_nano: span.start_time_unix_nano,
+        end_time_unix_nano: span.end_time_unix_nano,
+        ..flareapp_otlp::Span::new(
+            flareapp_otlp::TraceId::random(),
+            flareapp_otlp::SpanId::random(),
+            "waiting",
+            flareapp_otlp::SpanKind::Internal,
+        )
+    }]
+}
+
+#[test]
+fn sends_the_added_spans_in_the_trace_of_their_span() {
+    let transport = test_support::run(
+        |config| config.traces_sample_rate(1.0),
+        || {
+            let provider = SdkTracerProvider::builder()
+                .with_span_processor(FlareSpanProcessor::new().add_spans(waiting_span))
+                .build();
+            let tracer = provider.tracer("test");
+            tracer
+                .span_builder("request")
+                .with_attributes([KeyValue::new("test.waited", true)])
+                .start(&tracer)
+                .end();
+        },
+    );
+
+    let spans = transport.spans();
+    assert_eq!(transport.bodies("/v1/traces").len(), 1);
+    assert_eq!(spans.len(), 2, "{spans:#?}");
+    let request = span_named(&spans, "request");
+    let waiting = span_named(&spans, "waiting");
+    // The added span is a span of the Flare client, not of the scope `test`.
+    let scopes = &transport.bodies("/v1/traces")[0]["resourceSpans"][0]["scopeSpans"];
+    assert_eq!(scopes[0]["scope"]["name"], "test");
+    assert_eq!(scopes[0]["spans"][0]["name"], "request");
+    assert_eq!(scopes[1]["spans"][0]["name"], "waiting");
+    assert_ne!(scopes[1]["scope"]["name"], "test");
+    assert_eq!(waiting["traceId"], request["traceId"]);
+    assert_eq!(waiting["parentSpanId"], request["spanId"]);
+    assert_eq!(waiting["flags"], request["flags"]);
+    assert_eq!(string(request, "test.waited"), None);
+}
+
+#[test]
 fn sends_the_spans_of_tracing_opentelemetry() {
     let transport = test_support::run(
         |config| config.traces_sample_rate(1.0),
