@@ -4,8 +4,9 @@
 //! `flareapp-tower` and `flareapp-actix` use this crate, so both send the same
 //! attributes. Apps do not need this crate.
 //!
-//! This crate redacts sensitive headers: `Authorization`, `Cookie`, `Set-Cookie`,
-//! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`. When
+//! This crate redacts sensitive headers: `Authorization`, `Proxy-Authorization`,
+//! `Cookie`, `Set-Cookie`, `API-KEY`, `X-API-KEY`, `X-CSRF-TOKEN` and
+//! `X-XSRF-TOKEN`. When
 //! [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on,
 //! this crate also redacts the headers that hold the IP address of the client,
 //! like `X-Forwarded-For`.
@@ -31,9 +32,11 @@ use flareapp_tracing::SpanExt;
 /// the Flare PHP client.
 const REDACTED_HEADERS: &[&str] = &[
     "authorization",
+    "proxy-authorization",
     "cookie",
     "set-cookie",
     "api-key",
+    "x-api-key",
     "x-csrf-token",
     "x-xsrf-token",
 ];
@@ -706,6 +709,26 @@ mod tests {
         let headers = redact_headers([("authorization", b"Bearer secret".as_slice())]);
 
         assert_eq!(headers.0["authorization"], "<CENSORED:string>");
+    }
+
+    #[test]
+    fn every_sensitive_header_is_redacted() {
+        for name in REDACTED_HEADERS {
+            let headers = redact_headers([(*name, b"secret".as_slice())]);
+
+            assert_eq!(headers.0[*name], "<CENSORED:string>", "{name}");
+        }
+    }
+
+    #[test]
+    fn the_proxy_authorization_and_api_key_headers_are_redacted() {
+        let headers = redact_headers([
+            ("proxy-authorization", b"Basic secret".as_slice()),
+            ("x-api-key", b"secret".as_slice()),
+        ]);
+
+        assert_eq!(headers.0["proxy-authorization"], "<CENSORED:string>");
+        assert_eq!(headers.0["x-api-key"], "<CENSORED:string>");
     }
 
     #[test]
