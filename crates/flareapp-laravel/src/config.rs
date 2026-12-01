@@ -48,9 +48,11 @@ pub struct Flare {
     /// Prints what the Flare client does to stderr.
     #[env("FLARE_DEBUG")]
     pub debug: Option<bool>,
-    /// The least serious level of the events that go to Flare as logs. Off by
-    /// default, because logs use your Flare log quota. Only code sets this setting,
-    /// no variable.
+    /// The minimum level of the events that go to Flare as logs, like `info`.
+    /// Flare sends the events at this level and above. The variable takes the names
+    /// of the `tracing` levels: `error`, `warn`, `info`, `debug` and `trace`. Off by
+    /// default, because logs use your Flare log quota.
+    #[env("FLARE_SEND_LOGS")]
     pub send_logs: Option<Level>,
 }
 
@@ -143,6 +145,31 @@ mod tests {
         let settings = settings(&section, Config::new());
 
         assert!(settings.contains("api_key: None"), "{settings}");
+    }
+
+    #[test]
+    fn reads_the_log_level_from_flare_send_logs() {
+        let env = laravel::config::Env::from_iter([("FLARE_SEND_LOGS", "warn")]);
+
+        let section = Flare::from_env(&env);
+
+        assert_eq!(section.send_logs, Some(Level::WARN));
+    }
+
+    #[test]
+    fn a_log_level_that_does_not_parse_stops_the_app() {
+        let env = laravel::config::Env::from_iter([("FLARE_SEND_LOGS", "loud")]);
+
+        let _ = Flare::from_env(&env);
+
+        assert!(env.validate().is_err());
+    }
+
+    #[test]
+    fn sends_no_logs_without_flare_send_logs() {
+        let section = Flare::from_env(&laravel::config::Env::default());
+
+        assert_eq!(section.send_logs, None);
     }
 
     #[test]

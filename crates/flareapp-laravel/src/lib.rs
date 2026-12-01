@@ -37,9 +37,9 @@
 //!
 //! The provider reads the [`Flare`] config section, from the environment of
 //! Laravel: `FLARE_KEY`, `FLARE_ENVIRONMENT`, `FLARE_TRACES_SAMPLE_RATE`,
-//! `FLARE_ENDPOINT` and `FLARE_DEBUG`. So `.env`, `.env.testing` and the
-//! `with_env` overrides of tests all apply. An app changes the settings in a
-//! `with_config` callback. See [`Flare`].
+//! `FLARE_ENDPOINT`, `FLARE_DEBUG` and `FLARE_SEND_LOGS`. So `.env`,
+//! `.env.testing` and the `with_env` overrides of tests all apply. An app changes
+//! the settings in a `with_config` callback. See [`Flare`].
 //!
 //! A setting that the section sets wins over the same setting of the config that
 //! the app passes to the provider. A setting that the section leaves empty keeps
@@ -65,8 +65,9 @@
 //!   Flare recognizes the spans of Laravel by that scope, and turns the command
 //!   spans and the job spans into the commands and the jobs of Flare.
 //! - The provider adds the Flare `tracing` layer to the logger of Laravel. The
-//!   layer keeps breadcrumbs for reports. Logs go to Flare only with the
-//!   `send_logs` setting of [`Flare`], because logs use your Flare log quota.
+//!   layer keeps breadcrumbs for reports. Logs go to Flare only with
+//!   `FLARE_SEND_LOGS`, like `FLARE_SEND_LOGS=info`, or the `send_logs` setting of
+//!   [`Flare`], because logs use your Flare log quota.
 //! - A middleware adds the URL, the redacted headers, the client IP address and
 //!   the user agent to reports and to the span of the request.
 //! - Middleware of the provider record the phases of each request, as
