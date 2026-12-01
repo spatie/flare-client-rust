@@ -153,6 +153,7 @@ mod phases;
 mod report;
 mod request;
 mod spans;
+mod sqlx_lines;
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -161,8 +162,7 @@ use laravel::config::app::Environment;
 use laravel::config::{Config as LaravelConfig, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
-
-use tracing_subscriber::Layer as _;
+use tracing_subscriber::Layer;
 use tracing_subscriber::filter::filter_fn;
 
 use flareapp_core::{Config, Guard};
@@ -249,8 +249,9 @@ impl ServiceProvider for FlareServiceProvider {
         if let Some(level) = section.send_logs {
             layer = layer.send_logs(level);
         }
-        app.logging()
-            .layer(layer.with_filter(filter_fn(content_lines::allows)));
+        app.logging().layer(layer.with_filter(filter_fn(|metadata| {
+            content_lines::allows(metadata) && sqlx_lines::allows(metadata)
+        })));
         app.logging().tracer_provider(spans::tracer_provider());
         app.errors().report_all(report::report);
         let middleware = app.middleware().append(request::RequestDetailsMiddleware);

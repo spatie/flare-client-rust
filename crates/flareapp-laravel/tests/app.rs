@@ -108,7 +108,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             providers.add(FlareServiceProvider::new(config));
         })
         .with_config(|config, _| {
-            config.section_mut::<Flare>().send_logs = Some(tracing::Level::ERROR);
+            config.section_mut::<Flare>().send_logs = Some(tracing::Level::WARN);
         })
         .with_errors(|errors, _| {
             errors.dont_report::<std::fmt::Error>();
@@ -119,6 +119,13 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
                     laravel::context::add("tenant", "acme");
                     laravel::context::add_hidden("token", "private-context-token");
                     tokio::task::yield_now().await;
+                    tracing::warn!(
+                        target: "sqlx::query",
+                        summary = "SELECT * FROM users",
+                        db.statement = "\nSELECT * FROM users WHERE email = 'ann@example.com'\n",
+                        elapsed_secs = 2.5,
+                        "slow statement"
+                    );
 
                     Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
                 });
@@ -194,9 +201,10 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     flareapp_core::flush(Duration::from_secs(2));
 
     let reports = transport.bodies("/v1/errors");
-    // `send_logs` of the section sends the error lines.
+    // `send_logs` of the section sends the lines at warn and above.
     let logs = transport.log_records();
     assert_reports(&reports);
+    assert_no_sql_literal(&reports, &logs);
     assert_entry_points(&reports, &logs);
     assert_no_mail_content(&reports, &logs);
     assert_spans(&transport.spans());
@@ -650,4 +658,13 @@ fn assert_phases(spans: &[Value], bodies: &[Value]) {
         orders.and_then(|body| scope_of(body, "Routing")),
         Some("flareapp")
     );
+}
+
+/// Checks that the slow statement line of sqlx, with its literal, reached
+/// neither the breadcrumbs of the reports nor the logs.
+fn assert_no_sql_literal(reports: &[Value], logs: &[Value]) {
+    let literal = "ann@example.com";
+    assert!(!Value::from(reports).to_string().contains(literal));
+    assert!(!Value::from(logs).to_string().contains(literal));
+    assert!(!Value::from(logs).to_string().contains("slow statement"));
 }
