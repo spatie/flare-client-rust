@@ -1,8 +1,15 @@
 //! The `flare:test` command: checks the Flare setup and sends a test report.
 //!
-//! A developer runs the command after the install. The command shows the Flare
-//! settings, and sends one test report to Flare. The PHP client of Flare has the
-//! same command, `php artisan flare:test`.
+//! A developer runs the command after the install. The command shows whether a
+//! Flare key is set, and the endpoint and the environment of the [`Flare`] config
+//! section. Then the command sends one test report to Flare. The PHP client of
+//! Flare has the same command, `php artisan flare:test`.
+//!
+//! The command reads the endpoint and the environment only from the [`Flare`]
+//! section, not from the running Flare client. The app can set them in code, on
+//! the config that the app passes to the provider, or with `#[flareapp::main]`.
+//! The command then still shows the default endpoint, or the environment of
+//! Laravel.
 
 use std::panic::Location;
 use std::time::Duration;
@@ -90,13 +97,21 @@ impl FlareTest {
     }
 }
 
-/// Returns the endpoint that the Flare client sends to.
+/// Returns the endpoint of the `Flare` section, or the default endpoint with the
+/// mark `(default)` when the section has no endpoint.
+///
+/// The function does not read the running Flare client. An endpoint that the app
+/// set in code is not in the returned text.
 fn endpoint(flare: &Flare) -> String {
     non_blank(flare.endpoint.as_deref())
         .map_or_else(|| format!("{DEFAULT_ENDPOINT} (default)"), str::to_owned)
 }
 
-/// Returns the environment that Flare shows.
+/// Returns the environment of the `Flare` section, or the environment of Laravel
+/// when the section has no environment.
+///
+/// The function does not read the running Flare client. An environment that the
+/// app set in code is not in the returned text.
 fn environment(flare: &Flare, app: &App) -> String {
     non_blank(flare.environment.as_deref())
         .map_or_else(|| app.env.as_str().to_owned(), str::to_owned)

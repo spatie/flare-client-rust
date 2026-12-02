@@ -5,7 +5,12 @@
 //! can still write a value in the SQL itself, like `where email = 'ann@example.com'`
 //! in a raw query. For the `db.query.text` of a query span, Laravel replaces every
 //! literal with `?`. Laravel 0.1.2 keeps that function private. This module
-//! follows the same rules, so a query event and a query span show the same SQL.
+//! follows the same rules for literals, comments, identifiers and the
+//! placeholders `?` and `$1`. So a query event and a query span show the same SQL
+//! for these.
+//!
+//! One rule is different. Laravel has no rule for a numbered placeholder like
+//! `?1`, so Laravel changes `?1` to `??`. This module keeps `?1`.
 
 use laravel::db::Driver;
 

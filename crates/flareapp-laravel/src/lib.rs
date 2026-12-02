@@ -91,9 +91,13 @@
 //!   headers, the client IP address and the user agent to reports and to the span
 //!   of the request.
 //! - The provider adds the command `flare:test`, also when Flare is off. The
-//!   command shows the Flare settings and sends a test report to Flare. Without a
-//!   Flare key, or in the `testing` environment, the command says how to turn
-//!   Flare on and exits with status 1.
+//!   command shows whether a Flare key is set, and the endpoint and the
+//!   environment of the [`Flare`] section. Then the command sends a test report
+//!   to Flare. The command does not show an endpoint or an environment that the
+//!   app set in code, on the config of the provider or with `#[flareapp::main]`.
+//!   The command then shows the default endpoint, or the environment of Laravel.
+//!   Without a Flare key, or in the `testing` environment, the command says how
+//!   to turn Flare on and exits with status 1.
 //! - Each request, command, job, scheduled task, tick and workflow gets a Flare
 //!   scope of its own. So a report only has the breadcrumbs and the glows of its
 //!   own piece of work, and never the data of another request.
@@ -380,6 +384,8 @@ impl ServiceProvider for FlareServiceProvider {
         if let Some(level) = section.send_logs {
             layer = layer.send_logs(level);
         }
+        // The Flare layer must come first. The Flare layer stores the entry fields
+        // of a span, and the two layers after the Flare layer change these fields.
         app.logging().layer(layer.with_filter(filter_fn(|metadata| {
             content_lines::allows(metadata)
                 && sqlx_lines::allows(metadata)
