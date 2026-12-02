@@ -279,7 +279,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     assert_no_mail_content(&reports, &logs);
     assert_spans(&transport.spans());
     assert_scopes(&transport.bodies("/v1/traces"));
-    assert_no_phases(&transport.spans());
+    assert_phases(&transport.spans(), &transport.bodies("/v1/traces"));
     assert_reset_link_is_redacted(&reports, &logs, &transport.spans());
     assert_query_events(&reports);
 
@@ -810,31 +810,9 @@ fn phases<'a>(spans: &'a [Value], request: &Value) -> Vec<&'a Value> {
     phases
 }
 
-/// Checks that no phase spans go out, and that no times of the phases stay on a
-/// span, because the phase spans are off. See `PHASE_SPANS` in `src/phases.rs`.
-fn assert_no_phases(spans: &[Value]) {
-    for name in ["GET /api/orders", "GET /answer"] {
-        let request = span_named(spans, name);
-        assert_eq!(phases(spans, request), Vec::<&Value>::new(), "{name}");
-    }
-    for span in spans {
-        let has_times = span["attributes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|attribute| attribute["key"].as_str())
-            .any(|key| key.starts_with("flare.laravel."));
-        assert!(!has_times, "{span:#?}");
-    }
-}
-
 /// Checks the phase spans of a route in the `api` group, and of a route outside
 /// the groups. The phase spans go out under the scope of the Flare client, in the
 /// same request to Flare as their request span.
-#[expect(
-    dead_code,
-    reason = "the phase spans are off; call this function instead of `assert_no_phases` when `PHASE_SPANS` is on"
-)]
 fn assert_phases(spans: &[Value], bodies: &[Value]) {
     let orders = span_named(spans, "GET /api/orders");
     let order_phases = phases(spans, orders);
