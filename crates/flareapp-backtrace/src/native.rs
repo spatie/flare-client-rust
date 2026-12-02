@@ -12,7 +12,8 @@ use flareapp_core::{Frame, ResolveFrames, StackTrace};
 
 use crate::debug_images::debug_images;
 use crate::frames::{
-    FrameBuilder, StackFunction, UNKNOWN, is_same_place, with_location_on_top, without_type_prefix,
+    FrameBuilder, StackFunction, UNKNOWN, instruction_addresses, is_same_place,
+    with_location_on_top, without_type_prefix,
 };
 
 /// Function name prefixes of standard library frames that start a panic and call
@@ -117,14 +118,6 @@ fn remove_frames_above(frames: &mut Vec<Frame>, location: &Frame) {
     {
         frames.drain(..index);
     }
-}
-
-/// Returns the addresses that the frames send to Flare.
-fn instruction_addresses(frames: &[Frame]) -> Vec<usize> {
-    frames
-        .iter()
-        .filter_map(|frame| frame.instruction_addr)
-        .collect()
 }
 
 /// Returns the functions at one address of the stack, innermost first.

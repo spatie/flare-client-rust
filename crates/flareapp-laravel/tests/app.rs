@@ -18,7 +18,10 @@ use laravel::routing::Router;
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use serde_json::{Value, json};
 
-use flareapp_core::test_support::{FakeTransport, json_attribute, span_named, string_value};
+use flareapp_core::test_support::{
+    FakeTransport, assert_addresses_in_debug_images, json_attribute, span_named,
+    stack_traces_are_on, string_value,
+};
 use flareapp_core::{Config, OtlpProtocol};
 use flareapp_laravel::{Flare, FlareServiceProvider};
 
@@ -422,15 +425,6 @@ fn has_frame_of_this_file(report: &Value) -> bool {
     })
 }
 
-/// Returns `true` when the standard library captures stack traces:
-/// `RUST_LIB_BACKTRACE` decides, and `RUST_BACKTRACE` decides without that
-/// variable.
-fn stack_traces_are_on() -> bool {
-    std::env::var("RUST_LIB_BACKTRACE")
-        .or_else(|_| std::env::var("RUST_BACKTRACE"))
-        .is_ok_and(|value| value != "0")
-}
-
 /// Checks the reports of the failed request, the call of `laravel::report()`
 /// and the panic. The command and the job call `laravel::report()` too.
 fn assert_reports(reports: &[Value]) {
@@ -452,6 +446,7 @@ fn assert_reports(reports: &[Value]) {
     let frames = failed["stacktrace"].as_array().map_or(0, Vec::len);
     if stack_traces_are_on() {
         assert!(frames > 1, "{failed:#?}");
+        assert_addresses_in_debug_images(failed);
     } else {
         assert_eq!(frames, 1, "{failed:#?}");
     }

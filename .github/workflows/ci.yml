@@ -110,6 +110,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
+      # Laravel and anyhow reports use the stack trace of the standard library only
+      # when stack traces are on. This run checks the frames of those reports. The
+      # run reuses the build of the step before.
+      - name: Tests with stack traces
+        run: cargo test --workspace --all-features --locked --lib --tests
+        env:
+          RUST_LIB_BACKTRACE: "1"
 
   database-tests:
     name: Database tests

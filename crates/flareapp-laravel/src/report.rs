@@ -1,5 +1,6 @@
 //! Turns the failures that Laravel reports into Flare error reports.
 
+use std::backtrace::BacktraceStatus;
 use std::panic::Location;
 
 use serde_json::Value;
@@ -83,16 +84,21 @@ fn unknown_place() -> Frame {
 /// trace where the error became a `laravel::Error`, and only when
 /// `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` turns stack traces on.
 ///
+/// The text is in the full format of `{:#}`, which has the address of each frame.
+/// So Flare can resolve the frames with an uploaded debug file, also for a
+/// stripped binary.
+///
 /// Returns `None` for a panic, because that stack trace starts where Laravel
-/// caught the panic. Also returns `None` when the stack trace has no files, like
-/// the stack trace of a stripped binary.
+/// caught the panic.
 fn usable_backtrace(error: &laravel::Error) -> Option<String> {
     if is_panic(error) {
         return None;
     }
-    let text = error.backtrace()?.to_string();
 
-    flareapp_backtrace::has_source_locations(&text).then_some(text)
+    error
+        .backtrace()
+        .filter(|backtrace| backtrace.status() == BacktraceStatus::Captured)
+        .map(|backtrace| format!("{backtrace:#}"))
 }
 
 /// Returns `true` when the error is a panic that Laravel caught.

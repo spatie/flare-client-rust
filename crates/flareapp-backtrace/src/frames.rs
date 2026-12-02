@@ -104,6 +104,14 @@ pub(crate) fn with_location_on_top(mut frames: Vec<Frame>, location: Frame) -> V
     frames
 }
 
+/// Returns the addresses that the frames send to Flare.
+pub(crate) fn instruction_addresses(frames: &[Frame]) -> Vec<usize> {
+    frames
+        .iter()
+        .filter_map(|frame| frame.instruction_addr)
+        .collect()
+}
+
 /// Returns whether `frame` points at the same file and line as the report
 /// location. Frames from debug info have full paths. The report location has a
 /// full path only when the workspace root is known, and a relative path like
