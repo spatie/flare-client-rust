@@ -159,11 +159,12 @@ The first version of a new crate needs a manual publish with a token that has th
 
 The `Release` workflow in `.github/workflows/release.yml` runs when you push a tag that starts with `v`. The workflow does these steps:
 
-1. Makes sure that the tag is `v` plus the version in `Cargo.toml`, and that the tag is on a commit of `main`.
-2. Runs `cargo publish --dry-run` for all crates.
-3. Gets a crates.io token through trusted publishing.
-4. Publishes all crates to crates.io.
-5. Creates the GitHub release. GitHub writes the release notes from the pull requests since the previous tag.
+1. Requires approval in the protected `release` environment. Checks that administrator bypass is disabled and that the environment allows only `v*` tags.
+2. Makes sure that the tag is `v` plus the version in `Cargo.toml`, and that the tag is on a commit of `main`. Checks every crate against crates.io and accepts only the next stable patch version. Major, minor, prerelease and skipped patch versions stop the workflow. Crates already at their latest published version are skipped.
+3. Runs `cargo publish --dry-run` for the remaining crates together, in dependency order.
+4. Gets a crates.io token through trusted publishing.
+5. Publishes the remaining crates to crates.io in dependency order. Cargo waits for dependencies to appear in the registry before publishing their dependents.
+6. Creates the GitHub release. GitHub writes the release notes from the pull requests since the previous tag.
 
 If a step fails, the workflow stops. The steps after the failed step do not run.
 
@@ -176,12 +177,16 @@ Do this setup once, before the first tagged release. On crates.io, open the sett
 - Owner: `spatie`
 - Repository: `flare-client-rust`
 - Workflow: `release.yml`
-- Environment: empty
+- Environment: `release`
+
+In the GitHub repository settings, create an environment named `release`. Add a required reviewer, disable administrator bypass, and select custom deployment branches and tags. Add exactly one rule: a **tag** rule named `v*`. Do not add a branch rule. The workflow checks these protections before requesting a publishing token, so a missing or unprotected environment stops publication.
+
+The crates.io publisher must require the same environment. Remove any older publisher for this repository and workflow that leaves the environment empty, because an empty environment does not restrict the publisher to `release`.
 
 crates.io trusts the workflow by its file name. If you rename `release.yml`, change the trusted publisher of each crate too.
 
 ## If something goes wrong
 
-- If the workflow stops in the publish step, the crates before the failure stay published. A new run of the workflow fails, because `cargo publish` stops at a version that is already on crates.io. Fix the cause. Then, with a token, publish the remaining crates with `cargo publish -p`, in the publish order. Then create the GitHub release with `gh release create v<version> --verify-tag --generate-notes`.
+- If the workflow stops in the publish step, the crates before the failure stay published. Fix the cause, then rerun the workflow. The version check skips crates already at their latest published version and publishes only the remaining patch versions. If every crate is already published, the workflow stops without publishing anything. Create the GitHub release separately if needed.
 - If a release has a bug, publish a new version with the fix. To stop new projects from using the bad version, run `cargo yank --version <version> <crate>`. Existing `Cargo.lock` files keep the version. `cargo yank --undo` reverses a yank.
 - If you published a crate with a wrong name, you can delete the crate in its settings on crates.io in the first 72 hours.
