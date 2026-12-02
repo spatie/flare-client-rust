@@ -1,2 +1,20 @@
-# The SQLite database that `migrate` creates.
-/database/*.sqlite
+# Rust
+/target
+
+# Node and Vite
+/node_modules
+/.vite
+
+# Vite build output and dev server hot file
+/public/build
+/public/hot
+
+# Vite SSR bundle
+/bootstrap/ssr
+
+# Local environment
+.env
+/.cargo/config.local.toml
+
+# The SQLite database of the playground
+/storage/app/*.sqlite*

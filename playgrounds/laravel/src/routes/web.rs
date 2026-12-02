@@ -1,31 +1,13 @@
-//! The web routes, which run in the `web` middleware group. Each route tries one
-//! feature of the Flare client.
+use laravel::prelude::*;
 
-use laravel::routing::Router;
+use crate::http::handlers::{diagnostics, welcome};
 
-/// Registers the web routes.
 pub fn routes(route: &mut Router) {
-    route.get("/", async || "The Flare playground for Laravel for Rust");
-    // A failed request: an error with a `500` status.
-    route.get("/error", async || {
-        Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
-    });
-    // An error that the app reports itself, and handles.
-    route.get("/report", async || {
-        laravel::report(std::io::Error::other("the disk is full"));
+    route.get("/", welcome::show);
+    route.get("/error", diagnostics::error);
+    route.get("/report", diagnostics::report);
+    route.get("/panic", diagnostics::panic);
+    route.get("/log", diagnostics::log);
 
-        "Reported an error, and carried on"
-    });
-    route.get("/panic", panicking);
-    route.get("/log", async || {
-        tracing::info!(user = 42, "the user logged in");
-        tracing::warn!("the cache is almost full");
-
-        "Logged two lines"
-    });
-}
-
-#[expect(clippy::panic, reason = "the route tries a panic")]
-async fn panicking() -> &'static str {
-    panic!("the card reader broke")
+    route.fallback(async || laravel::abort(404));
 }

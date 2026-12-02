@@ -1,10 +1,13 @@
 use laravel::db::AnyTransaction;
 
-/// Creates the `products` table, with the price of each product in cents.
-pub(crate) async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
-    tx.query("CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL, stock INTEGER NOT NULL)")
-        .statement()
-        .await?;
-
-    Ok(())
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("products", |table| {
+            table.id();
+            table.string("name");
+            table.big_integer("price");
+            table.big_integer("stock");
+            table.timestamps();
+        })
+        .await
 }
