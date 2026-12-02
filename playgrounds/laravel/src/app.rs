@@ -10,7 +10,11 @@ use crate::routes;
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
-            providers.add(flareapp::laravel::provider(flareapp::config!()));
+            providers.add(flareapp::laravel::provider(flareapp::config!()).user(|user: &User| {
+                flareapp::User::new(user.id.to_string())
+                    .email(&user.email)
+                    .name(&user.name)
+            }));
         })
         .with_config(|config, _| {
             let flare = config.section_mut::<Flare>();

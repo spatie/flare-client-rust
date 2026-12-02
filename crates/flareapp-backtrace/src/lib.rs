@@ -14,7 +14,9 @@
 //!
 //! A [`capture`] also sends the address of each frame, and lists the binaries and
 //! libraries that hold those addresses. With an uploaded debug file, Flare
-//! resolves the addresses itself, so an app can ship a stripped binary.
+//! resolves the addresses itself, so an app can ship a stripped binary. A stack
+//! trace from [`from_std_backtrace`] sends the same data, when the standard
+//! library printed the stack trace in the full format of `{:#}`.
 //!
 //! Without an uploaded debug file, release builds need debug info for files, lines
 //! and full function names:
@@ -44,7 +46,12 @@ use crate::frames::FrameBuilder;
 
 pub use debug_images::debug_images;
 pub use native::Backtrace;
-pub use text::{TextBacktrace, has_source_locations};
+pub use text::TextBacktrace;
+#[expect(
+    deprecated,
+    reason = "the function stays public until the next breaking release"
+)]
+pub use text::has_source_locations;
 
 /// Captures the stack trace of the current thread.
 ///
@@ -99,13 +106,37 @@ pub fn capture_panic(client: &Client) -> Backtrace {
 }
 
 /// Returns a stack trace from the text that the standard library printed, like
-/// the output of `std::backtrace::Backtrace::to_string()`. The worker thread reads
-/// the text later, and skips the lines that do not fit the format.
+/// the output of `format!("{backtrace:#}")` for a `std::backtrace::Backtrace`. The
+/// worker thread reads the text later, and skips the lines that do not fit the
+/// format.
+///
+/// Use the full format of `{:#}`. The full format has the address of each frame,
+/// so Flare can resolve the frames with an uploaded debug file, also for a stripped
+/// binary. The short format of `to_string()` has no addresses.
 ///
 /// Call this function right after you format the stack trace, before the app
 /// changes its working folder. The function stores the working folder of the
 /// process now. Later, the worker thread uses that folder to turn relative paths
 /// like `./src/main.rs` into full paths.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::backtrace::Backtrace;
+/// use std::panic::Location;
+///
+/// use flareapp_core::Report;
+///
+/// if let Some(client) = flareapp_core::current() {
+///     let backtrace = Backtrace::force_capture();
+///     let mut report = Report::new("ImportFailed", "the file is empty", Location::caller());
+///     report.set_frames(flareapp_backtrace::from_std_backtrace(
+///         format!("{backtrace:#}"),
+///         &client,
+///     ));
+///     client.send_report(report);
+/// }
+/// ```
 pub fn from_std_backtrace(text: String, client: &Client) -> TextBacktrace {
     TextBacktrace {
         text,

@@ -23,9 +23,9 @@
 //! - **Stack trace**: the stack trace that `anyhow` captured where the error was
 //!   created. `anyhow` captures a stack trace only when `RUST_BACKTRACE` or
 //!   `RUST_LIB_BACKTRACE` is set. Without one, this crate captures the stack trace
-//!   where you report the error. This crate also captures a new stack trace for a
-//!   stripped binary, because the text from `anyhow` then has no files. That text
-//!   also never has addresses that Flare can resolve.
+//!   where you report the error. Both stack traces have the address of each
+//!   frame, so Flare can resolve the frames of a stripped binary with an uploaded
+//!   debug file.
 
 use std::backtrace::BacktraceStatus;
 use std::panic::Location;
@@ -80,17 +80,13 @@ pub fn report_with<F: FnOnce(&mut Report)>(
     client.send_report(report)
 }
 
-/// Returns the text of the stack trace that `anyhow` captured. Returns `None` when
-/// `anyhow` captured no stack trace, or when the stack trace has no files, like the
-/// stack trace of a stripped binary.
+/// Returns the text of the stack trace that `anyhow` captured, in the full format
+/// of `{:#}`. The full format has the address of each frame. Returns `None` when
+/// `anyhow` captured no stack trace.
 fn usable_backtrace(error: &anyhow::Error) -> Option<String> {
     let backtrace = error.backtrace();
-    if backtrace.status() != BacktraceStatus::Captured {
-        return None;
-    }
-    let text = backtrace.to_string();
 
-    flareapp_backtrace::has_source_locations(&text).then_some(text)
+    (backtrace.status() == BacktraceStatus::Captured).then(|| format!("{backtrace:#}"))
 }
 
 /// Returns the exception class of the root cause. A message error, made with
@@ -184,5 +180,15 @@ mod tests {
 
         let frames = report["stacktrace"].as_array().map_or(0, Vec::len);
         assert!(frames > 0, "{report:#}");
+    }
+
+    /// The stack trace of `anyhow` is text, and only the full format of that text
+    /// has addresses. Without stack traces, the report has a capture of the Flare
+    /// client, which has addresses too.
+    #[test]
+    fn reports_the_addresses_of_the_stack_trace() {
+        let (_, report) = report_with_context();
+
+        test_support::assert_addresses_in_debug_images(&report);
     }
 }

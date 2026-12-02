@@ -284,6 +284,51 @@ pub fn report_error() {
     client.send_report(Report::new("my_app::Failed", "failed", Location::caller()));
 }
 
+/// Returns `true` when the standard library captures stack traces:
+/// `RUST_LIB_BACKTRACE` decides, and `RUST_BACKTRACE` decides without that
+/// variable.
+pub fn stack_traces_are_on() -> bool {
+    std::env::var("RUST_LIB_BACKTRACE")
+        .or_else(|_| std::env::var("RUST_BACKTRACE"))
+        .is_ok_and(|value| value != "0")
+}
+
+/// Checks that the JSON of an error report has frames with an address, and that
+/// each address is inside one of the debug images of the report. Flare needs the
+/// debug image of an address to find the debug file for that address.
+pub fn assert_addresses_in_debug_images(report: &Value) {
+    let images: Vec<(u64, u64)> = list(&report["debugImages"])
+        .iter()
+        .map(|image| {
+            let start = hex_number(&image["imageAddr"]);
+
+            (start, image["imageSize"].as_u64().unwrap())
+        })
+        .collect();
+    let addresses: Vec<u64> = list(&report["stacktrace"])
+        .iter()
+        .filter(|frame| !frame["instructionAddr"].is_null())
+        .map(|frame| hex_number(&frame["instructionAddr"]))
+        .collect();
+
+    assert!(!addresses.is_empty(), "no frame has an address: {report:#}");
+    for address in addresses {
+        assert!(
+            images
+                .iter()
+                .any(|(start, size)| address.wrapping_sub(*start) < *size),
+            "{address:#x} is in no debug image: {report:#}"
+        );
+    }
+}
+
+/// Reads a hexadecimal number like `"0x100bb1070"` from a JSON string.
+fn hex_number(value: &Value) -> u64 {
+    let text = value.as_str().unwrap();
+
+    u64::from_str_radix(text.trim_start_matches("0x"), 16).unwrap()
+}
+
 /// Polls `future` until it is ready, and returns its output.
 ///
 /// The waker does nothing, so this function only suits futures that finish

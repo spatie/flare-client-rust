@@ -217,8 +217,10 @@
 //! - A report has the whole stack trace of the error only when `RUST_BACKTRACE` or
 //!   `RUST_LIB_BACKTRACE` is on, because Laravel captures the stack trace only
 //!   then. Without that stack trace, a report has one frame: the place where the
-//!   error started, like the `?` that converted the error. The report of a panic
-//!   always has one frame, the place of the panic.
+//!   error started, like the `?` that converted the error. The whole stack trace
+//!   has the address of each frame, so Flare can resolve the frames of a stripped
+//!   binary with an uploaded debug file. The report of a panic always has one
+//!   frame, the place of the panic.
 //! - The provider finds a call of `laravel::report()` by its name on the call
 //!   stack. A binary without symbols has no names, for example a build with
 //!   `strip = true`. Each report of such a binary is not handled, also a report

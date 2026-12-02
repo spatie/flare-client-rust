@@ -8,6 +8,7 @@ pub mod product_searches;
 pub mod products;
 pub mod queue;
 pub mod sales_reports;
+pub mod sessions;
 pub mod unpaid_invoices;
 pub mod user_orders;
 pub mod users;
