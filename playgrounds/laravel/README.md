@@ -8,6 +8,7 @@ The app follows the conventions of Laravel for Rust: models with relationships, 
 
 - `src/models` holds the models: `User` for the customers, `Product`, `Order` and `OrderItem`. Each model file also holds the factory of the model. `Invoice` has no table, so each query of `Invoice` fails.
 - `src/routes/web.rs` holds the web routes. The welcome page comes from the template. The other routes try an error (`/error`), a reported error (`/report`), a panic (`/panic`) and logs (`/log`). The web routes need an `APP_KEY` for their cookies.
+- `/login/{user}` logs in the user with that id, and `/logout` logs the user out. After a login, the reports of the web routes show the user in Flare. `src/app.rs` tells the Flare provider how to turn a `User` into the user that Flare shows. The handlers are in `src/http/handlers/sessions.rs`.
 - `src/routes/api.rs` holds the API routes, which Laravel serves under `/api`. The handlers are in `src/http/handlers`, with one module for each resource.
 - `users.rs` and `user_orders.rs` run one query, a query with a bound value and two queries in one request. `unpaid_invoices.rs` runs the failing query (`/api/query-error`).
 - The shop handlers are under `/api/shop`: `dashboard.rs`, `products.rs`, `product_searches.rs`, `orders.rs`, `customer_histories.rs`, `sales_reports.rs` and `checkouts.rs`. The traces are big: many queries, concurrent queries, N+1 query patterns, the cache, queued jobs and background work.
@@ -37,6 +38,15 @@ Start each part in its own terminal:
 - The scheduler, optional: `cargo run -p laravel-playground -- schedule:work`
 
 `traffic.sh` sends a mix of requests to the server, like the visitors of a shop do.
+
+To see a logged-in user on a report, log in and then send an error with the same session cookie:
+
+```sh
+curl -c storage/app/cookies.txt http://localhost:8000/login/1
+curl -b storage/app/cookies.txt http://localhost:8000/error
+```
+
+Only the web routes get the user. The API routes have no session.
 
 You can also work from this folder with the `laravel` command line tool. Run `laravel dev` to start the server, the queue worker and Vite together.
 
