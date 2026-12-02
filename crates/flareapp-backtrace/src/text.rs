@@ -475,6 +475,29 @@ mod tests {
     }
 
     #[test]
+    fn full_std_backtraces_have_the_functions_of_short_std_backtraces() {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let current_dir = std::env::current_dir().ok();
+        let functions = |text: &str| -> Vec<TextSymbol> {
+            parse_std_backtrace(text, current_dir.as_deref())
+                .into_iter()
+                .map(|symbol| TextSymbol {
+                    address: None,
+                    ..symbol
+                })
+                .collect()
+        };
+
+        let short = functions(&format!("{backtrace}"));
+        let full = functions(&format!("{backtrace:#}"));
+
+        assert!(!short.is_empty(), "{backtrace}");
+        // The short format skips the frames inside `force_capture`, when std finds them.
+        let start = full.len().saturating_sub(short.len());
+        assert_eq!(full[start..], short);
+    }
+
+    #[test]
     fn full_std_backtraces_send_addresses_in_debug_images() {
         let text = format!("{:#}", std::backtrace::Backtrace::force_capture());
         let backtrace = Box::new(text_backtrace(&text, None));
