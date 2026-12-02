@@ -1,59 +1,114 @@
 name: Release
 
-# A tag like `v0.3.1` publishes every crate to crates.io and creates the GitHub
-# release. crates.io trusts this workflow by its file name, so keep the name
-# `release.yml`. See Part 3 of `docs/publishing.md`.
+# Keep this filename in sync with the trusted publisher on crates.io.
 on:
   push:
     tags: ['v*']
 
-# Never cancel a publish that is halfway.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
+# Serialize tags so two releases cannot pass the same patch-version check.
+concurrency:
+  group: crates-io-release
+  cancel-in-progress: false
 
 jobs:
   publish:
-    name: Publish
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
     permissions:
-      # Creates the GitHub release.
+      actions: read
       contents: write
-      # Gets a short-lived crates.io token through trusted publishing.
       id-token: write
+    env:
+      RELEASE_CRATE: flareapp
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The check on `main` needs the history of `main`.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Check the tag
-        run: |
-          version=$(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -r '.packages[] | select(.name == "flareapp") | .version')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag $GITHUB_REF_NAME does not match the version $version in Cargo.toml."
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::The tag $GITHUB_REF_NAME is not on a commit of main."
-            exit 1
-          fi
-      - name: Dry run
-        run: cargo publish --workspace --exclude '*-playground' --locked --dry-run
-      - uses: rust-lang/crates-io-auth-action@v1
-        id: auth
-      - name: Publish to crates.io
-        run: cargo publish --workspace --exclude '*-playground' --locked
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-      - name: Create the GitHub release
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Require protected release environment
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/release" | jq -e '
+            .can_admins_bypass == false and
+            any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0) and
+            .deployment_branch_policy == {protected_branches: false, custom_branch_policies: true}'
+          gh api "repos/$GITHUB_REPOSITORY/environments/release/deployment-branch-policies" | jq -e '
+            (.branch_policies | length) == 1 and
+            .branch_policies[0].type == "tag" and .branch_policies[0].name == "v*"'
+      - name: Require a release commit on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Check patch versions and select unpublished packages
+        run: |
+          cargo metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/release-metadata.json"
+          python3 <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import urllib.request
+
+          def stable_version(value):
+              if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value):
+                  raise SystemExit(f"Only stable major.minor.patch versions are allowed: {value}")
+              return tuple(map(int, value.split(".")))
+
+          temporary = pathlib.Path(os.environ["RUNNER_TEMP"])
+          metadata = json.loads((temporary / "release-metadata.json").read_text())
+          members = set(metadata["workspace_members"])
+          packages = [package for package in metadata["packages"]
+                      if package["id"] in members and package["publish"] != []]
+          release = next(package for package in packages if package["name"] == os.environ["RELEASE_CRATE"])
+          if os.environ["GITHUB_REF_NAME"] != f"v{release['version']}":
+              raise SystemExit("The tag must match the release crate version in Cargo.toml")
+
+          selected = []
+          for package in packages:
+              name, version = package["name"], package["version"]
+              target = stable_version(version)
+              request = urllib.request.Request(
+                  f"https://crates.io/api/v1/crates/{name}",
+                  headers={"User-Agent": "Spatie-patch-release (github.com/" + os.environ["GITHUB_REPOSITORY"] + ")"},
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  versions = json.load(response)["versions"]
+              published = [stable_version(item["num"]) for item in versions
+                           if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", item["num"])]
+              if not published:
+                  raise SystemExit(f"{name} needs an initial stable release before trusted publishing")
+              latest = max(published)
+              if target == latest:
+                  print(f"{name} {version} is already published; skipping")
+                  continue
+              expected = (latest[0], latest[1], latest[2] + 1)
+              if target != expected:
+                  raise SystemExit(f"{name}: only the next patch {'.'.join(map(str, expected))} may be published, not {version}")
+              selected.append(name)
+
+          if not selected:
+              raise SystemExit("No new patch versions to publish")
+          (temporary / "release-packages.txt").write_text("\n".join(selected) + "\n")
+          PY
+      - name: Dry run in dependency order
+        shell: bash
+        run: |
+          mapfile -t packages < "$RUNNER_TEMP/release-packages.txt"
+          cargo publish --locked --dry-run "${packages[@]/#/--package=}"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+        id: auth
+      - name: Publish in dependency order
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          mapfile -t packages < "$RUNNER_TEMP/release-packages.txt"
+          cargo publish --locked "${packages[@]/#/--package=}"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
