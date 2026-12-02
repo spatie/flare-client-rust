@@ -21,7 +21,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::{EntryFields, Report, SpanEntryPoint};
+use flareapp_core::Report;
 use flareapp_web::RequestDetails;
 
 use crate::registry_span::with_registry_span;
@@ -76,7 +76,7 @@ fn redact_span<S>(span: &SpanRef<'_, S>, route: &str)
 where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
-    let mut redacted = EntryFields::default();
+    let mut redacted = Vec::new();
     {
         let mut extensions = span.extensions_mut();
         let Some(data) = extensions.get_mut::<RequestData>() else {
@@ -93,24 +93,15 @@ where
                 _ => continue,
             }
             if matches!(*key, "url.path" | "url.full") {
-                redacted.set(key, || text.clone());
+                redacted.push((*key, text.clone()));
             }
         }
     }
 
-    let mut extensions = span.extensions_mut();
-    let Some(fields) = extensions.get_mut::<EntryFields>() else {
-        return;
-    };
-    fields.merge(redacted);
-    match fields.entry_point() {
-        Some(entry_point) => {
-            extensions.replace(SpanEntryPoint(entry_point));
-        }
-        None => {
-            extensions.remove::<SpanEntryPoint>();
-        }
-    }
+    flareapp_tracing::set_entry_fields(
+        span,
+        redacted.iter().map(|(key, value)| (*key, value.as_str())),
+    );
 }
 
 /// A global middleware that adds the details of each request to its span and to

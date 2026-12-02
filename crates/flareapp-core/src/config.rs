@@ -12,7 +12,9 @@ use crate::worker::RetryPolicy;
 /// A function that runs before a report is sent. See [`Config::before_send`].
 pub(crate) type BeforeSend = Arc<dyn Fn(&mut Report) -> bool + Send + Sync>;
 
-const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
+/// The URL that the Flare client sends data to when [`Config::endpoint`] does
+/// not set another URL.
+pub const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
 
 /// How logs and traces are encoded before they are sent. Set it with
 /// [`Config::otlp_protocol`].

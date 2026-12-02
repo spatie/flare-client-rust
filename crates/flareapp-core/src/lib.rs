@@ -35,6 +35,8 @@ pub use client::{
     Client, Guard, QueuedReport, StartError, active_client, current, flush, init, is_worker_thread,
     set_report_listener,
 };
+#[doc(hidden)]
+pub use config::DEFAULT_ENDPOINT;
 pub use config::{Config, OtlpProtocol};
 pub use entry_point::EntryPoint;
 #[doc(hidden)]

@@ -11,12 +11,9 @@ use laravel::config::Section;
 use laravel::config::app::{App, Environment};
 use laravel::console::{Console, clap};
 
-use flareapp_core::Report;
+use flareapp_core::{DEFAULT_ENDPOINT, Report};
 
 use crate::config::{Flare, non_blank};
-
-/// The endpoint that the Flare client uses when no setting changes the endpoint.
-const DEFAULT_ENDPOINT: &str = "https://ingress.flareapp.io";
 
 /// How long the command waits until the Flare client sent the test report.
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -47,11 +44,7 @@ impl FlareTest {
     ) -> laravel::Result<u8> {
         let is_testing = matches!(app.env, Environment::Testing);
         let client = flareapp_core::active_client().filter(|_| !is_testing);
-        let has_key = if client.is_some() {
-            true
-        } else {
-            non_blank(flare.key.as_deref()).is_some()
-        };
+        let has_key = client.is_some() || non_blank(flare.key.as_deref()).is_some();
 
         console.line(format!(
             "Flare key: {}",

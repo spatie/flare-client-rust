@@ -219,11 +219,7 @@ pub fn add_entry_fields<'a, I>(span: &Span, fields: I)
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
 {
-    let mut added = EntryFields::default();
-    for (key, value) in fields {
-        added.set(key, || value.to_owned());
-    }
-
+    let added = entry_fields_from(fields);
     with_registry_span(span, |span| {
         entry_spans::merge(&span, added);
 
@@ -247,12 +243,21 @@ where
     S: tracing::Subscriber + for<'lookup> LookupSpan<'lookup>,
     I: IntoIterator<Item = (&'a str, &'a str)>,
 {
-    let mut added = EntryFields::default();
-    for (key, value) in fields {
-        added.set(key, || value.to_owned());
+    entry_spans::merge_or_store(span, entry_fields_from(fields));
+}
+
+/// Reads `(key, value)` pairs into [`EntryFields`]. A key that
+/// [`EntryFields`] does not read is skipped.
+fn entry_fields_from<'a, I>(pairs: I) -> EntryFields
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut fields = EntryFields::default();
+    for (key, value) in pairs {
+        fields.set(key, || value.to_owned());
     }
 
-    entry_spans::merge_or_store(span, added);
+    fields
 }
 
 /// Runs `f` with the registry entry of `span`, where the layer keeps its data.

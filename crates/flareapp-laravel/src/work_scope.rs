@@ -163,30 +163,30 @@ impl WorkFields {
             .find_map(|(field, value)| (*field == name).then_some(value.as_str()))
     }
 
-    fn push(&mut self, field: &Field, value: String) {
+    /// Stores the value of `field` when this module reads the field. `value`
+    /// only runs for those fields, so other fields are not formatted.
+    fn push<F: FnOnce() -> String>(&mut self, field: &Field, value: F) {
         if let Some(name) = Self::NAMES.iter().find(|name| **name == field.name()) {
-            self.0.push((name, value));
+            self.0.push((name, value()));
         }
     }
 }
 
 impl Visit for WorkFields {
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.push(field, value.to_owned());
+        self.push(field, || value.to_owned());
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.push(field, value.to_string());
+        self.push(field, || value.to_string());
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.push(field, value.to_string());
+        self.push(field, || value.to_string());
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if Self::NAMES.contains(&field.name()) {
-            self.push(field, format!("{value:?}"));
-        }
+        self.push(field, || format!("{value:?}"));
     }
 }
 

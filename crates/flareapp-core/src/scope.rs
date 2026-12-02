@@ -211,24 +211,15 @@ impl Scope {
     }
 
     fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
-        if self.breadcrumbs.len() >= MAX_BREADCRUMBS {
-            self.breadcrumbs.pop_front();
-        }
-        self.breadcrumbs.push_back(breadcrumb);
+        push_bounded(&mut self.breadcrumbs, breadcrumb, MAX_BREADCRUMBS);
     }
 
     fn add_glow(&mut self, glow: Glow) {
-        if self.glows.len() >= MAX_GLOWS {
-            self.glows.pop_front();
-        }
-        self.glows.push_back(glow);
+        push_bounded(&mut self.glows, glow, MAX_GLOWS);
     }
 
     fn add_query(&mut self, query: Query) {
-        if self.queries.len() >= MAX_QUERIES {
-            self.queries.pop_front();
-        }
-        self.queries.push_back(query);
+        push_bounded(&mut self.queries, query, MAX_QUERIES);
     }
 
     /// Copies the fields that [`configure_scope`] can change. The copy has no
@@ -278,6 +269,15 @@ impl Scope {
             self.entry_point = Some(entry_point.clone());
         }
     }
+}
+
+/// Adds `item` to the end of `items`. Drops the oldest item first when `items`
+/// already has `max` items.
+fn push_bounded<T>(items: &mut VecDeque<T>, item: T, max: usize) {
+    if items.len() >= max {
+        items.pop_front();
+    }
+    items.push_back(item);
 }
 
 /// Returns a copy of each entry of `map`, without a copy of the whole map.

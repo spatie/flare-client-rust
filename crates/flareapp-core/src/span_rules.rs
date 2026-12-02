@@ -292,10 +292,7 @@ impl EntryFields {
     fn command(&self) -> EntryPoint {
         let entry_point = EntryPoint::current_process().handler_identifier(self.span_name());
 
-        match self.framework.as_deref() {
-            Some(framework) => entry_point.handler_type(format!("{framework}_command")),
-            None => entry_point,
-        }
+        self.with_framework_handler(entry_point, "command")
     }
 
     /// Returns a web entry point. Flare lists the entry point under the method and
@@ -325,8 +322,14 @@ impl EntryFields {
         let queue = self.destination.as_deref().unwrap_or(name);
         let entry_point = EntryPoint::queue(queue).handler_identifier(name);
 
+        self.with_framework_handler(entry_point, "job")
+    }
+
+    /// Sets the handler type `{framework}_{kind}` on `entry_point`, like
+    /// `laravel_job`, when the span names a framework.
+    fn with_framework_handler(&self, entry_point: EntryPoint, kind: &str) -> EntryPoint {
         match self.framework.as_deref() {
-            Some(framework) => entry_point.handler_type(format!("{framework}_job")),
+            Some(framework) => entry_point.handler_type(format!("{framework}_{kind}")),
             None => entry_point,
         }
     }
