@@ -13,6 +13,10 @@
 //! link `/verify-email/{id}/{hash}` has a user ID and a hash of the email
 //! address in the path. Laravel signs the link with a query parameter, and the
 //! redaction of signed URLs covers that parameter.
+//!
+//! The span of the request also has events. Laravel names the event of a log line
+//! after the message, and the summary line of the request quotes the raw path. So
+//! this module also redacts the path in the names of the events.
 
 use flareapp_otlp::{AnyValue, Span};
 
@@ -27,19 +31,42 @@ const SECRET_PARAMETER: &str = "token";
 /// route with a secret parameter also hides this value.
 const EMAIL_KEY: &str = "email";
 
-/// Returns the name of a route parameter, and whether the parameter is a wildcard.
-/// Returns `None` for a fixed segment.
+/// Returns the text between the braces of the route parameter in `segment`, like
+/// `token:slug?` for `t-{token:slug?}`. Returns `None` for a segment without a
+/// parameter.
 ///
-/// The forms are `{x}`, `{x?}`, `{*x}` and `{x:slug}`.
-fn parameter(segment: &str) -> Option<(&str, bool)> {
-    let inner = segment.strip_prefix('{')?.strip_suffix('}')?;
-    let (inner, wildcard) = match inner.strip_prefix('*') {
-        Some(name) => (name, true),
-        None => (inner, false),
-    };
-    let name = inner.split(':').next().unwrap_or(inner);
+/// The rules follow the route patterns of Laravel. A segment has static text, and
+/// then at most one parameter, which ends the segment. In the static text, `{{`
+/// and `}}` are escaped braces.
+fn placeholder(segment: &str) -> Option<&str> {
+    let mut characters = segment.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '{' | '}' if characters.next_if(|&(_, next)| next == character).is_some() => {}
+            '{' => return segment.get(index + 1..)?.strip_suffix('}'),
+            _ => {}
+        }
+    }
 
-    Some((name.trim_end_matches('?'), wildcard))
+    None
+}
+
+/// Returns the name of the route parameter in `segment`, and whether the
+/// parameter is a wildcard. Returns `None` for a segment without a parameter.
+///
+/// The forms are `{x}`, `{x?}`, `{*x}`, `{x:slug}` and `{x:slug?}`, also after
+/// static text, like `t-{x}`. Laravel reads a parameter in this order: the `?` at
+/// the end, then the `*` at the start, then the field after the `:`.
+fn parameter(segment: &str) -> Option<(&str, bool)> {
+    let placeholder = placeholder(segment)?;
+    let name = placeholder.strip_suffix('?').unwrap_or(placeholder);
+    let (name, wildcard) = match name.strip_prefix('*') {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
+    let name = name.split_once(':').map_or(name, |(name, _)| name);
+
+    Some((name, wildcard))
 }
 
 /// Returns `true` when `route` has a parameter that holds a secret.
@@ -52,7 +79,9 @@ pub(crate) fn has_secret(route: &str) -> bool {
 
 /// Returns `path` with the segments of the secret route parameters replaced by
 /// `REDACTED`. The function matches the segments of `route` and `path` by
-/// position. A wildcard parameter covers the rest of the path.
+/// position. A wildcard parameter covers the rest of the path. A segment with
+/// static text before the parameter, like `t-{token}`, becomes `REDACTED` as a
+/// whole.
 ///
 /// Returns `path` unchanged when `route` has no secret parameter.
 pub(crate) fn redact_path(route: &str, path: &str) -> String {
@@ -136,20 +165,31 @@ pub(crate) fn redact_url(route: &str, url: &str) -> String {
     redacted
 }
 
-/// Redacts `url.path`, `path`, `url.full` and `url.query` on the span of a request that
-/// ended. The function reads the route from `http.route`, and does nothing when
-/// the span has no route or the route has no secret parameter.
-pub(crate) fn redact_request_span(span: &mut Span) {
-    let Some(route) = span
-        .attributes
+/// Returns the text of the string attribute `key` of `span`.
+fn string_attribute<'a>(span: &'a Span, key: &str) -> Option<&'a str> {
+    span.attributes
         .iter()
-        .find(|attribute| attribute.key == "http.route")
+        .find(|attribute| attribute.key == key)
         .and_then(|attribute| attribute.value.as_str())
+}
+
+/// Redacts `url.path`, `path`, `url.full` and `url.query` on the span of a request that
+/// ended. The function also redacts the path in the names of the events of the
+/// span. The function reads the route from `http.route`, and does nothing when the
+/// span has no route or the route has no secret parameter.
+pub(crate) fn redact_request_span(span: &mut Span) {
+    let Some(route) = string_attribute(span, "http.route")
         .filter(|route| has_secret(route))
         .map(str::to_owned)
     else {
         return;
     };
+    let raw_path = string_attribute(span, "url.path")
+        .or_else(|| string_attribute(span, "path"))
+        .map(str::to_owned);
+    if let Some(raw_path) = raw_path {
+        redact_event_names(span, &raw_path, &redact_path(&route, &raw_path));
+    }
 
     for attribute in &mut span.attributes {
         if let AnyValue::String(value) = &mut attribute.value {
@@ -163,9 +203,23 @@ pub(crate) fn redact_request_span(span: &mut Span) {
     }
 }
 
+/// Replaces `raw_path` with `redacted_path` in the names of the events of `span`.
+/// Does nothing when the two paths are the same.
+fn redact_event_names(span: &mut Span, raw_path: &str, redacted_path: &str) {
+    if raw_path == redacted_path {
+        return;
+    }
+
+    for event in &mut span.events {
+        if event.name.contains(raw_path) {
+            event.name = event.name.replace(raw_path, redacted_path).into();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use flareapp_otlp::{KeyValue, SpanId, SpanKind, TraceId};
+    use flareapp_otlp::{Event, KeyValue, SpanId, SpanKind, TraceId};
 
     use super::*;
 
@@ -176,7 +230,9 @@ mod tests {
             "/reset-password/{token?}",
             "/reset-password/{*token}",
             "/reset-password/{token:slug}",
-            "/reset-password/{token?:slug}",
+            "/reset-password/{token:slug?}",
+            "/reset-password/t-{token}",
+            "/reset-password/{{a}}-{token}",
         ] {
             assert!(has_secret(route), "{route}");
         }
@@ -191,6 +247,8 @@ mod tests {
             "/tokens/{name}",
             "/token",
             "/a/{token_id}",
+            "/a/t-{token_id}",
+            "/docs/{{token}}",
         ] {
             assert!(!has_secret(route), "{route}");
         }
@@ -236,6 +294,14 @@ mod tests {
         assert_eq!(
             redact_path("/reset/{token:slug}", "/reset/4Fq9"),
             "/reset/REDACTED"
+        );
+    }
+
+    #[test]
+    fn a_token_after_static_text_redacts_the_whole_segment() {
+        assert_eq!(
+            redact_path("/reset/t-{token}/confirm", "/reset/t-4Fq9/confirm"),
+            "/reset/REDACTED/confirm"
         );
     }
 
@@ -309,8 +375,19 @@ mod tests {
                 KeyValue::new("url.full", "http://a.test/reset/4Fq9?email=x".to_owned()),
                 KeyValue::new("url.query", "email=x".to_owned()),
             ],
+            events: vec![
+                Event::new(1, "GET /reset/4Fq9 500 3ms", Vec::new()),
+                Event::new(2, "the reset page broke", Vec::new()),
+            ],
             ..Span::new(TraceId::random(), SpanId::random(), "GET", SpanKind::Server)
         }
+    }
+
+    fn event_names(span: &Span) -> Vec<&str> {
+        span.events
+            .iter()
+            .map(|event| event.name.as_ref())
+            .collect()
     }
 
     fn texts(span: &Span) -> Vec<&str> {
@@ -335,6 +412,18 @@ mod tests {
                 "http://a.test/reset/REDACTED?email=REDACTED",
                 "email=REDACTED"
             ]
+        );
+    }
+
+    #[test]
+    fn the_path_in_the_event_names_of_a_token_route_is_redacted() {
+        let mut span = request_span("/reset/{token}");
+
+        redact_request_span(&mut span);
+
+        assert_eq!(
+            event_names(&span),
+            ["GET /reset/REDACTED 500 3ms", "the reset page broke"]
         );
     }
 

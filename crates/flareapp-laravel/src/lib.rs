@@ -176,6 +176,7 @@ mod phases;
 mod redact;
 mod report;
 mod request;
+mod request_lines;
 mod spans;
 mod sqlx_lines;
 mod work_scope;
@@ -275,7 +276,9 @@ impl ServiceProvider for FlareServiceProvider {
             layer = layer.send_logs(level);
         }
         app.logging().layer(layer.with_filter(filter_fn(|metadata| {
-            content_lines::allows(metadata) && sqlx_lines::allows(metadata)
+            content_lines::allows(metadata)
+                && sqlx_lines::allows(metadata)
+                && request_lines::allows(metadata)
         })));
         app.logging().layer(request::RouteRedactionLayer);
         app.logging().layer(work_scope::WorkScopeLayer);

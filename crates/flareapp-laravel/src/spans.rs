@@ -29,8 +29,8 @@ pub(crate) fn tracer_provider() -> SdkTracerProvider {
 
 /// Adds data that Laravel does not record to a span that ended: the arguments of
 /// the process on the command span, and the phase spans of a request span.
-/// Returns the phase spans. The function also redacts the secrets in the URL of a
-/// request span, like the token of a password reset link.
+/// Returns the phase spans. The function also redacts the secrets in the URL and the
+/// event names of a request span, like a password reset token.
 ///
 /// The span keeps its name, its kind and the attributes of Laravel. While the
 /// phase spans are off, the function returns no spans. See

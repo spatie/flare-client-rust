@@ -101,7 +101,9 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             ("APP_ENV", "staging"),
             // The `Flare` section reads this variable, and wins over `APP_ENV`.
             ("FLARE_ENVIRONMENT", "qa"),
-            ("LOG_LEVEL", "warn"),
+            // Outside `local`, Laravel logs the summary line of a request at `debug`.
+            // With this level, the line becomes an event on the span of the request.
+            ("LOG_LEVEL", "warn,laravel::request=debug"),
             ("DB_CONNECTION", "sqlite"),
             ("DATABASE_URL", "sqlite::memory:"),
             // The job of `/dispatch` runs right away, in the request.
@@ -231,8 +233,9 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
 /// The token of the password reset request in the test.
 const RESET_TOKEN: &str = "4Fq9ZxLmK2pT";
 
-/// Checks that the report, the log line, the request span and the entry point of the password
-/// reset request hold neither the token nor the email address.
+/// Checks that the report, the log line, the spans and the entry point of the password reset
+/// request hold neither the token nor the email address. The check covers each span of the trace
+/// of the request, with the names of the events.
 fn assert_reset_link_is_redacted(reports: &[Value], logs: &[Value], spans: &[Value]) {
     let failed = report(reports, "the reset page broke");
     let url = "http://localhost/reset-password/REDACTED?email=REDACTED";
@@ -256,10 +259,20 @@ fn assert_reset_link_is_redacted(reports: &[Value], logs: &[Value], spans: &[Val
         json_attribute(request, "url.path"),
         Some(&string_value("/reset-password/REDACTED"))
     );
+    let has_summary_line = request["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|event| event["name"].as_str())
+        .any(|name| name.starts_with("GET /reset-password/REDACTED 500 "));
+    assert!(has_summary_line, "{request:#?}");
 
     let line = log(logs, "the reset page broke");
+    let trace = spans
+        .iter()
+        .filter(|span| span["traceId"] == request["traceId"]);
 
-    for item in [failed, request, line] {
+    for item in [failed, line].into_iter().chain(trace) {
         let text = item.to_string();
         for secret in [RESET_TOKEN, "taylor", "laravel.com"] {
             assert!(!text.contains(secret), "{secret} in {item:#?}");
