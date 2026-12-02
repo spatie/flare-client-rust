@@ -87,7 +87,7 @@
 //!
 //! # Privacy
 //!
-//! The provider follows the rules of Laravel for the data that leaves the app:
+//! The provider keeps these kinds of private data out of Flare:
 //!
 //! - The layer ignores the log lines of Laravel that show the content of a
 //!   message, like the preview of the `log` mailer and the `log` SMS sender.
@@ -95,12 +95,24 @@
 //! - The layer ignores the statement lines of sqlx (target `sqlx::query`),
 //!   because these lines quote the SQL with its values. The query spans of
 //!   Laravel already carry the SQL without the values.
-//! - On a route with a `token` parameter, like `/reset-password/{token}`, the
-//!   provider redacts the token in the path and the value of the `email` query
-//!   parameter. This happens in the report, the request span and the entry point,
-//!   as soon as Laravel knows the route.
+//! - The layer ignores the summary line that Laravel logs at the end of each
+//!   request, like `GET /orders 200 3ms`. The line quotes the raw path, which can
+//!   hold a reset token. The request span already has the method, the route and
+//!   the status.
+//! - On a route with a `token` parameter, like `/reset-password/{token}` or
+//!   `/reset/t-{token}`, the provider redacts the path segment of the token. The
+//!   provider also redacts the value of the `email` query parameter. This happens
+//!   in the report, the request span and the entry point, as soon as Laravel
+//!   knows the route. The provider also redacts the path in the names of the
+//!   events on the request span.
 //! - Like every Flare integration, the provider redacts sensitive headers and
 //!   the signatures of signed URLs, like the `signature` of Laravel.
+//!
+//! The provider does not apply every rule of Laravel. Laravel sends only a fixed
+//! list of fields of its own log lines to its spans. Laravel sends no log lines
+//! of libraries. The Flare layer keeps every field of the other log lines of
+//! Laravel, and keeps the log lines of other libraries. These lines become
+//! breadcrumbs, and logs when `FLARE_SEND_LOGS` is on.
 //!
 //! # Context and filtering
 //!

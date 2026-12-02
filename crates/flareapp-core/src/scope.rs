@@ -5,6 +5,12 @@
 //! adds a scope for one piece of work on the current thread. A report merges the
 //! app-wide scope with the scopes of its thread.
 //!
+//! Some Flare integrations keep a scope for each piece of work of a framework,
+//! like each request or job of Laravel for Rust. Inside such a piece of work,
+//! [`configure_scope`], glows and log breadcrumbs go to the scope of that piece
+//! of work, and not to the app-wide scope. A report then merges the app-wide
+//! scope, the scope of the piece of work and the scopes of its thread.
+//!
 //! The Flare client never holds a lock while your code runs. So a closure that
 //! you pass to these functions can call the Flare client without a deadlock.
 
@@ -30,7 +36,8 @@ const MAX_GLOWS: usize = 30;
 const MAX_BREADCRUMBS: usize = 100;
 
 /// The app-wide scope. [`configure_scope`] changes this scope outside a nested
-/// scope, and every report on every thread gets it.
+/// scope and outside a piece of work of a [`ScopeSource`]. Every report on every
+/// thread gets the app-wide scope.
 static GLOBAL: RwLock<Scope> = RwLock::new(Scope::empty());
 
 thread_local! {
@@ -248,8 +255,10 @@ fn clone_entries(map: &BTreeMap<String, Value>) -> impl Iterator<Item = (String,
 
 /// Changes the current scope.
 ///
-/// Outside [`with_scope`], this changes the app-wide scope. Inside `with_scope`,
-/// it changes the scope of that piece of work.
+/// Inside [`with_scope`], this function changes the scope of that piece of work.
+/// Inside a request or a job of a framework that keeps a scope for each piece of
+/// work, like Laravel for Rust, this function changes the scope of that request
+/// or job. Everywhere else, this function changes the app-wide scope.
 ///
 /// Two calls that change the app-wide scope at the same time keep the changes of
 /// both calls. When both calls change the same field or key, the call that ends
