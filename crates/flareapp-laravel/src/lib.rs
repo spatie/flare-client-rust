@@ -83,6 +83,16 @@
 //!   `app --no-interaction posts:publish`, so that command gets the arguments of
 //!   the new process. A command that runs inside another span of the same
 //!   process, like a command that a test runs, does not get the arguments.
+//! - The trace of a request shows the phases of the request as child spans of
+//!   the request span, like the PHP client of Flare: `Global Middleware (before)`,
+//!   `Routing`, `Middleware (before)` and `Response`. Laravel has no events for
+//!   these phases, so middleware of the provider record the time at the border
+//!   of each phase. The handler has no span of its own. The middleware of a
+//!   single route counts as handler time. A route outside the `web` and `api`
+//!   groups only gets the spans `Global Middleware (before)` and `Response`. The
+//!   phase spans are close, but not exact: the app adds the middleware of
+//!   `with_middleware` after the provider, so that middleware can count in the
+//!   phase next to its own phase.
 //! - The provider adds the Flare `tracing` layer to the logger of Laravel. The
 //!   layer keeps breadcrumbs for reports. Logs go to Flare only with
 //!   `FLARE_SEND_LOGS`, like `FLARE_SEND_LOGS=info`, or the `send_logs` setting of

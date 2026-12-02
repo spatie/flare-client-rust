@@ -16,8 +16,6 @@
 //! `with_middleware` after the provider, so that middleware can count in the
 //! phase next to its own phase. A route outside the `web` and `api` groups has no
 //! span for the routing and the group middleware.
-//!
-//! The phase spans are off for now. See [`PHASE_SPANS`].
 
 use laravel::http::{Middleware, MiddlewareConfig, MiddlewareGroup, Next, Request, Response};
 use opentelemetry::trace::TraceContextExt as _;
@@ -25,17 +23,13 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use flareapp_otlp::{AnyValue, KeyValue, Span, SpanId, SpanKind, now_unix_nanos};
 
-/// Turns the phase spans on or off. The phase spans stay off until the Flare
-/// backend knows their span types, like `laravel_otel_routing`.
+/// Turns the phase spans on or off. The Flare backend knows the span types of
+/// the phase spans, like `laravel_otel_routing`, so the phase spans are on.
 ///
 /// While the phase spans are off, the provider does not add [`PhaseMiddleware`].
 /// So the request span gets no times, and the app does no work for the phases.
 /// The span processor also does not call [`phase_spans`].
-///
-/// To turn the phase spans on, set this constant to `true`. Then call
-/// `assert_phases` again in `tests/app.rs`, and describe the phase spans in the
-/// crate docs.
-pub(crate) const PHASE_SPANS: bool = false;
+pub(crate) const PHASE_SPANS: bool = true;
 
 /// The target of the request spans of Laravel.
 const REQUEST_TARGET: &str = "laravel::request";
