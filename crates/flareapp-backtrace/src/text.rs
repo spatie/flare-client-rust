@@ -96,7 +96,8 @@ struct TextSymbol {
 ///
 /// A relative path becomes a full path inside `current_dir`. See [`full_path`].
 /// The function names of the full format lose the parts that the short format
-/// does not have. See [`short_name`].
+/// does not have. See [`short_name`]. The line at address 0 that ends a stack
+/// trace on Linux is left out, as the native capture does.
 fn parse_std_backtrace(text: &str, current_dir: Option<&Path>) -> Vec<TextSymbol> {
     let mut symbols: Vec<TextSymbol> = Vec::new();
 
@@ -119,6 +120,7 @@ fn parse_std_backtrace(text: &str, current_dir: Option<&Path>) -> Vec<TextSymbol
             });
         }
     }
+    symbols.retain(|symbol| symbol.address != Some(0));
     remove_shared_addresses(&mut symbols);
 
     symbols
@@ -453,6 +455,19 @@ mod tests {
 
         assert_eq!(frames[0].file, "<unknown>");
         assert_eq!(frames[0].instruction_addr, Some(0x1_0222_acd4));
+    }
+
+    #[test]
+    fn the_line_at_address_zero_is_left_out() {
+        let backtrace = Box::new(text_backtrace(
+            "  22:     0xaaaabe508930 - my_app::main\n  23:                0x0 - <unknown>\n",
+            None,
+        ));
+
+        let frames = backtrace.resolve(&located_frame("src/main.rs", 1)).frames;
+
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].instruction_addr, Some(0xaaaa_be50_8930));
     }
 
     #[test]
