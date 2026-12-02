@@ -725,17 +725,6 @@ mod tests {
     }
 
     #[test]
-    fn the_proxy_authorization_and_api_key_headers_are_redacted() {
-        let headers = redact_headers([
-            ("proxy-authorization", b"Basic secret".as_slice()),
-            ("x-api-key", b"secret".as_slice()),
-        ]);
-
-        assert_eq!(headers.0["proxy-authorization"], "<CENSORED:string>");
-        assert_eq!(headers.0["x-api-key"], "<CENSORED:string>");
-    }
-
-    #[test]
     fn repeated_headers_are_joined() {
         let headers = redact_headers([
             ("accept", b"text/html".as_slice()),

@@ -15,11 +15,12 @@ use std::sync::{Mutex, PoisonError};
 
 use tracing::span::{Attributes, Id};
 use tracing::{Metadata, Subscriber};
-use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Context, Layer};
-use tracing_subscriber::registry::{LookupSpan, SpanRef};
+use tracing_subscriber::registry::LookupSpan;
 
 use flareapp_core::{ChangeScope, ReadScope, Scope, ScopeSource};
+
+use crate::registry_span::with_registry_span;
 
 /// The target and the name of each work span of Laravel.
 const WORK_SPANS: [(&str, &str); 7] = [
@@ -54,7 +55,7 @@ where
         if is_work_span(attributes.metadata())
             && let Some(span) = context.span(id)
         {
-            span.extensions_mut().insert(WorkScope::default());
+            span.extensions_mut().replace(WorkScope::default());
         }
     }
 }
@@ -70,7 +71,7 @@ fn is_work_span(metadata: &Metadata<'_>) -> bool {
 /// Runs `change` on the scope of the innermost work span around the current
 /// span. Does not run `change` outside a work span.
 fn change_innermost(change: &mut ChangeScope<'_>) {
-    with_current_span(|span| {
+    with_registry_span(&tracing::Span::current(), |span| {
         for span in span.scope() {
             let extensions = span.extensions();
             if let Some(work) = extensions.get::<WorkScope>() {
@@ -85,24 +86,11 @@ fn change_innermost(change: &mut ChangeScope<'_>) {
 /// Runs `read` on the scope of each work span around the current span, the
 /// outermost work span first.
 fn read_from_the_root(read: &mut ReadScope<'_>) {
-    with_current_span(|span| {
+    with_registry_span(&tracing::Span::current(), |span| {
         for span in span.scope().from_root() {
             if let Some(work) = span.extensions().get::<WorkScope>() {
                 read(&work.0.lock().unwrap_or_else(PoisonError::into_inner));
             }
-        }
-    });
-}
-
-/// Runs `f` with the registry entry of the current span. Does nothing outside a
-/// span, or when the subscriber has no `Registry`.
-fn with_current_span<F: FnOnce(SpanRef<'_, Registry>)>(f: F) {
-    tracing::Span::current().with_subscriber(|(id, dispatch)| {
-        if let Some(span) = dispatch
-            .downcast_ref::<Registry>()
-            .and_then(|registry| registry.span(id))
-        {
-            f(span);
         }
     });
 }

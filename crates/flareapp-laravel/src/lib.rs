@@ -186,6 +186,7 @@ mod config;
 mod content_lines;
 mod phases;
 mod redact;
+mod registry_span;
 mod report;
 mod request;
 mod request_lines;

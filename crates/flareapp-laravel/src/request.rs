@@ -18,13 +18,13 @@ use tracing::Subscriber;
 use tracing::field::{Field, Visit};
 use tracing::span::{Id, Record};
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
-use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_core::{EntryFields, Report, SpanEntryPoint};
 use flareapp_web::RequestDetails;
 
+use crate::registry_span::with_registry_span;
 use crate::{FRAMEWORK, redact};
 
 /// The request data of one request, stored on the `tracing` span of the request.
@@ -157,13 +157,8 @@ fn record(request: &Request) {
     let span = tracing::Span::current();
     set_span_attributes(&span, &attributes);
     add_entry_fields(&span, &attributes);
-    span.with_subscriber(|(id, dispatch)| {
-        if let Some(span) = dispatch
-            .downcast_ref::<Registry>()
-            .and_then(|registry| registry.span(id))
-        {
-            span.extensions_mut().replace(RequestData(attributes));
-        }
+    with_registry_span(&span, |span| {
+        span.extensions_mut().replace(RequestData(attributes));
     });
 }
 
@@ -230,17 +225,14 @@ fn set_span_attributes(span: &tracing::Span, attributes: &[(&'static str, Value)
 /// Adds the request data of the current request to `report`. Does nothing outside
 /// a request.
 pub(crate) fn add_request_data(report: &mut Report) {
-    let attributes = tracing::Span::current()
-        .with_subscriber(|(id, dispatch)| {
-            let registry = dispatch.downcast_ref::<Registry>()?;
-
-            registry.span(id)?.scope().find_map(|span| {
-                span.extensions()
-                    .get::<RequestData>()
-                    .map(|data| data.0.clone())
-            })
+    let attributes = with_registry_span(&tracing::Span::current(), |span| {
+        span.scope().find_map(|span| {
+            span.extensions()
+                .get::<RequestData>()
+                .map(|data| data.0.clone())
         })
-        .flatten();
+    })
+    .flatten();
 
     for (key, value) in attributes.into_iter().flatten() {
         report.set_attribute(key, value);
