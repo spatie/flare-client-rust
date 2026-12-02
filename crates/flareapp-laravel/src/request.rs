@@ -8,22 +8,110 @@
 //! span of the request, where the reporter finds them. The middleware also gives
 //! the entry point of the request the full URL and the framework.
 
+use std::fmt;
+
 use laravel::http::{Middleware, Next, Request, Response};
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::{Array, StringValue, Value as OtelValue};
 use serde_json::Value;
+use tracing::Subscriber;
+use tracing::field::{Field, Visit};
+use tracing::span::{Id, Record};
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
-use tracing_subscriber::Registry;
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::layer::{Context, Layer};
+use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::Report;
+use flareapp_core::{EntryFields, Report, SpanEntryPoint};
 use flareapp_web::RequestDetails;
 
-use crate::FRAMEWORK;
+use crate::registry_span::with_registry_span;
+use crate::{FRAMEWORK, redact};
 
 /// The request data of one request, stored on the `tracing` span of the request.
 #[derive(Debug)]
 struct RequestData(Vec<(&'static str, Value)>);
+
+/// A `tracing` layer that redacts the secrets in the URL of a request, when
+/// Laravel records the route of the request.
+///
+/// The global middleware runs before the routing, so the middleware cannot know
+/// which segment of the path is a secret. Laravel records `http.route` on the
+/// span of the request during the routing. The layer then redacts the request
+/// data and the entry point that the middleware stored. See [`redact`].
+#[derive(Debug)]
+pub(crate) struct RouteRedactionLayer;
+
+impl<S> Layer<S> for RouteRedactionLayer
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
+        let mut route = RouteVisitor(None);
+        values.record(&mut route);
+        let Some(route) = route.0.filter(|route| redact::has_secret(route)) else {
+            return;
+        };
+        if let Some(span) = ctx.span(id) {
+            redact_span(&span, &route);
+        }
+    }
+}
+
+/// Reads the value of the field `http.route`.
+struct RouteVisitor(Option<String>);
+
+impl Visit for RouteVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "http.route" {
+            self.0 = Some(value.to_owned());
+        }
+    }
+
+    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+}
+
+/// Redacts the URL in the request data and in the entry point of `span`, for the
+/// route `route`.
+fn redact_span<S>(span: &SpanRef<'_, S>, route: &str)
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    let mut redacted = EntryFields::default();
+    {
+        let mut extensions = span.extensions_mut();
+        let Some(data) = extensions.get_mut::<RequestData>() else {
+            return;
+        };
+        for (key, value) in &mut data.0 {
+            let Value::String(text) = value else {
+                continue;
+            };
+            match *key {
+                "url.path" => *text = redact::redact_path(route, text),
+                "url.query" => *text = redact::redact_query(route, text),
+                "url.full" => *text = redact::redact_url(route, text),
+                _ => continue,
+            }
+            if matches!(*key, "url.path" | "url.full") {
+                redacted.set(key, || text.clone());
+            }
+        }
+    }
+
+    let mut extensions = span.extensions_mut();
+    let Some(fields) = extensions.get_mut::<EntryFields>() else {
+        return;
+    };
+    fields.merge(redacted);
+    match fields.entry_point() {
+        Some(entry_point) => {
+            extensions.replace(SpanEntryPoint(entry_point));
+        }
+        None => {
+            extensions.remove::<SpanEntryPoint>();
+        }
+    }
+}
 
 /// A global middleware that adds the details of each request to its span and to
 /// its error reports.
@@ -69,13 +157,8 @@ fn record(request: &Request) {
     let span = tracing::Span::current();
     set_span_attributes(&span, &attributes);
     add_entry_fields(&span, &attributes);
-    span.with_subscriber(|(id, dispatch)| {
-        if let Some(span) = dispatch
-            .downcast_ref::<Registry>()
-            .and_then(|registry| registry.span(id))
-        {
-            span.extensions_mut().replace(RequestData(attributes));
-        }
+    with_registry_span(&span, |span| {
+        span.extensions_mut().replace(RequestData(attributes));
     });
 }
 
@@ -142,17 +225,14 @@ fn set_span_attributes(span: &tracing::Span, attributes: &[(&'static str, Value)
 /// Adds the request data of the current request to `report`. Does nothing outside
 /// a request.
 pub(crate) fn add_request_data(report: &mut Report) {
-    let attributes = tracing::Span::current()
-        .with_subscriber(|(id, dispatch)| {
-            let registry = dispatch.downcast_ref::<Registry>()?;
-
-            registry.span(id)?.scope().find_map(|span| {
-                span.extensions()
-                    .get::<RequestData>()
-                    .map(|data| data.0.clone())
-            })
+    let attributes = with_registry_span(&tracing::Span::current(), |span| {
+        span.scope().find_map(|span| {
+            span.extensions()
+                .get::<RequestData>()
+                .map(|data| data.0.clone())
         })
-        .flatten();
+    })
+    .flatten();
 
     for (key, value) in attributes.into_iter().flatten() {
         report.set_attribute(key, value);

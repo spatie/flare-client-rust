@@ -79,6 +79,10 @@ fn report<'a>(reports: &'a [Value], message: &str) -> &'a Value {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the file has one test, because the logger sets the subscriber of the process"
+)]
 async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     let transport = FakeTransport::default();
     let config = Config::new()
@@ -97,17 +101,20 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
             ("APP_ENV", "staging"),
             // The `Flare` section reads this variable, and wins over `APP_ENV`.
             ("FLARE_ENVIRONMENT", "qa"),
-            ("LOG_LEVEL", "warn"),
+            // Outside `local`, Laravel logs the summary line of a request at `debug`.
+            // With this level, the line becomes an event on the span of the request.
+            ("LOG_LEVEL", "warn,laravel::request=debug"),
             ("DB_CONNECTION", "sqlite"),
             ("DATABASE_URL", "sqlite::memory:"),
             // The job of `/dispatch` runs right away, in the request.
             ("QUEUE_CONNECTION", "sync"),
+            ("MAIL_MAILER", "log"),
         ]))
         .with_providers(|providers| {
             providers.add(FlareServiceProvider::new(config));
         })
         .with_config(|config, _| {
-            config.section_mut::<Flare>().send_logs = Some(tracing::Level::ERROR);
+            config.section_mut::<Flare>().send_logs = Some(tracing::Level::WARN);
         })
         .with_errors(|errors, _| {
             errors.dont_report::<std::fmt::Error>();
@@ -118,6 +125,13 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
                     laravel::context::add("tenant", "acme");
                     laravel::context::add_hidden("token", "private-context-token");
                     tokio::task::yield_now().await;
+                    tracing::warn!(
+                        target: "sqlx::query",
+                        summary = "SELECT * FROM users",
+                        db.statement = "\nSELECT * FROM users WHERE email = 'ann@example.com'\n",
+                        elapsed_secs = 2.5,
+                        "slow statement"
+                    );
 
                     Err::<String, _>(laravel::Error::msg("the refund gateway timed out"))
                 });
@@ -134,6 +148,21 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
                     Err::<String, _>(laravel::Error::msg("discard this report"))
                 });
                 route.get("/panic", broken_card_reader);
+                route.get("/mail", async || {
+                    laravel::mail::to("jane@example.com")
+                        .send(
+                            laravel::mail::Message::new()
+                                .subject("Reset your password")
+                                .text("Open https://example.com/reset/s3cret-token"),
+                        )
+                        .await?;
+                    tracing::info!(to = "an app line", "the app line stays");
+
+                    Err::<String, _>(laravel::Error::msg("the mail page broke"))
+                });
+                route.get("/reset-password/{token}", async || {
+                    Err::<String, _>(laravel::Error::msg("the reset page broke"))
+                });
                 route.get("/answer", async || {
                     let rows = laravel::db::query!("SELECT 42 AS answer").select().await?;
 
@@ -170,6 +199,12 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
         .assert_nothing_reported();
     app.get("/discard").await.assert_status(500);
     app.get("/panic").await.assert_status(500);
+    app.get("/mail").await.assert_status(500);
+    app.get(format!(
+        "/reset-password/{RESET_TOKEN}?email=taylor%40laravel.com"
+    ))
+    .await
+    .assert_status(500);
     app.get("/answer").await.assert_ok();
     app.get("/api/orders").await.assert_ok();
     app.get("/api/dispatch").await.assert_ok();
@@ -180,16 +215,69 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     flareapp_core::flush(Duration::from_secs(2));
 
     let reports = transport.bodies("/v1/errors");
-    // `send_logs` of the section sends the error lines.
+    // `send_logs` of the section sends the lines at warn and above.
     let logs = transport.log_records();
     assert_reports(&reports);
+    assert_no_sql_literal(&reports, &logs);
     assert_entry_points(&reports, &logs);
+    assert_no_mail_content(&reports, &logs);
     assert_spans(&transport.spans());
     assert_scopes(&transport.bodies("/v1/traces"));
     assert_no_phases(&transport.spans());
+    assert_reset_link_is_redacted(&reports, &logs, &transport.spans());
 
     drop(app);
     assert!(flareapp_core::active_client().is_none());
+}
+
+/// The token of the password reset request in the test.
+const RESET_TOKEN: &str = "4Fq9ZxLmK2pT";
+
+/// Checks that the report, the log line, the spans and the entry point of the password reset
+/// request hold neither the token nor the email address. The check covers each span of the trace
+/// of the request, with the names of the events.
+fn assert_reset_link_is_redacted(reports: &[Value], logs: &[Value], spans: &[Value]) {
+    let failed = report(reports, "the reset page broke");
+    let url = "http://localhost/reset-password/REDACTED?email=REDACTED";
+    assert_eq!(failed["attributes"]["url.full"], url, "{failed:#?}");
+    assert_eq!(
+        failed["attributes"]["url.path"], "/reset-password/REDACTED",
+        "{failed:#?}"
+    );
+    assert_eq!(
+        entry_point_attribute(failed, "flare.entry_point.value"),
+        Some(url),
+        "{failed:#?}"
+    );
+
+    let request = span_named(spans, "GET /reset-password/{token}");
+    assert_eq!(
+        json_attribute(request, "url.full"),
+        Some(&string_value(url))
+    );
+    assert_eq!(
+        json_attribute(request, "url.path"),
+        Some(&string_value("/reset-password/REDACTED"))
+    );
+    let has_summary_line = request["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|event| event["name"].as_str())
+        .any(|name| name.starts_with("GET /reset-password/REDACTED 500 "));
+    assert!(has_summary_line, "{request:#?}");
+
+    let line = log(logs, "the reset page broke");
+    let trace = spans
+        .iter()
+        .filter(|span| span["traceId"] == request["traceId"]);
+
+    for item in [failed, line].into_iter().chain(trace) {
+        let text = item.to_string();
+        for secret in [RESET_TOKEN, "taylor", "laravel.com"] {
+            assert!(!text.contains(secret), "{secret} in {item:#?}");
+        }
+    }
 }
 
 #[test]
@@ -238,7 +326,7 @@ fn stack_traces_are_on() -> bool {
 /// Checks the reports of the failed request, the call of `laravel::report()`
 /// and the panic. The command and the job call `laravel::report()` too.
 fn assert_reports(reports: &[Value]) {
-    assert_eq!(reports.len(), 6, "{reports:#?}");
+    assert_eq!(reports.len(), 8, "{reports:#?}");
 
     for report in reports {
         assert_eq!(report["attributes"]["app.reviewed"], true, "{report:#?}");
@@ -368,6 +456,30 @@ fn assert_entry_points(reports: &[Value], logs: &[Value]) {
     let is_process = |identifier: &str| !identifier.is_empty();
     assert_entry_point(report(reports, "a row has no price"), "cli", is_process);
     assert_entry_point(log(logs, "the import skipped a row"), "cli", is_process);
+}
+
+/// Checks that the `log` mailer sent no part of its email to Flare, in the
+/// breadcrumbs of the report or in the log records.
+fn assert_no_mail_content(reports: &[Value], logs: &[Value]) {
+    let failed = report(reports, "the mail page broke");
+    let breadcrumbs = failed["events"].to_string();
+    assert!(breadcrumbs.contains("the app line stays"), "{failed:#?}");
+
+    // Each request has a scope of its own, so a later report has none of the
+    // breadcrumbs of this request.
+    let later = report(reports, "the reset page broke")["events"].to_string();
+    assert!(!later.contains("the app line stays"), "{later}");
+    assert!(!later.contains("the refund gateway timed out"), "{later}");
+
+    let everything = format!("{reports:?}{logs:?}");
+    for text in [
+        "Reset your password",
+        "s3cret-token",
+        "jane@example.com",
+        "Mail logged",
+    ] {
+        assert!(!everything.contains(text), "{text} reached Flare");
+    }
 }
 
 /// The attributes that the Flare client does not add to the spans of Laravel,
@@ -617,4 +729,13 @@ fn assert_phases(spans: &[Value], bodies: &[Value]) {
         orders.and_then(|body| scope_of(body, "Routing")),
         Some("flareapp")
     );
+}
+
+/// Checks that the slow statement line of sqlx, with its literal, reached
+/// neither the breadcrumbs of the reports nor the logs.
+fn assert_no_sql_literal(reports: &[Value], logs: &[Value]) {
+    let literal = "ann@example.com";
+    assert!(!Value::from(reports).to_string().contains(literal));
+    assert!(!Value::from(logs).to_string().contains(literal));
+    assert!(!Value::from(logs).to_string().contains("slow statement"));
 }

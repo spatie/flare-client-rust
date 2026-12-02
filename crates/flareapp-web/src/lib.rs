@@ -4,8 +4,9 @@
 //! `flareapp-tower` and `flareapp-actix` use this crate, so both send the same
 //! attributes. Apps do not need this crate.
 //!
-//! This crate redacts sensitive headers: `Authorization`, `Cookie`, `Set-Cookie`,
-//! `API-KEY`, `X-CSRF-TOKEN` and `X-XSRF-TOKEN`. When
+//! This crate redacts sensitive headers: `Authorization`, `Proxy-Authorization`,
+//! `Cookie`, `Set-Cookie`, `API-KEY`, `X-API-KEY`, `X-CSRF-TOKEN` and
+//! `X-XSRF-TOKEN`. When
 //! [`Config::censor_client_ips`](flareapp_core::Config::censor_client_ips) is on,
 //! this crate also redacts the headers that hold the IP address of the client,
 //! like `X-Forwarded-For`.
@@ -31,9 +32,11 @@ use flareapp_tracing::SpanExt;
 /// the Flare PHP client.
 const REDACTED_HEADERS: &[&str] = &[
     "authorization",
+    "proxy-authorization",
     "cookie",
     "set-cookie",
     "api-key",
+    "x-api-key",
     "x-csrf-token",
     "x-xsrf-token",
 ];
@@ -52,7 +55,9 @@ const CLIENT_IP_HEADERS: &[&str] = &[
 ];
 
 /// URL parameters whose values are redacted: the signatures and credentials of
-/// signed URLs, like the presigned URLs of S3. OpenTelemetry defines this list.
+/// signed URLs, like the presigned URLs of S3. OpenTelemetry defines the names.
+/// The match ignores ASCII letter case, because Laravel for Rust signs URLs with
+/// a lowercase `signature` parameter.
 const REDACTED_QUERY_KEYS: &[&str] = &[
     "X-Amz-Signature",
     "X-Amz-Credential",
@@ -647,14 +652,13 @@ fn redact_user_info(start: &str) -> String {
 }
 
 /// Returns `query`, a query string without the `?`, with the values of signed URL
-/// parameters replaced by `REDACTED`. Parameter names are case-sensitive, as
-/// OpenTelemetry asks.
+/// parameters replaced by `REDACTED`. Parameter names ignore ASCII letter case.
 ///
 /// # Examples
 ///
 /// ```
 /// assert_eq!(flareapp_web::redact_query("sig=abc&page=2"), "sig=REDACTED&page=2");
-/// assert_eq!(flareapp_web::redact_query("SIG=abc&page=2"), "SIG=abc&page=2");
+/// assert_eq!(flareapp_web::redact_query("SIG=abc&page=2"), "SIG=REDACTED&page=2");
 /// ```
 pub fn redact_query(query: &str) -> String {
     let has_signed_parameter = query
@@ -679,7 +683,10 @@ pub fn redact_query(query: &str) -> String {
 fn signed_key(parameter: &str) -> Option<&str> {
     let (key, _) = parameter.split_once('=')?;
 
-    REDACTED_QUERY_KEYS.contains(&key).then_some(key)
+    REDACTED_QUERY_KEYS
+        .iter()
+        .any(|redacted| redacted.eq_ignore_ascii_case(key))
+        .then_some(key)
 }
 
 #[cfg(test)]
@@ -706,6 +713,15 @@ mod tests {
         let headers = redact_headers([("authorization", b"Bearer secret".as_slice())]);
 
         assert_eq!(headers.0["authorization"], "<CENSORED:string>");
+    }
+
+    #[test]
+    fn every_sensitive_header_is_redacted() {
+        for name in REDACTED_HEADERS {
+            let headers = redact_headers([(*name, b"secret".as_slice())]);
+
+            assert_eq!(headers.0[*name], "<CENSORED:string>", "{name}");
+        }
     }
 
     #[test]
@@ -821,10 +837,22 @@ mod tests {
     }
 
     #[test]
-    fn parameter_names_match_exactly() {
+    fn parameter_names_ignore_letter_case() {
         assert_eq!(
-            redact_query("signature=abc&SIG=def"),
-            "signature=abc&SIG=def"
+            redact_query("signature=abc&SIG=def&Sig=ghi&X-AMZ-signature=jkl"),
+            "signature=REDACTED&SIG=REDACTED&Sig=REDACTED&X-AMZ-signature=REDACTED"
+        );
+    }
+
+    #[test]
+    fn laravel_signed_urls_keep_expires_and_redact_signature() {
+        assert_eq!(
+            redact_url("https://shop.test/unsubscribe/7?expires=1767225600&signature=9f8e"),
+            "https://shop.test/unsubscribe/7?expires=1767225600&signature=REDACTED"
+        );
+        assert_eq!(
+            redact_query("expires=1767225600&SIGNATURE=9f8e"),
+            "expires=1767225600&SIGNATURE=REDACTED"
         );
     }
 

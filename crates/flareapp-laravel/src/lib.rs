@@ -81,6 +81,38 @@
 //! - A middleware adds the URL, the server address and port, the redacted
 //!   headers, the client IP address and the user agent to reports and to the span
 //!   of the request.
+//! - Each request, command, job, scheduled task, tick and workflow gets a Flare
+//!   scope of its own. So a report only has the breadcrumbs and the glows of its
+//!   own piece of work, and never the data of another request.
+//!
+//! # Privacy
+//!
+//! The provider keeps these kinds of private data out of Flare:
+//!
+//! - The layer ignores the log lines of Laravel that show the content of a
+//!   message, like the preview of the `log` mailer and the `log` SMS sender.
+//!   Laravel keeps these lines out of its own spans too.
+//! - The layer ignores the statement lines of sqlx (target `sqlx::query`),
+//!   because these lines quote the SQL with its values. The query spans of
+//!   Laravel already carry the SQL without the values.
+//! - The layer ignores the summary line that Laravel logs at the end of each
+//!   request, like `GET /orders 200 3ms`. The line quotes the raw path, which can
+//!   hold a reset token. The request span already has the method, the route and
+//!   the status.
+//! - On a route with a `token` parameter, like `/reset-password/{token}` or
+//!   `/reset/t-{token}`, the provider redacts the path segment of the token. The
+//!   provider also redacts the value of the `email` query parameter. This happens
+//!   in the report, the request span and the entry point, as soon as Laravel
+//!   knows the route. The provider also redacts the path in the names of the
+//!   events on the request span.
+//! - Like every Flare integration, the provider redacts sensitive headers and
+//!   the signatures of signed URLs, like the `signature` of Laravel.
+//!
+//! The provider does not apply every rule of Laravel. Laravel sends only a fixed
+//! list of fields of its own log lines to its spans. Laravel sends no log lines
+//! of libraries. The Flare layer keeps every field of the other log lines of
+//! Laravel, and keeps the log lines of other libraries. These lines become
+//! breadcrumbs, and logs when `FLARE_SEND_LOGS` is on.
 //!
 //! # Context and filtering
 //!
@@ -145,13 +177,22 @@
 //! - The provider replaces the OTLP exporter of Laravel, which the `OTEL_*`
 //!   variables configure. Flare gets the spans instead.
 //! - Reports do not have the user yet.
+//! - An error that the app reports before the routing, like in a global
+//!   middleware after the middleware of the provider, still has the token of a
+//!   reset link in its URL, because the route is not known yet.
 
 mod command;
 mod config;
+mod content_lines;
 mod phases;
+mod redact;
+mod registry_span;
 mod report;
 mod request;
+mod request_lines;
 mod spans;
+mod sqlx_lines;
+mod work_scope;
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -160,6 +201,8 @@ use laravel::config::app::Environment;
 use laravel::config::{Config as LaravelConfig, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
+use tracing_subscriber::Layer;
+use tracing_subscriber::filter::filter_fn;
 
 use flareapp_core::{Config, Guard};
 
@@ -245,7 +288,14 @@ impl ServiceProvider for FlareServiceProvider {
         if let Some(level) = section.send_logs {
             layer = layer.send_logs(level);
         }
-        app.logging().layer(layer);
+        app.logging().layer(layer.with_filter(filter_fn(|metadata| {
+            content_lines::allows(metadata)
+                && sqlx_lines::allows(metadata)
+                && request_lines::allows(metadata)
+        })));
+        app.logging().layer(request::RouteRedactionLayer);
+        app.logging().layer(work_scope::WorkScopeLayer);
+        flareapp_core::set_scope_source(work_scope::SOURCE);
         app.logging().tracer_provider(spans::tracer_provider());
         app.errors().report_all(report::report);
         let middleware = app.middleware().append(request::RequestDetailsMiddleware);

@@ -7,7 +7,6 @@ use laravel::http::{Json, StatusCode};
 use laravel::routing::Router;
 use laravel::task;
 use laravel::time::ToSpan;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Registers the routes of the payment provider.
@@ -16,7 +15,8 @@ pub fn routes(route: &mut Router) {
 }
 
 /// A charge of a card, with the amount in cents.
-#[derive(Debug, Deserialize)]
+#[laravel::input]
+#[derive(Debug)]
 struct Charge {
     amount: i64,
     customer: i64,

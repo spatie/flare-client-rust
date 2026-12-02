@@ -38,14 +38,16 @@ struct Product {
 }
 
 /// The body of a checkout: the customer and the products in the cart.
-#[derive(Debug, Deserialize)]
+#[laravel::input]
+#[derive(Debug)]
 struct Checkout {
     customer: i64,
     items: Vec<CartItem>,
 }
 
 /// A product in the cart.
-#[derive(Debug, Deserialize)]
+#[laravel::input]
+#[derive(Debug)]
 struct CartItem {
     product: i64,
     quantity: i64,
