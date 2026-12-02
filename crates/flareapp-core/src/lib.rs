@@ -35,6 +35,8 @@ pub use client::{
     Client, Guard, QueuedReport, StartError, active_client, current, flush, init, is_worker_thread,
     set_report_listener,
 };
+#[doc(hidden)]
+pub use config::DEFAULT_ENDPOINT;
 pub use config::{Config, OtlpProtocol};
 pub use entry_point::EntryPoint;
 #[doc(hidden)]
@@ -53,7 +55,8 @@ pub use report::{
 #[doc(hidden)]
 pub use scope::{ChangeScope, ReadScope, ScopeSource, set_scope_source, with_nested_entry_point};
 pub use scope::{
-    Scope, ScopeFutureExt, User, WithScope, add_log_breadcrumb, configure_scope, glow, with_scope,
+    Scope, ScopeFutureExt, User, WithScope, add_log_breadcrumb, add_query, configure_scope, glow,
+    with_scope,
 };
 #[doc(hidden)]
 pub use source_path::{

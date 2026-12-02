@@ -81,9 +81,9 @@ jobs:
       # Builds with the `rust-version` from Cargo.toml. The playgrounds aren't
       # published, so they have no minimum version.
       - run: cargo hack check --workspace --exclude actix-playground --exclude axum-playground --exclude laravel-playground --exclude pipeline-playground --exclude flareapp --rust-version --all-features --locked
-      # The `laravel` feature of `flareapp` needs Rust 1.99, so the Rust 1.94 build
+      # The `laravel` features of `flareapp` need Rust 1.99, so the Rust 1.94 build
       # of `flareapp` checks the other features one by one.
-      - run: cargo hack check -p flareapp --rust-version --each-feature --exclude-features laravel --locked
+      - run: cargo hack check -p flareapp --rust-version --each-feature --exclude-features laravel,laravel-sqlite,laravel-postgres,laravel-mysql --locked
 
   docs:
     name: Docs

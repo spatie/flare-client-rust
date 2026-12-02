@@ -1,5 +1,5 @@
-//! The scope: the user, context, attributes, entry point, glows and log
-//! breadcrumbs that every report includes.
+//! The scope: the user, context, attributes, entry point, glows, log breadcrumbs
+//! and database queries that every report includes.
 //!
 //! There is one app-wide scope, changed with [`configure_scope`]. [`with_scope`]
 //! adds a scope for one piece of work on the current thread. A report merges the
@@ -20,6 +20,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
 
 use pin_project_lite::pin_project;
 use serde_json::Value;
@@ -34,6 +35,10 @@ const MAX_GLOWS: usize = 30;
 
 /// The most log breadcrumbs a scope keeps, the same as the PHP client.
 const MAX_BREADCRUMBS: usize = 100;
+
+/// The most database queries a scope keeps, the same as the PHP client. Older
+/// queries are dropped first.
+const MAX_QUERIES: usize = 100;
 
 /// The app-wide scope. [`configure_scope`] changes this scope outside a nested
 /// scope and outside a piece of work of a [`ScopeSource`]. Every report on every
@@ -115,8 +120,22 @@ pub(crate) struct Breadcrumb {
     pub(crate) time_unix_nano: u64,
 }
 
-/// The user, context, attributes, entry point, glows and log breadcrumbs that
-/// reports include.
+/// A database query that an integration recorded with [`add_query`], shown on
+/// the timeline of a report.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Query {
+    /// The SQL of the query, with placeholders instead of values.
+    pub(crate) sql: String,
+    /// The other details of the query, like the name of the connection.
+    pub(crate) attributes: Vec<KeyValue>,
+    /// When the query started, in nanoseconds since the Unix epoch.
+    pub(crate) start_time_unix_nano: u64,
+    /// When the query ended, in nanoseconds since the Unix epoch.
+    pub(crate) end_time_unix_nano: u64,
+}
+
+/// The user, context, attributes, entry point, glows, log breadcrumbs and
+/// database queries that reports include.
 ///
 /// Change it with [`configure_scope`], [`with_scope`] or
 /// [`ScopeFutureExt::with_flare_scope`].
@@ -126,6 +145,7 @@ pub struct Scope {
     pub(crate) context: BTreeMap<String, Value>,
     pub(crate) glows: VecDeque<Glow>,
     pub(crate) breadcrumbs: VecDeque<Breadcrumb>,
+    pub(crate) queries: VecDeque<Query>,
     pub(crate) attributes: BTreeMap<String, Value>,
     pub(crate) entry_point: Option<EntryPoint>,
 }
@@ -139,6 +159,7 @@ impl Scope {
             context: BTreeMap::new(),
             glows: VecDeque::new(),
             breadcrumbs: VecDeque::new(),
+            queries: VecDeque::new(),
             attributes: BTreeMap::new(),
             entry_point: None,
         }
@@ -190,21 +211,20 @@ impl Scope {
     }
 
     fn add_breadcrumb(&mut self, breadcrumb: Breadcrumb) {
-        if self.breadcrumbs.len() >= MAX_BREADCRUMBS {
-            self.breadcrumbs.pop_front();
-        }
-        self.breadcrumbs.push_back(breadcrumb);
+        push_bounded(&mut self.breadcrumbs, breadcrumb, MAX_BREADCRUMBS);
     }
 
     fn add_glow(&mut self, glow: Glow) {
-        if self.glows.len() >= MAX_GLOWS {
-            self.glows.pop_front();
-        }
-        self.glows.push_back(glow);
+        push_bounded(&mut self.glows, glow, MAX_GLOWS);
+    }
+
+    fn add_query(&mut self, query: Query) {
+        push_bounded(&mut self.queries, query, MAX_QUERIES);
     }
 
     /// Copies the fields that [`configure_scope`] can change. The copy has no
-    /// glows and breadcrumbs, because `configure_scope` does not change them.
+    /// glows, breadcrumbs and queries, because `configure_scope` does not change
+    /// them.
     fn settings(&self) -> Self {
         Self {
             user: self.user.clone(),
@@ -241,11 +261,23 @@ impl Scope {
         for breadcrumb in &top.breadcrumbs {
             self.add_breadcrumb(breadcrumb.clone());
         }
+        for query in &top.queries {
+            self.add_query(query.clone());
+        }
         self.attributes.extend(clone_entries(&top.attributes));
         if let Some(entry_point) = &top.entry_point {
             self.entry_point = Some(entry_point.clone());
         }
     }
+}
+
+/// Adds `item` to the end of `items`. Drops the oldest item first when `items`
+/// already has `max` items.
+fn push_bounded<T>(items: &mut VecDeque<T>, item: T, max: usize) {
+    if items.len() >= max {
+        items.pop_front();
+    }
+    items.push_back(item);
 }
 
 /// Returns a copy of each entry of `map`, without a copy of the whole map.
@@ -471,6 +503,28 @@ pub fn add_log_breadcrumb<M: Into<String>>(message: M, level: Level, fields: Vec
     };
 
     add_to_current_scope(|scope| scope.add_breadcrumb(breadcrumb));
+}
+
+/// Records a database query in the current scope. The database integrations call
+/// this function right after a query ends. Error reports then show the query on
+/// their timeline, like the PHP client of Flare does.
+///
+/// Flare shows `sql` without changes. So `sql` must have placeholders instead of
+/// values, like `select * from users where id = ?`. `duration` is the time that
+/// the query took. The query ends when this function runs. `attributes` are the
+/// other details of the query, like `code.file.path`. A scope keeps the last 100
+/// queries.
+pub fn add_query<S: Into<String>>(sql: S, duration: Duration, attributes: Vec<KeyValue>) {
+    let end_time_unix_nano = now_unix_nanos();
+    let duration = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+    let query = Query {
+        sql: sql.into(),
+        attributes,
+        start_time_unix_nano: end_time_unix_nano.saturating_sub(duration),
+        end_time_unix_nano,
+    };
+
+    add_to_current_scope(|scope| scope.add_query(query));
 }
 
 /// Runs `add` on the innermost scope of this thread. Without a nested scope, the
@@ -750,6 +804,73 @@ mod tests {
                 .map(|breadcrumb| breadcrumb.message.as_str()),
             Some("5")
         );
+    }
+
+    fn query(sql: &str) -> Query {
+        Query {
+            sql: sql.to_owned(),
+            attributes: Vec::new(),
+            start_time_unix_nano: 0,
+            end_time_unix_nano: 0,
+        }
+    }
+
+    #[test]
+    fn keeps_the_last_hundred_queries() {
+        let mut scope = Scope::default();
+
+        for index in 0..105 {
+            scope.add_query(query(&index.to_string()));
+        }
+
+        assert_eq!(scope.queries.len(), 100);
+        assert_eq!(
+            scope.queries.front().map(|query| query.sql.as_str()),
+            Some("5")
+        );
+    }
+
+    #[test]
+    fn a_query_ends_now_and_starts_its_duration_earlier() {
+        let before = now_unix_nanos();
+        let inside = with_scope(
+            |_| {},
+            || {
+                add_query(
+                    "select * from users where id = ?",
+                    Duration::from_millis(3),
+                    vec![KeyValue::new("laravel.db.connection", "sqlite")],
+                );
+
+                current_scope()
+            },
+        );
+
+        let query = &inside.queries[0];
+        assert_eq!(query.sql, "select * from users where id = ?");
+        assert_eq!(
+            query.attributes,
+            [KeyValue::new("laravel.db.connection", "sqlite")]
+        );
+        assert!(query.end_time_unix_nano >= before);
+        assert_eq!(
+            query.end_time_unix_nano - query.start_time_unix_nano,
+            3_000_000
+        );
+    }
+
+    #[test]
+    fn a_query_longer_than_the_clock_starts_at_zero() {
+        let inside = with_scope(
+            |_| {},
+            || {
+                add_query("select 1", Duration::MAX, Vec::new());
+
+                current_scope()
+            },
+        );
+
+        assert_eq!(inside.queries[0].start_time_unix_nano, 0);
     }
 
     #[test]
@@ -1120,20 +1241,43 @@ mod tests {
     }
 
     #[test]
-    fn glows_and_breadcrumbs_go_to_the_scope_of_the_work() {
+    fn glows_breadcrumbs_and_queries_go_to_the_scope_of_the_work() {
         let work = in_work_scope(|| {
             glow("cart updated", Level::Info, json!({}));
             add_log_breadcrumb("order placed", Level::Info, Vec::new());
+            add_query("select * from carts", Duration::ZERO, Vec::new());
         });
 
         assert_eq!(glow_names(&work), ["cart updated"]);
         assert_eq!(work.breadcrumbs.len(), 1);
+        assert_eq!(work.queries.len(), 1);
         let app = read_app_scope();
         assert!(!glow_names(&app).contains(&"cart updated"));
         assert!(
             !app.breadcrumbs
                 .iter()
                 .any(|breadcrumb| breadcrumb.message == "order placed")
+        );
+        assert!(
+            !app.queries
+                .iter()
+                .any(|query| query.sql == "select * from carts")
+        );
+    }
+
+    #[test]
+    fn a_report_gets_the_queries_of_the_work() {
+        let mut seen = None;
+        in_work_scope(|| {
+            add_query("select * from orders", Duration::ZERO, Vec::new());
+            seen = Some(current_scope());
+        });
+
+        let seen = seen.unwrap_or_default();
+        assert!(
+            seen.queries
+                .iter()
+                .any(|query| query.sql == "select * from orders")
         );
     }
 

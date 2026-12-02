@@ -31,6 +31,9 @@ anyhow = ["backtrace", "dep:flareapp-anyhow", "dep:anyhow"]
 opentelemetry = ["dep:flareapp-opentelemetry"]
 # Needs Rust 1.99, the MSRV of Laravel for Rust.
 laravel = ["tracing", "opentelemetry", "dep:flareapp-laravel"]
+laravel-sqlite = ["laravel", "flareapp-laravel/database-sqlite"]
+laravel-postgres = ["laravel", "flareapp-laravel/database-postgres"]
+laravel-mysql = ["laravel", "flareapp-laravel/database-mysql"]
 host-details = ["flareapp-core/host-details"]
 
 [dependencies]

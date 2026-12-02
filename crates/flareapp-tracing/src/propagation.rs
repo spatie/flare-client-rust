@@ -219,16 +219,45 @@ pub fn add_entry_fields<'a, I>(span: &Span, fields: I)
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
 {
-    let mut added = EntryFields::default();
-    for (key, value) in fields {
-        added.set(key, || value.to_owned());
-    }
-
+    let added = entry_fields_from(fields);
     with_registry_span(span, |span| {
         entry_spans::merge(&span, added);
 
         Some(())
     });
+}
+
+/// Adds values that decide the entry point to `span`, like [`add_entry_fields`].
+/// A span without entry fields gets new entry fields, so a span without
+/// `otel.kind` or `flare.span_type` fields can still get an entry point. Not part
+/// of the public API.
+///
+/// A framework calls this function from its own `tracing` layer, in
+/// `on_new_span`, for a span that the framework knows is a piece of work. For
+/// example, the command span of Laravel for Rust gets `flare.span_type =
+/// "command"` this way. The layer of the framework must come after the Flare
+/// layer, so the Flare layer stores its own fields first.
+#[doc(hidden)]
+pub fn set_entry_fields<'a, S, I>(span: &SpanRef<'_, S>, fields: I)
+where
+    S: tracing::Subscriber + for<'lookup> LookupSpan<'lookup>,
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    entry_spans::merge_or_store(span, entry_fields_from(fields));
+}
+
+/// Reads `(key, value)` pairs into [`EntryFields`]. A key that
+/// [`EntryFields`] does not read is skipped.
+fn entry_fields_from<'a, I>(pairs: I) -> EntryFields
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut fields = EntryFields::default();
+    for (key, value) in pairs {
+        fields.set(key, || value.to_owned());
+    }
+
+    fields
 }
 
 /// Runs `f` with the registry entry of `span`, where the layer keeps its data.

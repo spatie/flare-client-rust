@@ -113,6 +113,22 @@ where
     set_entry_point(&mut extensions, entry_point);
 }
 
+/// Copies the fields that `added` has set over the stored fields of `span`, like
+/// [`merge`]. A span without stored fields gets new fields with the name of the
+/// span and the fields of `added`.
+pub(crate) fn merge_or_store<S>(span: &SpanRef<'_, S>, added: EntryFields)
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    if span.extensions().get::<EntryFields>().is_some() {
+        merge(span, added);
+    } else if !added.is_empty() {
+        let mut fields = EntryFields::new(span.name());
+        fields.merge(added);
+        store(span, fields);
+    }
+}
+
 /// Replaces the stored entry point of a span, or removes it when there is none.
 fn set_entry_point(extensions: &mut ExtensionsMut<'_>, entry_point: Option<EntryPoint>) {
     match entry_point {

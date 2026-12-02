@@ -86,6 +86,9 @@
 //! - `laravel`: adds a service provider for Laravel for Rust, which sends the
 //!   errors, logs and traces of the app. See the `flareapp::laravel` module. Turns
 //!   on `tracing` and `opentelemetry`, and needs Rust 1.99.
+//! - `laravel-sqlite`, `laravel-postgres`, `laravel-mysql`: add the database
+//!   queries of a Laravel request or job to its reports. Turn on `laravel`. Pick
+//!   the feature of the database driver of the app.
 
 mod main_error;
 #[cfg(feature = "ureq")]
