@@ -55,6 +55,10 @@
 //! `exception` event on that span. The `tracing` integration makes no spans of
 //! its own, because two span pipelines send each trace twice.
 //!
+//! An error report also gets the trace and the span of the current
+//! OpenTelemetry span, so Flare links the error to its trace. Flare only shows
+//! that link for a sampled span.
+//!
 //! # Flare attributes
 //!
 //! Each span gets a Flare span type, like `request` or `query`, and the first span

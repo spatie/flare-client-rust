@@ -12,7 +12,7 @@ use tracing::span::Attributes;
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
 use flareapp_core::{
-    EntryPoint, LogLine, MAX_EVENTS, MAX_SPANS_PER_TRACE, finish_span, parse_kind,
+    EntryPoint, LogLine, MAX_EVENTS, MAX_SPANS_PER_TRACE, TraceContext, finish_span, parse_kind,
     sampled_span_flags, set_span_attribute,
 };
 use flareapp_otlp::{
@@ -31,6 +31,43 @@ where
 {
     span.scope()
         .find(|candidate| candidate.extensions().get::<SpanData>().is_some())
+}
+
+/// Returns the trace context of `span`, from the data of `span` or of its closest
+/// parent span with data. Returns `None` when no span has data.
+///
+/// In a sampled trace, a span past [`MAX_SPANS_PER_TRACE`] is not sent. Its trace
+/// context then names the closest parent span that is sent, so Flare links to a
+/// span that it has. When no parent span is sent either, the trace context is
+/// not sampled.
+pub(crate) fn trace_context<S>(span: &SpanRef<'_, S>) -> Option<TraceContext>
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    let mut spans = span.scope();
+    let (closest, is_recording) = spans.find_map(|candidate| {
+        candidate
+            .extensions()
+            .get::<SpanData>()
+            .map(|data| (data.trace_context(), data.is_recording()))
+    })?;
+    if !closest.sampled || is_recording {
+        return Some(closest);
+    }
+
+    let recorded_span_id = spans.find_map(|candidate| {
+        candidate
+            .extensions()
+            .get::<SpanData>()
+            .filter(|data| data.is_recording())
+            .map(|data| data.span_id)
+    });
+
+    Some(TraceContext {
+        span_id: recorded_span_id.unwrap_or(closest.span_id),
+        sampled: recorded_span_id.is_some(),
+        ..closest
+    })
 }
 
 /// The most `flareapp-sqlx` queries a span remembers, see
@@ -218,6 +255,15 @@ impl SpanData {
             recording: records.then(|| {
                 Recording::new(parent.trace_id, span_id, Some(parent.span_id), attributes)
             }),
+        }
+    }
+
+    /// Returns the trace, the id and the sampling decision of this span.
+    fn trace_context(&self) -> TraceContext {
+        TraceContext {
+            trace_id: self.trace_id,
+            span_id: self.span_id,
+            sampled: self.sampled,
         }
     }
 
