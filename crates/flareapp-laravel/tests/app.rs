@@ -285,6 +285,7 @@ async fn sends_the_errors_and_the_traces_of_a_laravel_app() {
     assert_phases(&transport.spans(), &transport.bodies("/v1/traces"));
     assert_reset_link_is_redacted(&reports, &logs, &transport.spans());
     assert_query_events(&reports);
+    assert_trace_links(&reports, &transport.spans());
 
     drop(app);
     assert!(flareapp_core::active_client().is_none());
@@ -494,6 +495,24 @@ fn assert_reports(reports: &[Value]) {
             .is_some_and(|file| file.ends_with("tests/app.rs")),
         "{panic:#?}"
     );
+}
+
+/// Checks that the reports of a request and of a panic link to a span of the
+/// trace of their request, and that the trace is sampled.
+fn assert_trace_links(reports: &[Value], spans: &[Value]) {
+    for (message, route) in [
+        ("the refund gateway timed out", "GET /fail"),
+        ("the card reader broke", "GET /panic"),
+    ] {
+        let report = report(reports, message);
+        let request = span_named(spans, route);
+        assert_eq!(report["traceId"], request["traceId"], "{report:#?}");
+        assert_eq!(report["traceSampled"], true, "{report:#?}");
+        assert!(
+            spans.iter().any(|span| span["spanId"] == report["spanId"]),
+            "{report:#?}"
+        );
+    }
 }
 
 /// Returns the attribute `key` of a report or a log record. A report has its
