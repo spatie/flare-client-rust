@@ -1,0 +1,35 @@
+name: Laravel compatibility
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laravel-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Laravel / ${{ matrix.laravel }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        laravel: ['0.1.0', 'latest']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Select framework version
+        env:
+          LARAVEL_VERSION: ${{ matrix.laravel }}
+        run: |
+          if [ "$LARAVEL_VERSION" = latest ]; then
+            cargo update -p laravel-rust
+          else
+            cargo update -p laravel-rust --precise "$LARAVEL_VERSION"
+          fi
+      - run: cargo test --locked -p flareapp-laravel --all-targets --all-features
+      - run: cargo test --locked -p flareapp-laravel --doc --all-features
