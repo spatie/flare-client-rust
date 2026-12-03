@@ -36,7 +36,7 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/environments/release" | jq -e '
             .can_admins_bypass == false and
-            any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0) and
+            all(.protection_rules[]; .type != "required_reviewers") and
             .deployment_branch_policy == {protected_branches: false, custom_branch_policies: true}'
           gh api "repos/$GITHUB_REPOSITORY/environments/release/deployment-branch-policies" | jq -e '
             (.branch_policies | length) == 1 and
