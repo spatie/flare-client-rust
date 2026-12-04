@@ -92,7 +92,10 @@ OTLP/JSON rules we must follow (strict mode):
   "attributes": { "flat.key": "â€¦" },
   "handled": true,
   "trackingUuid": "uuid-v4",
-  "level": "error"
+  "level": "error",
+  "traceId": "5b8efaf69a4d3c2b1e0f6a7b8c9daebf",
+  "spanId": "051a2b3c4d5e6f70",
+  "traceSampled": true
 }
 ```
 
@@ -100,7 +103,10 @@ OTLP/JSON rules we must follow (strict mode):
 - `applicationPath` is the app's `CARGO_MANIFEST_DIR`, set by `config!()`. Flare uses it to shorten file paths.
 - `events` holds the timeline: glows (`glow`) and recent logs (`log`). These are Flare's generic event types, the same that spans use (section 8).
 - `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
-- **Errors have no trace link.** The backend drops `traceId` and `spanId` on errors. To link an error to a trace, the Flare client adds an `exception` event to the active span (section 8). An unhandled error, like a panic, also marks the span as failed.
+- **Trace link.** A report made inside a trace has the `traceId` and the `spanId` of the active span, in lowercase hex, and `traceSampled`. `traceSampled` is `true` only when the Flare client sends the spans of that trace, and Flare only shows a link to the trace then. In a sampled trace of the `tracing` layer, `spanId` is a span that the Flare client sends: a span past the limit of 1024 spans per trace links to its closest parent span that is sent. A report outside a trace leaves out all three fields.
+  - The client reads the trace when it queues the report, on the thread that made the report. The worker thread encodes the report later, and runs in no span. The OpenTelemetry bridge gives the trace through its `SpanSource`. Without the bridge, the `tracing` layer gives the trace through `set_trace_reader`.
+  - A log line that becomes a report keeps the trace of the line, so an `error!(parent: None, â€¦)` event has no trace link.
+  - The Flare client also adds an `exception` event to the active span (section 8). An unhandled error, like a panic, also marks the span as failed.
 
 **Rules the backend enforces.** Some of these fail *after* a 201 response, so the report is lost without any error:
 
@@ -658,7 +664,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
    - `force_flush` and `shutdown` of the processor call `Client::flush`. Laravel shuts the tracer provider down when the application stops, so Flare also sends its waiting logs and errors at that moment.
    - Log records and `exception` span events get their trace from the current OpenTelemetry span, with `opentelemetry::Context::current()`. Core has a hook for this, `SpanSource`, because without the bridge these ids come from the spans of the `tracing` layer. The processor sets the hook in `set_resource`, which the tracer provider calls when the provider is built with the processor. A processor that no provider uses changes nothing.
    - With a span source, the `tracing` layer makes no spans of its own, because two span pipelines send each trace twice. The layer still sends logs, breadcrumbs and error reports, and still reads the entry points of `tracing` spans.
-   - A report becomes an `exception` event on the current OpenTelemetry span, with the same attributes as in the `tracing` layer. An unhandled report also marks the span as failed. Error reports carry no trace ids yet, because Flare drops them (section 16, question 5).
+   - A report becomes an `exception` event on the current OpenTelemetry span, with the same attributes as in the `tracing` layer. An unhandled report also marks the span as failed. Error reports get their `traceId` and `spanId` from the current OpenTelemetry span too, and `traceSampled` is the sampled flag of that span. A context with only the remote span of an incoming request is not sampled, because the Flare client does not send that span. Log records get the same flags.
    - OpenTelemetry types appear only in `flareapp-opentelemetry`, and in `flareapp` behind the feature `opentelemetry`, like the types of actix-web behind the feature `actix`. A new OpenTelemetry version is only a breaking change for apps that turn the feature on.
    - Tests use the fake transport. They cover whole traces, children that end after the root, late spans, a remote parent, sampling, the time limit, the scopes that Flare maps, and spans that `tracing-opentelemetry` makes.
    - Decisions: the bridge replaces the optional OpenTelemetry exporter of the old "Later" phase. Sentry has the same design: `sentry-opentelemetry` is a span processor next to the `tracing` layer of Sentry.
@@ -736,7 +742,7 @@ The other checks only build a few feature sets. Code behind `#[cfg(feature = "â€
 
 3. Accept string 64-bit integers, omitted default fields, structured log bodies and `severityNumber: 0`.
 4. Accept gzip request bodies.
-5. Link errors to traces: accept `traceId` / `spanId` on `/v1/errors`. They are dropped today.
+5. Link errors to traces: accept `traceId` / `spanId` on `/v1/errors`. **Done.** The backend reads `traceId`, `spanId` and `traceSampled`, and the client sends them (section 4.3).
 6. Later: accept errors as OTLP exception log records. Which endpoint, and what are the frame and cause attributes called?
 7. Read `deployment.environment.name` next to `service.stage`.
 

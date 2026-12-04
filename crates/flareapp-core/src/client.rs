@@ -314,11 +314,12 @@ impl Client {
         Some(id)
     }
 
-    /// Resolves the entry point and adds the current scope. Then runs the
-    /// `before_send` hook. Returns `None` when the `before_send` hook drops the
-    /// report.
+    /// Resolves the entry point and the trace, and adds the current scope. Then
+    /// runs the `before_send` hook. Returns `None` when the `before_send` hook
+    /// drops the report.
     fn prepare_report(&self, mut report: Report) -> Option<Report> {
         report.resolve_entry_point();
+        report.resolve_trace();
         report.attach(
             scope::current_scope(),
             self.application_path.clone(),

@@ -26,6 +26,7 @@ expression: json
   "handled": true,
   "message": "order 7 failed",
   "seenAtUnixNano": "[time]",
+  "spanId": "051a2b3c4d5e6f70",
   "stacktrace": [
     {
       "arguments": null,
@@ -38,5 +39,7 @@ expression: json
       "method": "create"
     }
   ],
+  "traceId": "5b8efaf69a4d3c2b1e0f6a7b8c9daebf",
+  "traceSampled": true,
   "trackingUuid": "[uuid]"
 }
