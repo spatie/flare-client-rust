@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 #[validate(anyone)]
 pub struct NewCharge {
     /// The amount in cents.
-    #[validate(required, min_value(1))]
+    #[validate(required, laravel::validation::Rule::min_value(1))]
     pub amount: i64,
     #[validate(required)]
     pub customer: i64,

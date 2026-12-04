@@ -22,7 +22,7 @@ pub fn configure() -> ApplicationBuilder {
             flare.debug = Some(true);
             flare.send_logs = Some(tracing::Level::INFO);
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(laravel_rust_database_macros::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();

@@ -18,7 +18,7 @@ use crate::models::{Order, Product, User};
 pub struct Checkout {
     #[validate(required, exists(User::id))]
     pub customer: i64,
-    #[validate(bail, required, max_items(10))]
+    #[validate(bail, required, laravel::validation::Rule::max_items(10))]
     pub items: Vec<CartItem>,
 }
 
@@ -27,7 +27,7 @@ pub struct Checkout {
 pub struct CartItem {
     #[validate(required, exists(Product::id))]
     pub product: i64,
-    #[validate(required, min_value(1))]
+    #[validate(required, laravel::validation::Rule::min_value(1))]
     pub quantity: i64,
 }
 
