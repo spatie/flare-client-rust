@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
 
-use flareapp_otlp::{AnyValue, KeyValue, Resource};
+use flareapp_otlp::{AnyValue, KeyValue, Resource, SpanId, TraceId};
 
 use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report, ResolvedReport};
 use crate::entry_point::EntryPoint;
@@ -51,6 +51,17 @@ struct ReportPayload<'a> {
     application_path: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     debug_images: Vec<DebugImagePayload<'a>>,
+    /// The trace of the report. Flare links the error to this trace. The three
+    /// trace fields are left out together when the report happened outside a
+    /// trace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_id: Option<TraceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    span_id: Option<SpanId>,
+    /// `true` when the Flare client sends the spans of the trace. Flare only shows
+    /// a link to the trace when this is `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_sampled: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -100,6 +111,7 @@ impl ResolvedReport {
     /// for example when the context is very large.
     pub(crate) fn encode(&self, resource: &Resource) -> serde_json::Result<Vec<u8>> {
         let report = &self.report;
+        let trace = report.trace.context();
         let mut payload = ReportPayload {
             exception_class: exception_class_or_fallback(&report.exception_class),
             message: Cow::Borrowed(&report.message),
@@ -117,6 +129,9 @@ impl ResolvedReport {
                 .iter()
                 .map(debug_image_payload)
                 .collect(),
+            trace_id: trace.map(|trace| trace.trace_id),
+            span_id: trace.map(|trace| trace.span_id),
+            trace_sampled: trace.map(|trace| trace.sampled),
         };
 
         let body = serde_json::to_vec(&payload)?;
@@ -346,7 +361,8 @@ mod tests {
     use flareapp_otlp::KeyValue;
 
     use super::*;
-    use crate::report::{ResolveFrames, StackTrace};
+    use crate::log_line::TraceContext;
+    use crate::report::{ReportTrace, ResolveFrames, StackTrace};
     use crate::scope::{Breadcrumb, Glow, Query, Scope, User};
     use crate::test_support::{global_entry_point, in_queue_span, serial};
 
@@ -385,9 +401,20 @@ mod tests {
         serde_json::from_slice(&body).unwrap()
     }
 
+    /// Returns the trace context of a sampled trace.
+    fn sampled_trace() -> TraceContext {
+        TraceContext {
+            trace_id: TraceId::from_hex("5b8efaf69a4d3c2b1e0f6a7b8c9daebf").unwrap(),
+            span_id: SpanId::from_hex("051a2b3c4d5e6f70").unwrap(),
+            sampled: true,
+        }
+    }
+
     #[test]
     fn reports_match_the_snapshot() {
-        let mut json = encode(report());
+        let mut report = report();
+        report.trace = ReportTrace::Resolved(Some(sampled_trace()));
+        let mut json = encode(report);
         // These values change on every run.
         for (pointer, placeholder) in [
             ("/seenAtUnixNano", "[time]"),
@@ -421,6 +448,54 @@ mod tests {
         assert_eq!(json.get("level"), None);
         assert_eq!(json.get("isLog"), None);
         assert_eq!(json.get("debugImages"), None);
+    }
+
+    #[test]
+    fn reports_in_a_trace_send_the_trace_and_the_span() {
+        let mut report = report();
+        report.trace = ReportTrace::Resolved(Some(sampled_trace()));
+
+        let json = encode(report);
+
+        assert_eq!(
+            (&json["traceId"], &json["spanId"], &json["traceSampled"]),
+            (
+                &json!("5b8efaf69a4d3c2b1e0f6a7b8c9daebf"),
+                &json!("051a2b3c4d5e6f70"),
+                &json!(true)
+            )
+        );
+    }
+
+    #[test]
+    fn reports_in_a_trace_that_is_not_sampled_say_so() {
+        let mut report = report();
+        report.trace = ReportTrace::Resolved(Some(TraceContext {
+            sampled: false,
+            ..sampled_trace()
+        }));
+
+        let json = encode(report);
+
+        assert_eq!(json["traceId"], "5b8efaf69a4d3c2b1e0f6a7b8c9daebf");
+        assert_eq!(json["traceSampled"], false);
+    }
+
+    #[test]
+    fn reports_outside_a_trace_leave_out_the_trace_fields() {
+        let mut report = report();
+        report.trace = ReportTrace::Resolved(None);
+
+        let json = encode(report);
+
+        assert_eq!(
+            (
+                json.get("traceId"),
+                json.get("spanId"),
+                json.get("traceSampled")
+            ),
+            (None, None, None)
+        );
     }
 
     #[test]

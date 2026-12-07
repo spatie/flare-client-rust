@@ -22,6 +22,9 @@
 //! - **Span events**: events at INFO or above inside a sent span are added to that
 //!   span as `log` events. Errors reported inside a span become `exception`
 //!   events.
+//! - **Trace links**: an error report made inside a traced span gets the trace
+//!   and the span, so Flare links the error to its trace. Flare only shows that
+//!   link when the trace is sampled.
 //! - **sqlx queries**: each query that sqlx logs becomes a `query` span, a child of
 //!   the span the query runs in. See [sqlx queries](#sqlx-queries).
 //!
@@ -143,7 +146,7 @@ use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::{LogLine, Targets, TraceContext};
+use flareapp_core::{LogLine, SpanSource, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
 use crate::entry_spans::read_entry_fields;
@@ -152,14 +155,15 @@ use crate::fields::{Fields, severity};
 pub use crate::propagation::{SpanExt, current_traceparent};
 #[doc(hidden)]
 pub use crate::propagation::{add_entry_fields, expect_sqlx_event, set_entry_fields};
-use crate::spans::{SpanData, closest_span_with_data};
+use crate::spans::{SpanData, closest_span_with_data, trace_context};
 use crate::sqlx::Query;
 
 /// Creates the Flare layer. Add it to your `tracing_subscriber` registry.
 ///
-/// This function also registers a global listener for error reports. An error
+/// This function also registers the layer as the owner of the spans. An error
 /// report that the app sends inside a traced span then becomes an `exception`
-/// event on that span.
+/// event on that span, and the report gets the trace and the span, so Flare
+/// links the error to its trace.
 ///
 /// When the app also sends spans through the OpenTelemetry bridge of Flare, the
 /// layer makes no spans of its own, because two span pipelines send each trace
@@ -167,7 +171,10 @@ use crate::sqlx::Query;
 /// Logs, breadcrumbs and error reports still go through the layer, and log lines
 /// get their trace from the current OpenTelemetry span.
 pub fn layer() -> FlareLayer {
-    flareapp_core::set_report_listener(exceptions::record_report);
+    flareapp_core::set_layer_span_source(SpanSource {
+        current: propagation::current_trace_context,
+        record_report: exceptions::record_report,
+    });
 
     FlareLayer {
         send_logs: None,
@@ -499,15 +506,18 @@ fn update_span<S>(
 ) where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
+    // `trace_context` can read a parent span, so it runs before `span` is locked.
+    let Some(trace) = trace_context(span) else {
+        return;
+    };
     let mut extensions = span.extensions_mut();
     let Some(data) = extensions.get_mut::<SpanData>() else {
         return;
     };
 
     line.trace = Some(TraceContext {
-        trace_id: data.trace_id,
-        span_id: query_span_id.unwrap_or(data.span_id),
-        sampled: data.sampled,
+        span_id: query_span_id.unwrap_or(trace.span_id),
+        ..trace
     });
     if add_log_event {
         data.add_log_event(line);

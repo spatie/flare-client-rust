@@ -21,6 +21,10 @@ pub(crate) fn register() {
 ///
 /// Returns `None` outside a span, and when the context turns telemetry off, like
 /// the `untraced` spans of Laravel for Rust do.
+///
+/// A context can hold only the remote parent of an incoming request, without a
+/// span of this process. The Flare client does not send that remote span, so
+/// the trace context is then not sampled.
 fn current_trace_context() -> Option<TraceContext> {
     let context = Context::current();
     if context.is_telemetry_suppressed() {
@@ -32,7 +36,7 @@ fn current_trace_context() -> Option<TraceContext> {
     span_context.is_valid().then(|| TraceContext {
         trace_id: TraceId::from_bytes(span_context.trace_id().to_bytes()),
         span_id: SpanId::from_bytes(span_context.span_id().to_bytes()),
-        sampled: span_context.is_sampled(),
+        sampled: span_context.is_sampled() && !span_context.is_remote(),
     })
 }
 

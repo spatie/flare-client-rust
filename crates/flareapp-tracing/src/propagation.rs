@@ -11,11 +11,11 @@ use tracing::Span;
 use tracing_subscriber::Registry;
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::EntryFields;
+use flareapp_core::{EntryFields, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue, SpanId, TraceId, parse_hex};
 
 use crate::entry_spans;
-use crate::spans::{FLAG_SAMPLED, SpanData, closest_span_with_data};
+use crate::spans::{FLAG_SAMPLED, SpanData, closest_span_with_data, trace_context};
 
 /// The parent span of an incoming request, read from its `traceparent` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +175,14 @@ impl SpanExt for Span {
 /// ```
 pub fn current_traceparent() -> Option<String> {
     Span::current().traceparent()
+}
+
+/// Returns the trace and the span of the current span, for a log line or an
+/// error report. Returns `None` outside a traced span, and when tracing is off.
+/// [`layer`](crate::layer) registers this function with
+/// `flareapp_core::set_layer_span_source`.
+pub(crate) fn current_trace_context() -> Option<TraceContext> {
+    with_registry_span(&Span::current(), |span| trace_context(&span))
 }
 
 /// Tells the layer that `span`, a query span of `flareapp-sqlx`, runs `sql`.

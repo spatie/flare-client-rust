@@ -21,19 +21,21 @@ use crate::client::Client;
 use crate::entry_point::{EntryPoint, resolve_entry_point};
 use crate::level::Level;
 use crate::report::{
-    FALLBACK_EXCEPTION_CLASS, Frame, Report, erased_exception_class, fields_to_json,
+    FALLBACK_EXCEPTION_CLASS, Frame, Report, ReportTrace, erased_exception_class, fields_to_json,
 };
 use crate::scope::{add_log_breadcrumb, has_nested_entry_point};
 use crate::source_path::is_application_file;
 
-/// The trace and span a log line belongs to.
+/// The trace and span a log line or an error report belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceContext {
-    /// The trace the line happened in.
+    /// The trace the line or the report happened in.
     pub trace_id: TraceId,
-    /// The span the line happened in.
+    /// The span the line or the report happened in. When `sampled` is `true`, this
+    /// is a span that the Flare client sends.
     pub span_id: SpanId,
-    /// Whether the trace is sampled.
+    /// Whether the Flare client sends the spans of the trace. Flare only links an
+    /// error to its trace when this is `true`.
     pub sampled: bool,
 }
 
@@ -130,7 +132,9 @@ pub struct LogLine {
     pub file: Option<String>,
     /// The line number in the source file, when known.
     pub line: Option<u32>,
-    /// The trace and span the line happened in, when there is one.
+    /// The trace and span the line happened in, when there is one. The
+    /// integration that makes the line sets this field, on the thread that made
+    /// the line. A report of the line gets this trace and looks for no other.
     pub trace: Option<TraceContext>,
     /// The entry point of the closest `tracing` span around the line that has an
     /// entry point, like the `server` span of a request. `None` means that no
@@ -276,8 +280,8 @@ impl LogLine {
     /// Rust causes have none. A line without an error is reported like
     /// [`Report::from_message`].
     ///
-    /// The report does not search the spans for an entry point. It uses
-    /// [`LogLine::entry_point`].
+    /// The report does not search the spans for an entry point or a trace. It uses
+    /// [`LogLine::entry_point`] and [`LogLine::trace`].
     ///
     /// `app_crates` are the dependencies that count as application code. Pass
     /// [`Client::app_crates`].
@@ -295,6 +299,7 @@ impl LogLine {
             report.set_context("log", Value::Object(context.into_iter().collect()));
         }
         report.entry_point = Some(resolve_entry_point(|| self.entry_point.clone()));
+        report.trace = ReportTrace::Resolved(self.trace);
 
         report
     }

@@ -1529,8 +1529,10 @@ dependencies = [
  "criterion",
  "flareapp-core",
  "flareapp-otlp",
+ "flareapp-tracing",
  "log",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -1579,7 +1581,10 @@ version = "0.3.4"
 dependencies = [
  "flareapp-backtrace",
  "flareapp-core",
+ "flareapp-tracing",
  "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

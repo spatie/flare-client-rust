@@ -19,8 +19,10 @@ pub(crate) use self::encode::fields_to_json;
 use crate::debug::flare_debug;
 use crate::entry_point::{EntryPoint, current_span_entry_point, resolve_entry_point};
 use crate::level::Level;
+use crate::log_line::TraceContext;
 use crate::scope::Scope;
 use crate::source_path;
+use crate::span_source::current_trace;
 
 /// The id of one report, a random UUID. Flare calls it the tracking UUID.
 ///
@@ -160,6 +162,28 @@ pub trait ResolveFrames: Send + fmt::Debug {
     fn resolve(self: Box<Self>, location: &Frame) -> StackTrace;
 }
 
+/// The trace of a report, once the Flare client looked it up. See
+/// [`Report::resolve_trace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReportTrace {
+    /// The Flare client did not look up the trace yet.
+    Unresolved,
+    /// The trace the report happened in, or `None` when the report happened
+    /// outside a trace.
+    Resolved(Option<TraceContext>),
+}
+
+impl ReportTrace {
+    /// Returns the trace the report happened in. Returns `None` outside a trace,
+    /// and before the Flare client looked up the trace.
+    pub(crate) fn context(self) -> Option<TraceContext> {
+        match self {
+            Self::Unresolved => None,
+            Self::Resolved(trace) => trace,
+        }
+    }
+}
+
 /// One error, panic or message, on its way to Flare.
 #[derive(Debug)]
 pub struct Report {
@@ -183,6 +207,9 @@ pub struct Report {
     /// [`LogLine::to_report`](crate::LogLine::to_report). Without one, the report
     /// gets the command line of the process.
     pub(crate) entry_point: Option<EntryPoint>,
+    /// The trace the report happened in, set by [`Report::resolve_trace`] or by
+    /// [`LogLine::to_report`](crate::LogLine::to_report).
+    pub(crate) trace: ReportTrace,
     application_path: Option<String>,
 }
 
@@ -233,6 +260,7 @@ impl Report {
             attributes: BTreeMap::new(),
             scope: Scope::default(),
             entry_point: None,
+            trace: ReportTrace::Unresolved,
             application_path: None,
         }
     }
@@ -354,6 +382,19 @@ impl Report {
     pub(crate) fn resolve_entry_point(&mut self) {
         if self.entry_point.is_none() {
             self.entry_point = Some(resolve_entry_point(current_span_entry_point));
+        }
+    }
+
+    /// Finds the trace and the span of the code that runs now, so Flare can link
+    /// the report to its trace. This function keeps the trace that a log line
+    /// already resolved.
+    ///
+    /// Call this function on the thread that made the report, because the current
+    /// span belongs to that thread. The worker thread that encodes the report runs
+    /// in no span.
+    pub(crate) fn resolve_trace(&mut self) {
+        if self.trace == ReportTrace::Unresolved {
+            self.trace = ReportTrace::Resolved(current_trace());
         }
     }
 
