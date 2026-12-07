@@ -15,7 +15,7 @@ use crate::config::{BeforeSend, Config};
 use crate::debug::flare_debug;
 use crate::report::{Report, ReportId};
 use crate::scope;
-use crate::span_source::span_source;
+use crate::span_source::owning_span_source;
 use crate::time::later;
 use crate::worker::{FlushWaiter, Log, Message, Worker};
 
@@ -37,8 +37,9 @@ static REPORT_LISTENER: OnceLock<fn(QueuedReport)> = OnceLock::new();
 /// queued the report. A report that the `before_send` hook dropped, or that did
 /// not fit in the queue, does not reach the function.
 ///
-/// The `tracing` integration uses this function to add the error to the current
-/// span.
+/// The integration that owns the spans does not use this function. That
+/// integration gets the report through its
+/// [`SpanSource`](crate::SpanSource), and adds the error to the current span.
 pub fn set_report_listener(listener: fn(QueuedReport)) {
     let _ = REPORT_LISTENER.set(listener);
 }
@@ -72,8 +73,9 @@ impl QueuedReport {
     }
 }
 
-/// A call of the report listener and of the span source for one report. See
-/// [`set_report_listener`] and [`set_span_source`](crate::set_span_source).
+/// A call of the report listener and of the span source that owns the spans, for
+/// one report. See [`set_report_listener`] and
+/// [`SpanSource::record_report`](crate::SpanSource::record_report).
 ///
 /// The client prepares the call before the report moves into the queue. The
 /// client runs the call only when the report reached the queue.
@@ -83,7 +85,7 @@ impl ListenerCall {
     /// Takes the parts of `report` that the report listener and the span source
     /// need. Takes nothing when neither of them is set.
     fn new(report: &Report) -> Self {
-        let wanted = REPORT_LISTENER.get().is_some() || span_source().is_some();
+        let wanted = REPORT_LISTENER.get().is_some() || owning_span_source().is_some();
 
         Self(wanted.then(|| QueuedReport::new(report)))
     }
@@ -92,7 +94,7 @@ impl ListenerCall {
         let Some(report) = self.0 else {
             return;
         };
-        if let Some(source) = span_source() {
+        if let Some(source) = owning_span_source() {
             (source.record_report)(report.clone());
         }
         if let Some(listener) = REPORT_LISTENER.get() {

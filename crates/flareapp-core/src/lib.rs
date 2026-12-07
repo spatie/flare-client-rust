@@ -69,7 +69,9 @@ pub use span_rules::{
     set_span_attribute,
 };
 #[doc(hidden)]
-pub use span_source::{SpanSource, TraceReader, set_span_source, set_trace_reader, span_source};
+pub use span_source::{
+    SpanSource, current_trace, set_layer_span_source, set_span_source, span_source,
+};
 pub use transport::{Request, Response, Signal, Transport, TransportError};
 
 /// The name this SDK reports as `telemetry.sdk.name` and in the OTLP scope.

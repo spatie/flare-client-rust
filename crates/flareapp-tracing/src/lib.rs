@@ -146,7 +146,7 @@ use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
-use flareapp_core::{LogLine, Targets, TraceContext};
+use flareapp_core::{LogLine, SpanSource, Targets, TraceContext};
 use flareapp_otlp::{AnyValue, KeyValue, SpanId};
 
 use crate::entry_spans::read_entry_fields;
@@ -160,7 +160,7 @@ use crate::sqlx::Query;
 
 /// Creates the Flare layer. Add it to your `tracing_subscriber` registry.
 ///
-/// This function also registers a global listener for error reports. An error
+/// This function also registers the layer as the owner of the spans. An error
 /// report that the app sends inside a traced span then becomes an `exception`
 /// event on that span, and the report gets the trace and the span, so Flare
 /// links the error to its trace.
@@ -171,8 +171,10 @@ use crate::sqlx::Query;
 /// Logs, breadcrumbs and error reports still go through the layer, and log lines
 /// get their trace from the current OpenTelemetry span.
 pub fn layer() -> FlareLayer {
-    flareapp_core::set_report_listener(exceptions::record_report);
-    flareapp_core::set_trace_reader(propagation::current_trace_context);
+    flareapp_core::set_layer_span_source(SpanSource {
+        current: propagation::current_trace_context,
+        record_report: exceptions::record_report,
+    });
 
     FlareLayer {
         send_logs: None,

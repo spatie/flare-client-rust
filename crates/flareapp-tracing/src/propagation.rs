@@ -177,10 +177,10 @@ pub fn current_traceparent() -> Option<String> {
     Span::current().traceparent()
 }
 
-/// Returns the trace and the span of the current span, for an error report.
-/// Returns `None` outside a traced span, and when tracing is off.
+/// Returns the trace and the span of the current span, for a log line or an
+/// error report. Returns `None` outside a traced span, and when tracing is off.
 /// [`layer`](crate::layer) registers this function with
-/// `flareapp_core::set_trace_reader`.
+/// `flareapp_core::set_layer_span_source`.
 pub(crate) fn current_trace_context() -> Option<TraceContext> {
     with_registry_span(&Span::current(), |span| trace_context(&span))
 }

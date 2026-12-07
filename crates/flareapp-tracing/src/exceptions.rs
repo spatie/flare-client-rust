@@ -1,7 +1,7 @@
 //! Adds error reports as `exception` events to spans.
 //!
 //! [`layer`](crate::layer) registers [`record_report`] with
-//! `flareapp_core::set_report_listener`. `flareapp-core` then calls
+//! `flareapp_core::set_layer_span_source`. `flareapp-core` then calls
 //! [`record_report`] for each report that the Flare client queued. The layer
 //! sends the reports of `error!` events itself, inside [`capture_reports`], and
 //! adds these reports to the span of the event.
@@ -97,7 +97,7 @@ pub(crate) fn capture_reports<F: FnOnce()>(f: F) -> Vec<Exception> {
 
 /// Adds a report as an `exception` event to the closest traced span.
 /// [`layer`](crate::layer) registers this function with
-/// `flareapp_core::set_report_listener`.
+/// `flareapp_core::set_layer_span_source`.
 ///
 /// While [`capture_reports`] runs on this thread, this function does not look for
 /// a span. This function only stores the report, and the caller of

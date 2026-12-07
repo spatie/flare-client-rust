@@ -38,8 +38,8 @@ where
 ///
 /// In a sampled trace, a span past [`MAX_SPANS_PER_TRACE`] is not sent. Its trace
 /// context then names the closest parent span that is sent, so Flare links to a
-/// span that it has. When no parent span is sent either, the trace context is
-/// not sampled.
+/// span that it has. The first span of a trace is always sent, so a sampled
+/// trace always has such a parent span.
 pub(crate) fn trace_context<S>(span: &SpanRef<'_, S>) -> Option<TraceContext>
 where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
@@ -65,7 +65,6 @@ where
 
     Some(TraceContext {
         span_id: recorded_span_id.unwrap_or(closest.span_id),
-        sampled: recorded_span_id.is_some(),
         ..closest
     })
 }

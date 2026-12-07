@@ -179,6 +179,7 @@ impl Logger {
         line.line = record.line();
         if targets.log || targets.report {
             line.search_entry_point(flareapp_core::current_span_entry_point);
+            line.trace = flareapp_core::current_trace();
         }
         line.send(&client, targets);
     }

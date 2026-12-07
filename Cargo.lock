@@ -1529,8 +1529,10 @@ dependencies = [
  "criterion",
  "flareapp-core",
  "flareapp-otlp",
+ "flareapp-tracing",
  "log",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

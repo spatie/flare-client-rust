@@ -132,7 +132,9 @@ pub struct LogLine {
     pub file: Option<String>,
     /// The line number in the source file, when known.
     pub line: Option<u32>,
-    /// The trace and span the line happened in, when there is one.
+    /// The trace and span the line happened in, when there is one. The
+    /// integration that makes the line sets this field, on the thread that made
+    /// the line. A report of the line gets this trace and looks for no other.
     pub trace: Option<TraceContext>,
     /// The entry point of the closest `tracing` span around the line that has an
     /// entry point, like the `server` span of a request. `None` means that no
