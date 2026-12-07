@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "cargo-flareapp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "flareapp-actix",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-actix"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "actix-web",
  "flareapp-backtrace",
@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-anyhow"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "flareapp-backtrace",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-backtrace"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "backtrace",
  "criterion",
@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-core"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "dotenvy",
  "fastrand",
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-laravel"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "backtrace",
  "flareapp-backtrace",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-log"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "criterion",
  "flareapp-core",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-macros"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flareapp",
  "proc-macro2",
@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-opentelemetry"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flareapp-core",
  "flareapp-otlp",
@@ -1565,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-otlp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "fastrand",
  "insta",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-panic"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flareapp-backtrace",
  "flareapp-core",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-reqwest"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "async-trait",
  "flareapp-core",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-sqlx"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flareapp-core",
  "flareapp-tracing",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-tower"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "axum",
  "flareapp-core",
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-tracing"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "criterion",
  "fastrand",
@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "flareapp-web"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "criterion",
  "flareapp-core",
