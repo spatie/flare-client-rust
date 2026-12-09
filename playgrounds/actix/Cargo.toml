@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-actix-web = "4.17.0"
+actix-web = { workspace = true, features = ["macros"] }
 dotenvy.workspace = true
 flareapp = { workspace = true, features = ["tracing", "actix", "sqlx-sqlite"] }
 serde_json.workspace = true
