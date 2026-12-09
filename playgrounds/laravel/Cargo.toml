@@ -13,7 +13,6 @@ name = "app"
 dotenvy.workspace = true
 flareapp = { workspace = true, features = ["laravel-sqlite"] }
 laravel-rust = { workspace = true, features = ["database-sqlite", "inertia", "minijinja"] }
-laravel-rust-database-macros = "0.1"
 mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

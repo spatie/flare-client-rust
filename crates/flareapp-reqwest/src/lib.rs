@@ -180,7 +180,7 @@ mod tests {
         // Laravel for Rust turns on the `rustls-no-provider` feature of reqwest, and
         // a build of the whole workspace turns that feature on here too. reqwest
         // then needs a crypto provider, which a Laravel app installs at startup.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
             .with(TracePropagation)
