@@ -57,7 +57,7 @@ proc-macro2 = "1.0.107"
 quote = "1.0.47"
 reqwest = { version = "0.13.5", default-features = false }
 reqwest-middleware = "0.5.2"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.1"
@@ -65,8 +65,8 @@ sqlx = { version = "0.9.0", default-features = false }
 sqlx-mysql = { version = "0.9.0", default-features = false }
 sqlx-postgres = { version = "0.9.0", default-features = false }
 sqlx-sqlite = { version = "0.9.0", default-features = false }
-symbolic-common = "13.9.0"
-symbolic-debuginfo = "13.9.0"
+symbolic-common = "=14.0.0-alpha.6"
+symbolic-debuginfo = "=14.0.0-alpha.6"
 syn = { version = "3.0.9", features = ["full"] }
 thiserror = "2.0.21"
 tower-layer = "0.3.3"
