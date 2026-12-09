@@ -714,7 +714,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "walkdir",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -2008,8 +2008,6 @@ version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash 0.2.0",
  "serde",
  "serde_core",
@@ -5214,24 +5212,22 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "symbolic-common"
-version = "14.0.0-alpha.6"
+version = "14.0.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f3a4f69f99eca1514d47e5e3e11368e28dff8b85be834db67da95b7d50a8546"
+checksum = "84b751912cae1ae0a9d3af2fa28241a3dfae48f965661e14a0f890ebd5e57bc9"
 dependencies = [
  "debugid",
  "memmap2",
  "stable_deref_trait",
- "thiserror",
  "uuid",
 ]
 
 [[package]]
 name = "symbolic-debuginfo"
-version = "14.0.0-alpha.6"
+version = "14.0.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1bce65994cf027f404f935797cb2abe50172fe0f77218923fa3fab678187bfb"
+checksum = "9bce704924168dd3f2032053f6325ed3ed5ff784c23dbc38c241fb3335db309b"
 dependencies = [
- "bitflags",
  "debugid",
  "elementtree",
  "elsa",
@@ -5239,14 +5235,11 @@ dependencies = [
  "flate2",
  "gimli 0.33.0",
  "goblin",
- "hashbrown 0.17.2",
- "indexmap",
  "memchr",
  "nom",
  "nom-supreme",
  "parking_lot",
  "pdb-addr2line",
- "percent-encoding",
  "regex",
  "scroll 0.13.0",
  "serde",
@@ -5258,14 +5251,14 @@ dependencies = [
  "thiserror",
  "wasmparser",
  "zip",
- "zstd",
+ "zstd 0.13.6",
 ]
 
 [[package]]
 name = "symbolic-ppdb"
-version = "14.0.0-alpha.6"
+version = "14.0.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86e7cf10b5904cf837407a971ecc3e72b3de80ed224df714d1c75df59ee7c435"
+checksum = "26a017bc015be10aba02b028bf4ed2c02ea4bb99d3ae71801973e44712418705"
 dependencies = [
  "flate2",
  "indexmap",
@@ -6556,11 +6549,29 @@ dependencies = [
 
 [[package]]
 name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe 7.4.2",
+]
+
+[[package]]
+name = "zstd"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
 dependencies = [
- "zstd-safe",
+ "zstd-safe 8.4.0",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
 ]
 
 [[package]]
