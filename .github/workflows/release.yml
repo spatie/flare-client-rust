@@ -100,7 +100,7 @@ jobs:
           mapfile -t packages < "$RUNNER_TEMP/release-packages.txt"
           features=()
           if printf '%s\n' "${packages[@]}" | grep -qx flareapp-laravel; then
-            features+=(--features flareapp-laravel/database-sqlite)
+            features+=(--features flareapp/laravel-sqlite,flareapp-laravel/database-sqlite)
           fi
           cargo publish --locked --dry-run "${features[@]}" "${packages[@]/#/--package=}"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
@@ -113,7 +113,7 @@ jobs:
           mapfile -t packages < "$RUNNER_TEMP/release-packages.txt"
           features=()
           if printf '%s\n' "${packages[@]}" | grep -qx flareapp-laravel; then
-            features+=(--features flareapp-laravel/database-sqlite)
+            features+=(--features flareapp/laravel-sqlite,flareapp-laravel/database-sqlite)
           fi
           cargo publish --locked "${features[@]}" "${packages[@]/#/--package=}"
       - name: Create the GitHub release
