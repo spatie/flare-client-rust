@@ -97,9 +97,9 @@ mod ureq;
 use std::panic::Location;
 
 pub use flareapp_core::{
-    Config, EntryPoint, Guard, Level, OtlpProtocol, Report, ReportId, ReportableError, Request,
-    Response, Scope, ScopeFutureExt, Signal, Transport, TransportError, User, WithScope,
-    configure_scope, flush, glow, with_scope,
+    Config, EntryPoint, Guard, Level, OtlpProtocol, PreviousError, Report, ReportId,
+    ReportableError, Request, Response, Scope, ScopeFutureExt, Signal, Transport, TransportError,
+    User, WithScope, configure_scope, flush, glow, with_scope,
 };
 #[cfg(feature = "macros")]
 pub use flareapp_macros::main;

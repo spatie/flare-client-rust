@@ -7,13 +7,12 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::iter;
 use std::mem;
 use std::panic::Location;
 use std::path::Path;
 use std::thread;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use flareapp_otlp::{KeyValue, LogRecord, Severity, SpanId, TraceId};
 
@@ -21,7 +20,8 @@ use crate::client::Client;
 use crate::entry_point::{EntryPoint, resolve_entry_point};
 use crate::level::Level;
 use crate::report::{
-    FALLBACK_EXCEPTION_CLASS, Frame, Report, ReportTrace, erased_exception_class, fields_to_json,
+    Frame, PreviousError, Report, ReportTrace, erased_class_or_fallback, fields_to_json,
+    previous_errors,
 };
 use crate::scope::{add_log_breadcrumb, has_nested_entry_point};
 use crate::source_path::is_application_file;
@@ -64,54 +64,35 @@ impl Targets {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoggedError {
     /// The exception class. A `&dyn Error` has no type name, so this is the name
-    /// that [`erased_exception_class`] reads from the `Debug` output, like
-    /// `RowNotFound` or `reqwest::Error`.
+    /// that [`erased_exception_class`](crate::erased_exception_class) reads from
+    /// the `Debug` output, like `RowNotFound` or `reqwest::Error`.
     class: String,
     /// The `Display` output of the error.
     message: String,
-    /// The class and message of each error in the [`Error::source`] chain, the
-    /// direct cause first.
-    sources: Vec<(String, String)>,
+    /// The causes of the error, from its [`Error::source`] chain, the direct cause
+    /// first.
+    previous: Vec<PreviousError>,
 }
 
 impl LoggedError {
     /// Copies the class, the message and the causes of `error`.
     pub fn new(error: &(dyn Error + 'static)) -> Self {
-        let sources = iter::successors(error.source(), |&source| source.source())
-            .map(|source| (logged_class(source), source.to_string()))
-            .collect();
-
         Self {
-            class: logged_class(error),
+            class: erased_class_or_fallback(error),
             message: error.to_string(),
-            sources,
+            previous: previous_errors(error),
         }
     }
 
-    /// Returns a report of the error: its class and its message, and its causes
-    /// in the `error` context. The location of the report is a placeholder.
+    /// Returns a report of the error: its class, its message, and its causes as
+    /// the previous errors of the report. The location of the report is a
+    /// placeholder.
     fn to_report(&self) -> Report {
         let mut report = Report::new(self.class.clone(), self.message.clone(), Location::caller());
-        if !self.sources.is_empty() {
-            report.set_context("error", json!({ "sources": self.sources_json() }));
-        }
+        report.set_previous(self.previous.iter().cloned());
 
         report
     }
-
-    /// Returns the causes as JSON, for the context of a report.
-    fn sources_json(&self) -> Value {
-        self.sources
-            .iter()
-            .map(|(class, message)| json!({ "class": class, "message": message }))
-            .collect()
-    }
-}
-
-/// Returns the exception class of an error behind a `&dyn Error`, or a fallback
-/// when its `Debug` output has no name.
-fn logged_class(error: &(dyn Error + 'static)) -> String {
-    erased_exception_class(error).unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned())
 }
 
 /// A log line, in the shape every logging integration can produce.
@@ -276,9 +257,8 @@ impl LogLine {
     /// A line with an [`error`](LogLine::error) reports that error: its class and
     /// message. The message of the line goes into the `log` context, unless the
     /// message is empty or the same as the message of the error. The causes of the
-    /// error go into the `error` context. Flare drops causes without frames, and
-    /// Rust causes have none. A line without an error is reported like
-    /// [`Report::from_message`].
+    /// error become the previous errors of the report. A line without an error is
+    /// reported like [`Report::from_message`].
     ///
     /// The report does not search the spans for an entry point or a trace. It uses
     /// [`LogLine::entry_point`] and [`LogLine::trace`].
@@ -340,6 +320,8 @@ impl LogLine {
 #[cfg(test)]
 mod tests {
     use std::fmt;
+
+    use serde_json::json;
 
     use flareapp_otlp::{AnyValue, Resource};
 
@@ -604,26 +586,28 @@ mod tests {
     }
 
     #[test]
-    fn reports_of_lines_with_an_error_list_its_causes_as_context() {
+    fn reports_of_lines_with_an_error_send_its_causes_as_previous_errors() {
         let json = report_json(&line_with_error());
 
         assert_eq!(
-            json["attributes"]["context.custom"]["error"],
-            json!({ "sources": [{
-                "class": "ForeignKeyViolation",
+            json["previous"],
+            json!([{
+                "exceptionClass": "ForeignKeyViolation",
                 "message": "insert violates foreign key constraint",
-            }] })
+                "stacktrace": [],
+            }])
         );
+        assert_eq!(json["attributes"]["context.custom"].get("error"), None);
     }
 
     #[test]
-    fn reports_of_lines_with_an_error_without_causes_have_no_error_context() {
+    fn reports_of_lines_with_an_error_without_causes_have_no_previous_errors() {
         let mut line = line();
         line.error = Some(LoggedError::new(&ForeignKeyViolation));
 
         let json = report_json(&line);
 
-        assert_eq!(json["attributes"]["context.custom"]["error"], Value::Null);
+        assert_eq!(json.get("previous"), None);
     }
 
     /// Like the panic message that `tracing-panic` logs from its own file.

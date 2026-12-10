@@ -20,6 +20,10 @@
 //!   output, like a struct or enum variant name, or `reqwest::Error`. A
 //!   `std::io::Error` gets its type name. `anyhow!("…")` errors have no type,
 //!   so they get `anyhow::Error`.
+//! - **Previous errors**: each error in the chain below the outermost error, the
+//!   direct cause first. The class is the name at the start of the `Debug` output
+//!   of that error, by the same rule as the exception class, with `Error` as the
+//!   fallback. The message is its `Display` output.
 //! - **Stack trace**: the stack trace that `anyhow` captured where the error was
 //!   created. `anyhow` captures a stack trace only when `RUST_BACKTRACE` or
 //!   `RUST_LIB_BACKTRACE` is set. Without one, this crate captures the stack trace
@@ -30,7 +34,7 @@
 use std::backtrace::BacktraceStatus;
 use std::panic::Location;
 
-use flareapp_core::{Report, ReportId, erased_exception_class};
+use flareapp_core::{PreviousError, Report, ReportId, erased_exception_class};
 
 /// Reports an `anyhow::Error`.
 ///
@@ -69,6 +73,7 @@ pub fn report_with<F: FnOnce(&mut Report)>(
         format!("{error:#}"),
         Location::caller(),
     );
+    report.set_previous(error.chain().skip(1).map(PreviousError::from_error));
 
     match usable_backtrace(error) {
         Some(text) => report.set_frames(flareapp_backtrace::from_std_backtrace(text, &client)),
@@ -172,6 +177,27 @@ mod tests {
             report_with_context().1["message"],
             "loading config: config file is missing"
         );
+    }
+
+    #[test]
+    fn reports_the_chain_below_the_outermost_error_as_previous_errors() {
+        assert_eq!(
+            report_with_context().1["previous"],
+            serde_json::json!([{
+                "exceptionClass": "ConfigMissing",
+                "message": "config file is missing",
+                "stacktrace": [],
+            }])
+        );
+    }
+
+    #[test]
+    fn reports_of_errors_without_a_cause_have_no_previous_errors() {
+        let error = anyhow::Error::new(ConfigMissing);
+
+        let transport = test_support::run(|config| config, || _ = report(&error));
+
+        assert_eq!(transport.bodies("/v1/errors")[0].get("previous"), None);
     }
 
     #[test]

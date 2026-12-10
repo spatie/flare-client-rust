@@ -5,7 +5,7 @@ use std::panic::Location;
 
 use serde_json::Value;
 
-use flareapp_core::{Frame, Report};
+use flareapp_core::{Frame, PreviousError, Report};
 
 use crate::request;
 
@@ -46,6 +46,11 @@ pub(crate) fn report(error: &laravel::Error) {
 /// it became a `laravel::Error`. The message has the whole chain of causes. The
 /// place of the report is the place where the error started, or the place of the
 /// panic.
+///
+/// The previous errors of the report are the errors in the chain below the
+/// outermost error, the direct cause first. With a context, the outermost error
+/// is that context, so the error with the class of the report is a previous error
+/// too. A panic has no causes, so its report has no previous errors.
 fn build(error: &laravel::Error) -> Report {
     let (class, message, place) = if is_panic(error) {
         let text = error.to_string();
@@ -62,6 +67,9 @@ fn build(error: &laravel::Error) -> Report {
     // the error. So the report always gets its own place.
     let mut report = Report::new(class, message, Location::caller());
     report.set_location(place.unwrap_or_else(unknown_place));
+    if !is_panic(error) {
+        report.set_previous(error.chain().skip(1).map(PreviousError::from_error));
+    }
 
     report
 }
@@ -192,7 +200,71 @@ fn add_laravel_context(report: &mut Report) {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+    use std::fmt;
+
     use super::*;
+
+    #[derive(Debug)]
+    struct RowNotFound;
+
+    impl fmt::Display for RowNotFound {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("no rows returned")
+        }
+    }
+
+    impl Error for RowNotFound {}
+
+    #[derive(Debug)]
+    struct InvoiceMissing(RowNotFound);
+
+    impl fmt::Display for InvoiceMissing {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the invoice is missing")
+        }
+    }
+
+    impl Error for InvoiceMissing {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    fn previous_classes(report: &Report) -> Vec<&str> {
+        report
+            .previous()
+            .iter()
+            .map(|previous| previous.exception_class.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn reports_the_causes_of_an_error_as_previous_errors() {
+        let error = laravel::Error::from(InvoiceMissing(RowNotFound));
+
+        let report = build(&error);
+
+        assert_eq!(previous_classes(&report), ["RowNotFound"]);
+        assert_eq!(report.previous()[0].message, "no rows returned");
+    }
+
+    #[test]
+    fn reports_of_an_error_with_a_context_start_the_previous_errors_below_the_context() {
+        let error =
+            laravel::Error::from(InvoiceMissing(RowNotFound)).context("loading the invoice");
+
+        let report = build(&error);
+
+        assert_eq!(previous_classes(&report), ["InvoiceMissing", "RowNotFound"]);
+    }
+
+    #[test]
+    fn reports_of_an_error_without_a_cause_have_no_previous_errors() {
+        let report = build(&laravel::Error::from(RowNotFound));
+
+        assert_eq!(report.previous(), []);
+    }
 
     #[test]
     fn reads_the_place_and_the_message_of_a_panic() {

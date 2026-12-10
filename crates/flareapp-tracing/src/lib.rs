@@ -56,8 +56,10 @@
 //!   because a `&dyn Error` does not know its type name. A `std::io::Error` is
 //!   different: its report gets the real type name.
 //! - **Message**: the `Display` output of the error.
-//! - **Context**: the message and the fields of the event under `log`, and the
-//!   causes of the error, from `Error::source`, under `error`.
+//! - **Previous errors**: the causes of the error, from `Error::source`, the
+//!   direct cause first. Each cause gets its class by the same rule as the error,
+//!   and its `Display` output as the message.
+//! - **Context**: the message and the fields of the event under `log`.
 //!
 //! Flare groups errors by their class and the first frame of your code. A shared
 //! error handler logs every error on the same line, so the class is what keeps

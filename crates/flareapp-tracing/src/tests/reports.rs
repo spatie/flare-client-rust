@@ -177,12 +177,16 @@ fn error_events_with_an_error_field_keep_the_log_message_as_context() {
 }
 
 #[test]
-fn error_events_with_an_error_field_list_the_causes() {
+fn error_events_with_an_error_field_send_the_causes_as_previous_errors() {
     let report = error_field_report();
 
     assert_eq!(
-        report["attributes"]["context.custom"]["error"]["sources"],
-        json!([{ "class": "ConnectionRefused", "message": "connection refused" }])
+        report["previous"],
+        json!([{
+            "exceptionClass": "ConnectionRefused",
+            "message": "connection refused",
+            "stacktrace": [],
+        }])
     );
 }
 

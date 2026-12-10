@@ -13,7 +13,7 @@ use serde_json::{Map, Number, Value};
 
 use flareapp_otlp::{AnyValue, KeyValue, Resource, SpanId, TraceId};
 
-use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, Report, ResolvedReport};
+use super::{DebugImage, FALLBACK_EXCEPTION_CLASS, Frame, PreviousError, Report, ResolvedReport};
 use crate::entry_point::EntryPoint;
 use crate::level::Level;
 use crate::scope::{Breadcrumb, Glow, Query, User};
@@ -39,6 +39,10 @@ struct ReportPayload<'a> {
     message: Cow<'a, str>,
     seen_at_unix_nano: u64,
     stacktrace: Vec<FramePayload<'a>>,
+    /// The causes of the error, the direct cause first. Left out when the error
+    /// has no causes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    previous: Vec<PreviousPayload<'a>>,
     events: Vec<EventPayload>,
     attributes: Map<String, Value>,
     handled: bool,
@@ -62,6 +66,15 @@ struct ReportPayload<'a> {
     /// a link to the trace when this is `true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     trace_sampled: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviousPayload<'a> {
+    exception_class: &'a str,
+    message: Cow<'a, str>,
+    /// Always an empty list, because a cause has no stack trace of its own.
+    stacktrace: [(); 0],
 }
 
 #[derive(Serialize)]
@@ -106,7 +119,7 @@ impl ResolvedReport {
     /// Encodes the report as the JSON body for `/v1/errors`.
     ///
     /// When the body is bigger than [`MAX_REPORT_BYTES`], this function keeps only
-    /// the first frames and the start of the message. Then the function drops the
+    /// the first frames and the start of the message and of each cause. Then the function drops the
     /// queries, and then the rest of the timeline. The body can still be too big,
     /// for example when the context is very large.
     pub(crate) fn encode(&self, resource: &Resource) -> serde_json::Result<Vec<u8>> {
@@ -117,6 +130,7 @@ impl ResolvedReport {
             message: Cow::Borrowed(&report.message),
             seen_at_unix_nano: report.seen_at_unix_nano,
             stacktrace: self.frames().iter().map(frame_payload).collect(),
+            previous: report.previous.iter().map(previous_payload).collect(),
             events: events(report),
             attributes: attributes(report, resource),
             handled: report.handled,
@@ -140,7 +154,10 @@ impl ResolvedReport {
         }
 
         payload.stacktrace.truncate(MAX_TRIMMED_FRAMES);
-        payload.message = Cow::Owned(report.message.chars().take(MAX_TRIMMED_MESSAGE).collect());
+        payload.message = Cow::Owned(trimmed_message(&report.message));
+        for previous in &mut payload.previous {
+            previous.message = Cow::Owned(trimmed_message(&previous.message));
+        }
         let body = serde_json::to_vec(&payload)?;
         if body.len() <= MAX_REPORT_BYTES {
             return Ok(body);
@@ -172,6 +189,19 @@ fn frame_payload(frame: &Frame) -> FramePayload<'_> {
         is_application_frame: frame.is_application_frame,
         instruction_addr: frame.instruction_addr.map(hex_address),
     }
+}
+
+fn previous_payload(previous: &PreviousError) -> PreviousPayload<'_> {
+    PreviousPayload {
+        exception_class: exception_class_or_fallback(&previous.exception_class),
+        message: Cow::Borrowed(&previous.message),
+        stacktrace: [],
+    }
+}
+
+/// Returns the first [`MAX_TRIMMED_MESSAGE`] characters of a message.
+fn trimmed_message(message: &str) -> String {
+    message.chars().take(MAX_TRIMMED_MESSAGE).collect()
 }
 
 fn debug_image_payload(image: &DebugImage) -> DebugImagePayload<'_> {
@@ -354,6 +384,8 @@ pub(crate) fn to_json(value: &AnyValue) -> Value {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::error::Error;
+    use std::fmt;
     use std::panic::Location;
 
     use serde_json::json;
@@ -635,6 +667,113 @@ mod tests {
 
         assert_eq!(attributes["flare.entry_point.type"], "queue");
         assert_eq!(attributes["flare.entry_point.value"], "send-invoice");
+    }
+
+    #[test]
+    fn reports_without_causes_leave_out_previous() {
+        let json = encode(report());
+
+        assert_eq!(json.get("previous"), None);
+    }
+
+    #[derive(Debug)]
+    struct RowNotFound;
+
+    impl fmt::Display for RowNotFound {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("no rows returned by a query that expected to return at least one row")
+        }
+    }
+
+    impl Error for RowNotFound {}
+
+    #[derive(Debug)]
+    struct LoadingCustomerFailed(RowNotFound);
+
+    impl fmt::Display for LoadingCustomerFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the customer cannot be loaded")
+        }
+    }
+
+    impl Error for LoadingCustomerFailed {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[derive(Debug)]
+    struct CheckoutFailed(LoadingCustomerFailed);
+
+    impl fmt::Display for CheckoutFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the checkout failed")
+        }
+    }
+
+    impl Error for CheckoutFailed {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn reports_of_errors_send_their_causes_as_previous_errors() {
+        let error = CheckoutFailed(LoadingCustomerFailed(RowNotFound));
+
+        let json = encode(Report::from_error(&error, Location::caller()));
+
+        assert_eq!(json["message"], "the checkout failed");
+        assert_eq!(
+            json["previous"],
+            json!([
+                {
+                    "exceptionClass": "LoadingCustomerFailed",
+                    "message": "the customer cannot be loaded",
+                    "stacktrace": [],
+                },
+                {
+                    "exceptionClass": "RowNotFound",
+                    "message": "no rows returned by a query that expected to return at least one row",
+                    "stacktrace": [],
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn reports_of_hidden_errors_send_their_causes_as_previous_errors() {
+        let error: Box<dyn Error> = Box::new(LoadingCustomerFailed(RowNotFound));
+
+        let json = encode(Report::from_erased_error(
+            error.as_ref(),
+            Location::caller(),
+        ));
+
+        assert_eq!(json["previous"][0]["exceptionClass"], "RowNotFound");
+    }
+
+    /// An error that is its own cause, so its `source()` chain never ends.
+    #[derive(Debug)]
+    struct EndlessChain;
+
+    impl fmt::Display for EndlessChain {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("endless")
+        }
+    }
+
+    impl Error for EndlessChain {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&EndlessChain)
+        }
+    }
+
+    #[test]
+    fn reports_stop_following_a_chain_of_causes_that_never_ends() {
+        let report = Report::from_error(&EndlessChain, Location::caller());
+
+        assert_eq!(report.previous().len(), 32);
     }
 
     #[test]

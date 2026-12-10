@@ -88,6 +88,7 @@ OTLP/JSON rules we must follow (strict mode):
   "seenAtUnixNano": 1761645600123000000,
   "stacktrace": [{ "file", "lineNumber", "columnNumber", "method", "class",
                    "codeSnippet", "arguments": null, "isApplicationFrame" }],
+  "previous": [{ "exceptionClass": "RowNotFound", "message": "…", "stacktrace": [] }],
   "events": [{ "type", "startTimeUnixNano", "endTimeUnixNano", "attributes" }],
   "attributes": { "flat.key": "…" },
   "handled": true,
@@ -99,7 +100,7 @@ OTLP/JSON rules we must follow (strict mode):
 }
 ```
 
-- **No `previous`.** Rust error causes (`source()`) have no stack frames of their own, and the backend drops `previous` entries without frames. So we do not send causes as `previous`. Reports from `tracing` error events list them in the context instead (section 7).
+- **`previous`** holds the causes of the error, from its `source()` chain, the direct cause first and the root cause last. Each entry has an `exceptionClass`, a `message` and an empty `stacktrace`, because a Rust cause has no stack frames of its own. The class is the class of `erased_exception_class`, with `Error` as the fallback, because the type of a cause is hidden behind `&dyn Error`. The message is the `Display` output. The key is left out when the error has no causes. `report_error`, `Box<dyn Error>` reports and `error!` events with an `error` field send the chain below the reported error. `anyhow` and Laravel send the chain below the outermost error, `chain().skip(1)`. With a context, that chain starts with the error that gives the report its class. A panic has no causes. The client follows at most 32 causes, so a chain that points back to itself still ends. Flare keeps the first three. Flare dropped `previous` entries without frames before it accepted them, so the causes only show on a Flare version that accepts them.
 - `applicationPath` is the app's `CARGO_MANIFEST_DIR`, set by `config!()`. Flare uses it to shorten file paths.
 - `events` holds the timeline: glows (`glow`) and recent logs (`log`). These are Flare's generic event types, the same that spans use (section 8).
 - `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
@@ -293,7 +294,7 @@ Feature `tracing`. One `tracing_subscriber::Layer` collects the data below. An a
   - `traceId` and `spanId` come from the current span.
 - **Spans**: each span becomes an OTLP `Span`, with its parent, timings and fields as attributes.
 - **Breadcrumbs**: the last N events (default 100) stay in the current scope, so an error report carries the recent timeline.
-- **Errors (optional)**: with `report_errors(true)`, `error!` events are reported too. An event whose `error` field holds a `&dyn Error` is reported as that error: the class is the name at the start of its `Debug` output (a `&dyn Error` has no type name), the message is its `Display` output, and the context holds the event's message and fields under `log` and the `source()` chain under `error`. A shared error handler logs all errors on one line, so without this every error would land in one Flare group. Other `error!` events are reported like `report_message`, with class `Log`. An event without a message, like the one of `#[instrument(err)]`, uses the text of its `error` field as the message.
+- **Errors (optional)**: with `report_errors(true)`, `error!` events are reported too. An event whose `error` field holds a `&dyn Error` is reported as that error: the class is the name at the start of its `Debug` output (a `&dyn Error` has no type name), the message is its `Display` output, the `source()` chain goes in `previous` (section 4.3), and the context holds the event's message and fields under `log`. A shared error handler logs all errors on one line, so without this every error would land in one Flare group. Other `error!` events are reported like `report_message`, with class `Log`. An event without a message, like the one of `#[instrument(err)]`, uses the text of its `error` field as the message.
 
 We support the same special fields as `tracing-opentelemetry`, so existing instrumentation works as-is: `otel.name`, `otel.kind`, `otel.status_code`, `otel.status_description`.
 
