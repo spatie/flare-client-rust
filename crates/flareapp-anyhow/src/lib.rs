@@ -20,10 +20,9 @@
 //!   output, like a struct or enum variant name, or `reqwest::Error`. A
 //!   `std::io::Error` gets its type name. `anyhow!("…")` errors have no type,
 //!   so they get `anyhow::Error`.
-//! - **Previous errors**: each error in the chain below the outermost error, the
-//!   direct cause first. The class is the name at the start of the `Debug` output
-//!   of that error, by the same rule as the exception class, with `Error` as the
-//!   fallback. The message is its `Display` output.
+//! - **Previous errors**: none. The report is named after the root cause, and the
+//!   root cause has no cause. Every other error in the chain wraps the root cause,
+//!   and the message already holds the text of the whole chain.
 //! - **Stack trace**: the stack trace that `anyhow` captured where the error was
 //!   created. `anyhow` captures a stack trace only when `RUST_BACKTRACE` or
 //!   `RUST_LIB_BACKTRACE` is set. Without one, this crate captures the stack trace
@@ -34,7 +33,7 @@
 use std::backtrace::BacktraceStatus;
 use std::panic::Location;
 
-use flareapp_core::{PreviousError, Report, ReportId, erased_exception_class};
+use flareapp_core::{Report, ReportId, erased_exception_class};
 
 /// Reports an `anyhow::Error`.
 ///
@@ -73,7 +72,6 @@ pub fn report_with<F: FnOnce(&mut Report)>(
         format!("{error:#}"),
         Location::caller(),
     );
-    report.set_previous(error.chain().skip(1).map(PreviousError::from_error));
 
     match usable_backtrace(error) {
         Some(text) => report.set_frames(flareapp_backtrace::from_std_backtrace(text, &client)),
@@ -179,21 +177,28 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reports_the_chain_below_the_outermost_error_as_previous_errors() {
-        assert_eq!(
-            report_with_context().1["previous"],
-            serde_json::json!([{
-                "exceptionClass": "ConfigMissing",
-                "message": "config file is missing",
-                "stacktrace": [],
-            }])
-        );
+    #[derive(Debug)]
+    struct SavingFailed(std::io::Error);
+
+    impl fmt::Display for SavingFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the invoice cannot be saved")
+        }
     }
 
+    impl std::error::Error for SavingFailed {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// The report is named after the root cause, so the errors above it are
+    /// wrappers, not causes.
     #[test]
-    fn reports_of_errors_without_a_cause_have_no_previous_errors() {
-        let error = anyhow::Error::new(ConfigMissing);
+    fn reports_have_no_previous_errors() {
+        let error = Err::<(), _>(SavingFailed(std::io::Error::other("disk full")))
+            .context("closing the month")
+            .unwrap_err();
 
         let transport = test_support::run(|config| config, || _ = report(&error));
 
