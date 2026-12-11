@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "playgrounds/actix", "playgrounds/axum", "playgrounds/laravel", "playgrounds/pipeline"]
 
 [workspace.package]
-version = "0.3.7"
+version = "0.3.8"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -13,22 +13,22 @@ keywords = ["flare", "error-reporting", "opentelemetry", "logging", "tracing"]
 categories = ["development-tools::debugging"]
 
 [workspace.dependencies]
-flareapp = { path = "crates/flareapp", version = "0.3.7" }
-flareapp-actix = { path = "crates/flareapp-actix", version = "0.3.7" }
-flareapp-backtrace = { path = "crates/flareapp-backtrace", version = "0.3.7" }
-flareapp-anyhow = { path = "crates/flareapp-anyhow", version = "0.3.7" }
-flareapp-core = { path = "crates/flareapp-core", version = "0.3.7" }
-flareapp-laravel = { path = "crates/flareapp-laravel", version = "0.3.7" }
-flareapp-log = { path = "crates/flareapp-log", version = "0.3.7" }
+flareapp = { path = "crates/flareapp", version = "0.3.8" }
+flareapp-actix = { path = "crates/flareapp-actix", version = "0.3.8" }
+flareapp-backtrace = { path = "crates/flareapp-backtrace", version = "0.3.8" }
+flareapp-anyhow = { path = "crates/flareapp-anyhow", version = "0.3.8" }
+flareapp-core = { path = "crates/flareapp-core", version = "0.3.8" }
+flareapp-laravel = { path = "crates/flareapp-laravel", version = "0.3.8" }
+flareapp-log = { path = "crates/flareapp-log", version = "0.3.8" }
 flareapp-macros = { path = "crates/flareapp-macros", version = "0.3.5" }
-flareapp-opentelemetry = { path = "crates/flareapp-opentelemetry", version = "0.3.7" }
-flareapp-otlp = { path = "crates/flareapp-otlp", version = "0.3.7" }
-flareapp-panic = { path = "crates/flareapp-panic", version = "0.3.7" }
-flareapp-reqwest = { path = "crates/flareapp-reqwest", version = "0.3.7" }
-flareapp-sqlx = { path = "crates/flareapp-sqlx", version = "0.3.7" }
-flareapp-tower = { path = "crates/flareapp-tower", version = "0.3.7" }
-flareapp-tracing = { path = "crates/flareapp-tracing", version = "0.3.7" }
-flareapp-web = { path = "crates/flareapp-web", version = "0.3.7" }
+flareapp-opentelemetry = { path = "crates/flareapp-opentelemetry", version = "0.3.8" }
+flareapp-otlp = { path = "crates/flareapp-otlp", version = "0.3.8" }
+flareapp-panic = { path = "crates/flareapp-panic", version = "0.3.8" }
+flareapp-reqwest = { path = "crates/flareapp-reqwest", version = "0.3.8" }
+flareapp-sqlx = { path = "crates/flareapp-sqlx", version = "0.3.8" }
+flareapp-tower = { path = "crates/flareapp-tower", version = "0.3.8" }
+flareapp-tracing = { path = "crates/flareapp-tracing", version = "0.3.8" }
+flareapp-web = { path = "crates/flareapp-web", version = "0.3.8" }
 
 actix-web = { version = "4.17.0", default-features = false }
 anyhow = "1.0.104"
