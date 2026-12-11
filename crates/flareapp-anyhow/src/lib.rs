@@ -20,6 +20,9 @@
 //!   output, like a struct or enum variant name, or `reqwest::Error`. A
 //!   `std::io::Error` gets its type name. `anyhow!("…")` errors have no type,
 //!   so they get `anyhow::Error`.
+//! - **Previous errors**: none. The report is named after the root cause, and the
+//!   root cause has no cause. Every other error in the chain wraps the root cause,
+//!   and the message already holds the text of the whole chain.
 //! - **Stack trace**: the stack trace that `anyhow` captured where the error was
 //!   created. `anyhow` captures a stack trace only when `RUST_BACKTRACE` or
 //!   `RUST_LIB_BACKTRACE` is set. Without one, this crate captures the stack trace
@@ -172,6 +175,34 @@ mod tests {
             report_with_context().1["message"],
             "loading config: config file is missing"
         );
+    }
+
+    #[derive(Debug)]
+    struct SavingFailed(std::io::Error);
+
+    impl fmt::Display for SavingFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the invoice cannot be saved")
+        }
+    }
+
+    impl std::error::Error for SavingFailed {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// The report is named after the root cause, so the errors above it are
+    /// wrappers, not causes.
+    #[test]
+    fn reports_have_no_previous_errors() {
+        let error = Err::<(), _>(SavingFailed(std::io::Error::other("disk full")))
+            .context("closing the month")
+            .unwrap_err();
+
+        let transport = test_support::run(|config| config, || _ = report(&error));
+
+        assert_eq!(transport.bodies("/v1/errors")[0].get("previous"), None);
     }
 
     #[test]

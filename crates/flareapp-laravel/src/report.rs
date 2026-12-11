@@ -1,11 +1,12 @@
 //! Turns the failures that Laravel reports into Flare error reports.
 
 use std::backtrace::BacktraceStatus;
+use std::error::Error;
 use std::panic::Location;
 
 use serde_json::Value;
 
-use flareapp_core::{Frame, Report};
+use flareapp_core::{Frame, PreviousError, Report, erased_exception_class};
 
 use crate::request;
 
@@ -46,24 +47,65 @@ pub(crate) fn report(error: &laravel::Error) {
 /// it became a `laravel::Error`. The message has the whole chain of causes. The
 /// place of the report is the place where the error started, or the place of the
 /// panic.
+///
+/// The previous errors of the report are the causes of the error, see
+/// [`previous_errors`]. A panic has no causes, so its report has no previous
+/// errors.
 fn build(error: &laravel::Error) -> Report {
-    let (class, message, place) = if is_panic(error) {
+    let (class, message, place, previous) = if is_panic(error) {
         let text = error.to_string();
         let (place, message) = parse_panic(&text);
 
-        (PANIC_CLASS, message.to_owned(), place)
+        (PANIC_CLASS, message.to_owned(), place, Vec::new())
     } else {
         let place = error.location().map(Frame::from_location);
+        let previous = previous_errors(error).collect();
 
-        (error.type_name(), format!("{error:#}"), place)
+        (error.type_name(), format!("{error:#}"), place, previous)
     };
 
     // `Report::new` needs a place, and the place of this call is not the place of
     // the error. So the report always gets its own place.
     let mut report = Report::new(class, message, Location::caller());
     report.set_location(place.unwrap_or_else(unknown_place));
+    report.set_previous(previous);
 
     report
+}
+
+/// Returns the causes of an error, the direct cause first: the errors in the
+/// chain below the error that names the report.
+///
+/// The chain of a `laravel::Error` starts with its context messages, and the
+/// message of the report already holds their text. `laravel::Error` does not tell
+/// which error in the chain has the type of [`laravel::Error::type_name`]. So the
+/// error that names the report is the first error in the chain that is not a
+/// context message. Every error below it is a cause, also an error without a
+/// class.
+///
+/// An error whose `Debug` output has no name, like `"text"`, counts as a context
+/// message. When the error that names the report has such a `Debug` output, its
+/// direct cause is taken as the error that names the report, and that cause is
+/// left out.
+fn previous_errors(error: &laravel::Error) -> impl Iterator<Item = PreviousError> + '_ {
+    error
+        .chain()
+        .skip_while(|&entry| is_context_message(entry))
+        .skip(1)
+        .map(PreviousError::from_error)
+}
+
+/// Returns `true` when an error in the chain is a context message: an error
+/// without a class, because [`erased_exception_class`] reads no name from its
+/// `Debug` output, or a message of `laravel::Error::context`. Laravel keeps such
+/// a message in a private `Message` type, whose `Debug` output is
+/// `Message("the text")`.
+fn is_context_message(entry: &(dyn Error + 'static)) -> bool {
+    match erased_exception_class(entry).as_deref() {
+        None => true,
+        Some("Message") => format!("{entry:?}") == format!("Message({:?})", entry.to_string()),
+        Some(_) => false,
+    }
 }
 
 /// Returns the frame of an error whose place is unknown, like an error that
@@ -192,7 +234,129 @@ fn add_laravel_context(report: &mut Report) {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt;
+    use std::io;
+
     use super::*;
+
+    #[derive(Debug)]
+    struct QueryError(io::Error);
+
+    impl fmt::Display for QueryError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the query failed")
+        }
+    }
+
+    impl Error for QueryError {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// Returns the class and the message of each previous error of a report.
+    fn previous(report: &Report) -> Vec<(&str, &str)> {
+        report
+            .previous()
+            .iter()
+            .map(|previous| (previous.exception_class.as_str(), previous.message.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn reports_the_causes_of_an_error_as_previous_errors() {
+        let error = laravel::Error::from(QueryError(io::Error::other("disk full")));
+
+        let report = build(&error);
+
+        assert_eq!(previous(&report).len(), 1);
+        assert!(previous(&report)[0].0.ends_with("io::error::Error"));
+        assert_eq!(previous(&report)[0].1, "disk full");
+    }
+
+    #[test]
+    fn reports_of_an_error_with_a_context_leave_out_the_context_and_the_error() {
+        let error = laravel::Error::from(QueryError(io::Error::other("disk full")))
+            .context("loading the invoice");
+
+        let report = build(&error);
+
+        assert!(report.exception_class().ends_with("QueryError"));
+        assert_eq!(previous(&report).len(), 1);
+        assert_eq!(previous(&report)[0].1, "disk full");
+    }
+
+    #[derive(Debug)]
+    struct LookupFailed(Box<dyn Error + Send + Sync>);
+
+    impl fmt::Display for LookupFailed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the lookup failed")
+        }
+    }
+
+    impl Error for LookupFailed {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(self.0.as_ref())
+        }
+    }
+
+    #[test]
+    fn reports_keep_causes_without_a_class() {
+        let error = laravel::Error::from(LookupFailed("no such row".into())).context("loading");
+
+        let report = build(&error);
+
+        assert_eq!(previous(&report), [("Error", "no such row")]);
+    }
+
+    /// An error whose `Debug` output has no name.
+    struct Nameless(QueryError);
+
+    impl fmt::Debug for Nameless {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("\"the lookup failed\"")
+        }
+    }
+
+    impl fmt::Display for Nameless {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the lookup failed")
+        }
+    }
+
+    impl Error for Nameless {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// The client cannot tell an error without a class from a context message.
+    /// So the client takes the direct cause, the `QueryError`, as the error that
+    /// names the report, and leaves that cause out.
+    #[test]
+    fn reports_of_an_error_without_a_class_leave_out_its_direct_cause() {
+        let error = laravel::Error::from(Nameless(QueryError(io::Error::other("disk full"))));
+
+        let report = build(&error);
+
+        assert_eq!(previous(&report).len(), 1);
+        assert_eq!(previous(&report)[0].1, "disk full");
+    }
+
+    #[test]
+    fn reports_of_an_error_without_a_cause_have_no_previous_errors() {
+        let report = build(&laravel::Error::msg("the lookup broke").context("loading"));
+
+        assert_eq!(report.previous(), []);
+    }
+
+    #[test]
+    fn laravel_contexts_are_context_messages() {
+        let error = laravel::Error::msg("the lookup broke").context("loading the invoice");
+
+        assert!(error.chain().all(is_context_message));
+    }
 
     #[test]
     fn reads_the_place_and_the_message_of_a_panic() {

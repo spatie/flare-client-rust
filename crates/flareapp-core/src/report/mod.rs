@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io;
+use std::iter;
 use std::panic::{self, AssertUnwindSafe, Location};
 use std::slice;
 use std::sync::Arc;
@@ -162,6 +163,54 @@ pub trait ResolveFrames: Send + fmt::Debug {
     fn resolve(self: Box<Self>, location: &Frame) -> StackTrace;
 }
 
+/// One cause of a reported error: an error in the [`Error::source`] chain below
+/// the reported error.
+///
+/// Flare shows the causes below the error, as its previous exceptions. A cause
+/// has no stack trace of its own, so Flare shows it without frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PreviousError {
+    /// The exception class, like `RowNotFound`.
+    pub exception_class: String,
+    /// The message, like `no rows returned by a query that expected to return at
+    /// least one row`.
+    pub message: String,
+}
+
+impl PreviousError {
+    /// Creates a cause from its exception class and its message.
+    pub fn new<C: Into<String>, M: Into<String>>(exception_class: C, message: M) -> Self {
+        Self {
+            exception_class: exception_class.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Copies the class and the message of a cause. The type of a cause is
+    /// hidden, so the class is the class that [`erased_exception_class`]
+    /// returns. When that function finds no class, the class is `Error`. The
+    /// message is the `Display` output of the cause.
+    pub fn from_error(error: &(dyn Error + 'static)) -> Self {
+        Self::new(erased_class_or_fallback(error), error.to_string())
+    }
+}
+
+/// How many causes a report keeps.
+///
+/// A [`Error::source`] chain can point back to an earlier error and never end.
+/// This limit stops the Flare client from following such a chain forever.
+const MAX_PREVIOUS_ERRORS: usize = 32;
+
+/// Returns the causes of an error, from its [`Error::source`] chain, the direct
+/// cause first. Returns at most [`MAX_PREVIOUS_ERRORS`] causes.
+pub(crate) fn previous_errors(error: &(dyn Error + 'static)) -> Vec<PreviousError> {
+    iter::successors(error.source(), |&source| source.source())
+        .take(MAX_PREVIOUS_ERRORS)
+        .map(PreviousError::from_error)
+        .collect()
+}
+
 /// The trace of a report, once the Flare client looked it up. See
 /// [`Report::resolve_trace`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +248,8 @@ pub struct Report {
     /// The captured stack trace. The worker thread resolves it with
     /// [`Report::resolve_frames`].
     frames: Option<Box<dyn ResolveFrames>>,
+    /// The causes of the reported error, the direct cause first.
+    previous: Vec<PreviousError>,
     context: BTreeMap<String, Value>,
     attributes: BTreeMap<String, Value>,
     scope: Scope,
@@ -256,6 +307,7 @@ impl Report {
             seen_at_unix_nano: now_unix_nanos(),
             location,
             frames: None,
+            previous: Vec::new(),
             context: BTreeMap::new(),
             attributes: BTreeMap::new(),
             scope: Scope::default(),
@@ -271,8 +323,14 @@ impl Report {
     /// For a `dyn Error`, the exception class is the class that
     /// [`erased_exception_class`] returns. When that function finds no class, the
     /// class is `Error`.
+    ///
+    /// The causes of the error, from its [`Error::source`] chain, become the
+    /// previous errors of the report. See [`Report::set_previous`].
     pub fn from_error<E: ReportableError + ?Sized>(error: &E, location: &Location<'_>) -> Self {
-        Self::new(exception_class(error), error.to_string(), location)
+        let mut report = Self::new(exception_class(error), error.to_string(), location);
+        report.previous = previous_errors(error.as_dyn_error());
+
+        report
     }
 
     /// Creates a report for an error whose type is hidden, like the error in a
@@ -281,11 +339,14 @@ impl Report {
     /// The exception class is the class that [`erased_exception_class`] returns,
     /// so a `std::io::Error` gets its real type name. When that function finds no
     /// class, the class is `Error`.
+    ///
+    /// The causes of the error, from its [`Error::source`] chain, become the
+    /// previous errors of the report. See [`Report::set_previous`].
     pub fn from_erased_error(error: &(dyn Error + 'static), location: &Location<'_>) -> Self {
-        let class =
-            erased_exception_class(error).unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned());
+        let mut report = Self::new(erased_class_or_fallback(error), error.to_string(), location);
+        report.previous = previous_errors(error);
 
-        Self::new(class, error.to_string(), location)
+        report
     }
 
     /// Creates a report for a message, like a log line that needs attention.
@@ -328,6 +389,36 @@ impl Report {
     /// Marks the error as handled by your code (`true`, the default) or not.
     pub fn set_handled(&mut self, handled: bool) {
         self.handled = handled;
+    }
+
+    /// Returns the causes of the reported error, the direct cause first.
+    pub fn previous(&self) -> &[PreviousError] {
+        &self.previous
+    }
+
+    /// Sets the causes of the reported error, the direct cause first and the root
+    /// cause last. Flare shows them as the previous exceptions of the error.
+    ///
+    /// This function replaces the causes that the report had. It keeps at most 32
+    /// causes, so it also stops on an iterator that never ends.
+    /// [`Report::from_error`] and [`Report::from_erased_error`] already set the
+    /// causes of the error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::panic::Location;
+    ///
+    /// use flareapp_core::{PreviousError, Report};
+    ///
+    /// let mut report = Report::new("my_app::PaymentFailed", "payment failed", Location::caller());
+    /// report.set_previous([PreviousError::new(
+    ///     "my_app::CardDeclined",
+    ///     "the card was declined",
+    /// )]);
+    /// ```
+    pub fn set_previous<I: IntoIterator<Item = PreviousError>>(&mut self, previous: I) {
+        self.previous = previous.into_iter().take(MAX_PREVIOUS_ERRORS).collect();
     }
 
     /// Adds a piece of context to this report only.
@@ -535,8 +626,13 @@ fn exception_class<E: ReportableError + ?Sized>(error: &E) -> String {
         return type_name.to_owned();
     }
 
-    erased_exception_class(error.as_dyn_error())
-        .unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned())
+    erased_class_or_fallback(error.as_dyn_error())
+}
+
+/// Returns the class that [`erased_exception_class`] returns, or
+/// [`FALLBACK_EXCEPTION_CLASS`] when that function finds no class.
+pub(crate) fn erased_class_or_fallback(error: &(dyn Error + 'static)) -> String {
+    erased_exception_class(error).unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned())
 }
 
 /// Removes every `&`, `Box` and `Arc` around a type name. For example,

@@ -88,6 +88,7 @@ OTLP/JSON rules we must follow (strict mode):
   "seenAtUnixNano": 1761645600123000000,
   "stacktrace": [{ "file", "lineNumber", "columnNumber", "method", "class",
                    "codeSnippet", "arguments": null, "isApplicationFrame" }],
+  "previous": [{ "exceptionClass": "RowNotFound", "message": "…", "stacktrace": [] }],
   "events": [{ "type", "startTimeUnixNano", "endTimeUnixNano", "attributes" }],
   "attributes": { "flat.key": "…" },
   "handled": true,
@@ -99,7 +100,13 @@ OTLP/JSON rules we must follow (strict mode):
 }
 ```
 
-- **No `previous`.** Rust error causes (`source()`) have no stack frames of their own, and the backend drops `previous` entries without frames. So we do not send causes as `previous`. Reports from `tracing` error events list them in the context instead (section 7).
+- **`previous`** holds the causes below the error that names the report, the direct cause first and the root cause last. An error above the naming error wraps it, so it is not a cause and never goes in `previous`. The key is left out when the error has no causes.
+  - **Entry**: an `exceptionClass`, a `message` and an empty `stacktrace`, because a Rust cause has no stack frames of its own. The class is the class of `erased_exception_class`, with `Error` as the fallback, because the type of a cause is hidden behind `&dyn Error`. The message is the `Display` output.
+  - **`report_error`, `Box<dyn Error>` reports and `error!` events with an `error` field** send the chain below the reported error.
+  - **Laravel** names the report after `type_name()`, but `laravel::Error` does not say which error in `chain()` has that type. So the client skips the context messages at the start of the chain (an error without a class, or the private `Message` type of `context()`), takes the next error as the error that names the report, and sends every error below it, also one without a class. When the error that names the report has a `Debug` output without a name, the client takes its direct cause as the naming error instead, and leaves that cause out. The `Message` check reads the `Debug` output, so an error of your own that prints like `Message("…")` is skipped too. A panic has no causes.
+  - **`anyhow`** sends no `previous`. Its report is named after the root cause, and the root cause has no cause. The other errors in the chain wrap the root cause, and the message already holds the text of the whole chain.
+  - **Limits**: the client follows at most 32 causes, so a chain that points back to itself still ends. Flare keeps the first five, so a report that is too big also keeps only the first five, with the start of each message.
+  - **Flare version**: Flare dropped `previous` entries without frames before it accepted them, so the causes only show on a Flare version that accepts them.
 - `applicationPath` is the app's `CARGO_MANIFEST_DIR`, set by `config!()`. Flare uses it to shorten file paths.
 - `events` holds the timeline: glows (`glow`) and recent logs (`log`). These are Flare's generic event types, the same that spans use (section 8).
 - `attributes` is a flat map: resource attributes, the scope's context and user, and request data.
@@ -293,7 +300,7 @@ Feature `tracing`. One `tracing_subscriber::Layer` collects the data below. An a
   - `traceId` and `spanId` come from the current span.
 - **Spans**: each span becomes an OTLP `Span`, with its parent, timings and fields as attributes.
 - **Breadcrumbs**: the last N events (default 100) stay in the current scope, so an error report carries the recent timeline.
-- **Errors (optional)**: with `report_errors(true)`, `error!` events are reported too. An event whose `error` field holds a `&dyn Error` is reported as that error: the class is the name at the start of its `Debug` output (a `&dyn Error` has no type name), the message is its `Display` output, and the context holds the event's message and fields under `log` and the `source()` chain under `error`. A shared error handler logs all errors on one line, so without this every error would land in one Flare group. Other `error!` events are reported like `report_message`, with class `Log`. An event without a message, like the one of `#[instrument(err)]`, uses the text of its `error` field as the message.
+- **Errors (optional)**: with `report_errors(true)`, `error!` events are reported too. An event whose `error` field holds a `&dyn Error` is reported as that error: the class is the name at the start of its `Debug` output (a `&dyn Error` has no type name), the message is its `Display` output, the `source()` chain goes in `previous` (section 4.3), and the context holds the event's message and fields under `log`. A shared error handler logs all errors on one line, so without this every error would land in one Flare group. Other `error!` events are reported like `report_message`, with class `Log`. An event without a message, like the one of `#[instrument(err)]`, uses the text of its `error` field as the message.
 
 We support the same special fields as `tracing-opentelemetry`, so existing instrumentation works as-is: `otel.name`, `otel.kind`, `otel.status_code`, `otel.status_description`.
 
@@ -400,7 +407,7 @@ All of this happens on the worker thread.
 - **Partial success**: an OTLP server can accept a request and still reject some records, or send a warning. A transport returns the body of the response as bytes (`Response.body` is a `Vec<u8>`), so the worker thread reads the partial success from protobuf and from JSON responses. In debug mode, it prints the number of rejected records and the message. The ureq transport reads at most 16 KB of the body.
 - **Transport errors**: a transport returns a `TransportError` only when no HTTP response came back, like on a connection error. An HTTP error status is a `Response`. A `TransportError` shows the message of the wrapped error, and returns the cause of the wrapped error as its source. So a tool that prints the whole chain of causes shows each message once.
 - **Panics in the transport**: the worker thread catches a panic in the transport. The request then fails like a request with a connection error, and the worker thread keeps running.
-- **Size**: an error report is trimmed to 512 KB: drop frames from the bottom of the stack and shorten the message, then drop the timeline. Flare rejects error bodies over 550,000 bytes.
+- **Size**: an error report is trimmed to 512 KB: drop frames from the bottom of the stack, keep the first five causes and shorten the messages, then drop the timeline. Flare rejects error bodies over 550,000 bytes.
 - **gzip** (feature `gzip`): `Content-Encoding: gzip`. Not supported by Flare's ingress today, so it waits for the backend.
 - **Auth**: `x-api-token` header. Traces and logs need the **private** API key.
 - **Flush**: `flush(timeout)` and the drop guard wait until the data that was queued before the call is sent. Data that arrives later goes out on the normal schedule. A flush returns `false` right away when the rest can only be retried after the timeout. The default timeout is 2 seconds.
