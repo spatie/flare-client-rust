@@ -52,24 +52,23 @@ pub(crate) fn report(error: &laravel::Error) {
 /// [`previous_errors`]. A panic has no causes, so its report has no previous
 /// errors.
 fn build(error: &laravel::Error) -> Report {
-    let (class, message, place) = if is_panic(error) {
+    let (class, message, place, previous) = if is_panic(error) {
         let text = error.to_string();
         let (place, message) = parse_panic(&text);
 
-        (PANIC_CLASS, message.to_owned(), place)
+        (PANIC_CLASS, message.to_owned(), place, Vec::new())
     } else {
         let place = error.location().map(Frame::from_location);
+        let previous = previous_errors(error).collect();
 
-        (error.type_name(), format!("{error:#}"), place)
+        (error.type_name(), format!("{error:#}"), place, previous)
     };
 
     // `Report::new` needs a place, and the place of this call is not the place of
     // the error. So the report always gets its own place.
     let mut report = Report::new(class, message, Location::caller());
     report.set_location(place.unwrap_or_else(unknown_place));
-    if !is_panic(error) {
-        report.set_previous(previous_errors(error));
-    }
+    report.set_previous(previous);
 
     report
 }
@@ -102,11 +101,11 @@ fn previous_errors(error: &laravel::Error) -> impl Iterator<Item = PreviousError
 /// a message in a private `Message` type, whose `Debug` output is
 /// `Message("the text")`.
 fn is_context_message(entry: &(dyn Error + 'static)) -> bool {
-    if erased_exception_class(entry).is_none() {
-        return true;
+    match erased_exception_class(entry).as_deref() {
+        None => true,
+        Some("Message") => format!("{entry:?}") == format!("Message({:?})", entry.to_string()),
+        Some(_) => false,
     }
-
-    format!("{entry:?}") == format!("Message({:?})", entry.to_string())
 }
 
 /// Returns the frame of an error whose place is unknown, like an error that
@@ -309,6 +308,40 @@ mod tests {
         let report = build(&error);
 
         assert_eq!(previous(&report), [("Error", "no such row")]);
+    }
+
+    /// An error whose `Debug` output has no name.
+    struct Nameless(QueryError);
+
+    impl fmt::Debug for Nameless {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("\"the lookup failed\"")
+        }
+    }
+
+    impl fmt::Display for Nameless {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the lookup failed")
+        }
+    }
+
+    impl Error for Nameless {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// The client cannot tell an error without a class from a context message.
+    /// So the client takes the direct cause, the `QueryError`, as the error that
+    /// names the report, and leaves that cause out.
+    #[test]
+    fn reports_of_an_error_without_a_class_leave_out_its_direct_cause() {
+        let error = laravel::Error::from(Nameless(QueryError(io::Error::other("disk full"))));
+
+        let report = build(&error);
+
+        assert_eq!(previous(&report).len(), 1);
+        assert_eq!(previous(&report)[0].1, "disk full");
     }
 
     #[test]

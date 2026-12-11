@@ -169,6 +169,7 @@ pub trait ResolveFrames: Send + fmt::Debug {
 /// Flare shows the causes below the error, as its previous exceptions. A cause
 /// has no stack trace of its own, so Flare shows it without frames.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PreviousError {
     /// The exception class, like `RowNotFound`.
     pub exception_class: String,
@@ -178,15 +179,20 @@ pub struct PreviousError {
 }
 
 impl PreviousError {
+    /// Creates a cause from its exception class and its message.
+    pub fn new<C: Into<String>, M: Into<String>>(exception_class: C, message: M) -> Self {
+        Self {
+            exception_class: exception_class.into(),
+            message: message.into(),
+        }
+    }
+
     /// Copies the class and the message of a cause. The type of a cause is
     /// hidden, so the class is the class that [`erased_exception_class`]
     /// returns. When that function finds no class, the class is `Error`. The
     /// message is the `Display` output of the cause.
     pub fn from_error(error: &(dyn Error + 'static)) -> Self {
-        Self {
-            exception_class: erased_class_or_fallback(error),
-            message: error.to_string(),
-        }
+        Self::new(erased_class_or_fallback(error), error.to_string())
     }
 }
 
@@ -406,10 +412,10 @@ impl Report {
     /// use flareapp_core::{PreviousError, Report};
     ///
     /// let mut report = Report::new("my_app::PaymentFailed", "payment failed", Location::caller());
-    /// report.set_previous([PreviousError {
-    ///     exception_class: "my_app::CardDeclined".to_owned(),
-    ///     message: "the card was declined".to_owned(),
-    /// }]);
+    /// report.set_previous([PreviousError::new(
+    ///     "my_app::CardDeclined",
+    ///     "the card was declined",
+    /// )]);
     /// ```
     pub fn set_previous<I: IntoIterator<Item = PreviousError>>(&mut self, previous: I) {
         self.previous = previous.into_iter().take(MAX_PREVIOUS_ERRORS).collect();
@@ -620,8 +626,7 @@ fn exception_class<E: ReportableError + ?Sized>(error: &E) -> String {
         return type_name.to_owned();
     }
 
-    erased_exception_class(error.as_dyn_error())
-        .unwrap_or_else(|| FALLBACK_EXCEPTION_CLASS.to_owned())
+    erased_class_or_fallback(error.as_dyn_error())
 }
 
 /// Returns the class that [`erased_exception_class`] returns, or

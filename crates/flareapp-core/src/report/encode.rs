@@ -32,6 +32,9 @@ const MAX_TRIMMED_FRAMES: usize = 50;
 /// How many characters of the message a trimmed report keeps.
 const MAX_TRIMMED_MESSAGE: usize = 10_000;
 
+/// How many causes a trimmed report keeps. Flare keeps only the first five.
+const MAX_TRIMMED_PREVIOUS: usize = 5;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportPayload<'a> {
@@ -119,9 +122,10 @@ impl ResolvedReport {
     /// Encodes the report as the JSON body for `/v1/errors`.
     ///
     /// When the body is bigger than [`MAX_REPORT_BYTES`], this function keeps only
-    /// the first frames and the start of the message and of each cause. Then the function drops the
-    /// queries, and then the rest of the timeline. The body can still be too big,
-    /// for example when the context is very large.
+    /// the first frames, the first causes, and the start of the message and of
+    /// each cause. Then the function drops the queries, and then the rest of the
+    /// timeline. The body can still be too big, for example when the context is
+    /// very large.
     pub(crate) fn encode(&self, resource: &Resource) -> serde_json::Result<Vec<u8>> {
         let report = &self.report;
         let trace = report.trace.context();
@@ -155,6 +159,7 @@ impl ResolvedReport {
 
         payload.stacktrace.truncate(MAX_TRIMMED_FRAMES);
         payload.message = Cow::Owned(trimmed_message(&report.message));
+        payload.previous.truncate(MAX_TRIMMED_PREVIOUS);
         for previous in &mut payload.previous {
             previous.message = Cow::Owned(trimmed_message(&previous.message));
         }
@@ -982,6 +987,25 @@ mod tests {
         assert_eq!(
             json["stacktrace"].as_array().map(Vec::len),
             Some(MAX_TRIMMED_FRAMES)
+        );
+    }
+
+    #[test]
+    fn trims_the_causes_of_large_reports() {
+        let mut report = report();
+        report.set_previous((0..32).map(|_| PreviousError::new("Cause", "é".repeat(20_000))));
+
+        let body = report.resolve_frames(false).encode(&resource()).unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        let previous = json["previous"].as_array().unwrap();
+
+        assert!(body.len() <= MAX_REPORT_BYTES);
+        assert_eq!(previous.len(), MAX_TRIMMED_PREVIOUS);
+        assert_eq!(
+            previous[0]["message"]
+                .as_str()
+                .map(|message| message.chars().count()),
+            Some(MAX_TRIMMED_MESSAGE)
         );
     }
 
