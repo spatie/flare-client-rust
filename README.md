@@ -31,6 +31,23 @@ You can install the package with Cargo:
 cargo add flareapp
 ```
 
+## Removing sensitive data
+
+Use `Config::before_send` with `Report::set_message` to scrub a report's message before sending it. The messages of previous errors are separate. Replace them with `Report::set_previous` when needed.
+
+```rust
+let _flare = flareapp::init(flareapp::config!()
+    .censor_query_parameters(["api_key", "access_token"])
+    .before_send(|report| {
+        report.set_message(report.message().replace("private-value", "REDACTED"));
+        report.set_previous([]);
+
+        true
+    }));
+```
+
+The web integrations redact `token`, `password`, `password_confirmation`, `code` and signed-URL credentials by default. `Config::censor_query_parameters` adds names without removing these defaults. Names match exactly after URL decoding, ignoring ASCII letter case. Every matching value becomes `REDACTED` in `url.full`, `url.query`, request entry points and outgoing reqwest spans. The actual request and unmatched parameters stay unchanged. Nested names like `user[token]` need an exact configured name. Query redaction does not scrub paths, fragments, arbitrary attributes or error messages.
+
 ## Testing
 
 ```bash

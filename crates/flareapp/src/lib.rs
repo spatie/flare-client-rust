@@ -42,6 +42,38 @@
 //! Keep the guard in a named variable like `_flare`. `let _ = flareapp::init(…)`
 //! drops the guard right away and stops the Flare client.
 //!
+//! # Removing sensitive data
+//!
+//! Use [`Config::before_send`] to scrub report messages before they leave the
+//! process. [`Report::set_message`] replaces the top-level message. Previous
+//! errors have separate messages, which [`Report::set_previous`] can replace.
+//!
+//! ```no_run
+//! let _flare = flareapp::init(flareapp::config!().before_send(|report| {
+//!     report.set_message(report.message().replace("private-value", "REDACTED"));
+//!     report.set_previous([]);
+//!
+//!     true
+//! }));
+//! ```
+//!
+//! The web integrations redact query parameters named `token`, `password`,
+//! `password_confirmation`, `code` and the signatures and credentials of signed
+//! URLs. Redaction covers `url.full`, `url.query`, request entry points and
+//! outgoing reqwest spans. Values become `REDACTED`. The actual request does not
+//! change. Add application-specific names with [`Config::censor_query_parameters`]:
+//!
+//! ```no_run
+//! let _flare = flareapp::init(flareapp::config!()
+//!     .censor_query_parameters(["api_key", "access_token"]));
+//! ```
+//!
+//! Names match exactly after URL decoding, ignoring ASCII letter case. Repeated
+//! calls add names and keep the defaults. Every matching occurrence is redacted.
+//! Nested names like `user[token]` need their own configured name. Unmatched
+//! parameters keep their original encoding. Paths, fragments, arbitrary
+//! attributes and error messages are not scrubbed by query redaction.
+//!
 //! # How data is sent
 //!
 //! The Flare client sends logs and traces as OTLP, the standard format of

@@ -13,8 +13,9 @@
 //! receiving service continues the trace. When tracing is off, the middleware
 //! sends the call unchanged.
 //!
-//! The URL on the span has no user name, password or URL signature. See
-//! `flareapp_web::redact_url`.
+//! The URL on the span has no user name, password or sensitive query parameter
+//! values. See `flareapp_web::redact_url` and
+//! [`Config::censor_query_parameters`](flareapp_core::Config::censor_query_parameters).
 //!
 //! With another HTTP client, add the header yourself with
 //! `flareapp_tracing::current_traceparent()`.
@@ -317,7 +318,7 @@ mod tests {
         let mut url = reqwest::Url::parse(&url).unwrap();
         url.set_username("me").unwrap();
         url.set_password(Some("secret")).unwrap();
-        url.set_query(Some("X-Amz-Signature=abc&page=2"));
+        url.set_query(Some("X-Amz-Signature=abc&token=secret&page=2"));
 
         let spans = run(async {
             client()
@@ -345,7 +346,7 @@ mod tests {
         let url = signed_call_url();
 
         assert!(
-            url.ends_with("/orders?X-Amz-Signature=REDACTED&page=2"),
+            url.ends_with("/orders?X-Amz-Signature=REDACTED&token=REDACTED&page=2"),
             "{url}"
         );
     }

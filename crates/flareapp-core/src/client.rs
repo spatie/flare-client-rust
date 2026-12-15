@@ -131,6 +131,7 @@ pub struct Client {
     workspace_root: Option<String>,
     traces_sample_rate: f64,
     censor_client_ips: bool,
+    censor_query_parameters: Vec<String>,
     /// `true` when the resource already has a framework, from the config or from an
     /// earlier [`Client::set_framework`] call.
     has_framework: AtomicBool,
@@ -220,6 +221,7 @@ impl Client {
             workspace_root: config.workspace_root,
             traces_sample_rate: config.traces_sample_rate,
             censor_client_ips: config.censor_client_ips,
+            censor_query_parameters: config.censor_query_parameters,
             has_framework: AtomicBool::new(config.framework.is_some()),
             worker: Mutex::new(Some(WorkerThread { handle, stopped })),
         })
@@ -269,6 +271,12 @@ impl Client {
     /// [`Config::censor_client_ips`].
     pub fn censors_client_ips(&self) -> bool {
         self.censor_client_ips
+    }
+
+    /// Returns the additional query parameter names that the web integrations
+    /// redact. See [`Config::censor_query_parameters`].
+    pub fn censored_query_parameters(&self) -> &[String] {
+        &self.censor_query_parameters
     }
 
     /// Queues an error report for sending. Returns right away.
@@ -593,6 +601,7 @@ impl fmt::Debug for Client {
             .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
             .field("censor_client_ips", &self.censor_client_ips)
+            .field("censor_query_parameters", &self.censor_query_parameters)
             .field("has_framework", &self.has_framework)
             .finish_non_exhaustive()
     }
@@ -843,6 +852,30 @@ mod tests {
         let requests = transport.requests();
         assert_eq!(content_type(&requests[0]), Some("application/json"));
         assert_eq!(json(&requests[0])["message"], "payment failed");
+    }
+
+    #[test]
+    fn before_send_scrubs_messages_in_the_sent_payload() {
+        let transport = FakeTransport::default();
+        let client = Client::start(config(&transport).before_send(|report| {
+            report.set_message(report.message().replace("private-uuid", "REDACTED"));
+
+            true
+        }))
+        .unwrap();
+        let mut report = Report::new(
+            "DatabaseError",
+            "invalid uuid: private-uuid",
+            std::panic::Location::caller(),
+        );
+        report.set_previous([crate::PreviousError::new("Cause", "unchanged cause")]);
+        client.send_report(report);
+        assert!(client.flush(WAIT));
+
+        let body = &transport.bodies("/v1/errors")[0];
+        assert_eq!(body["message"], "invalid uuid: REDACTED");
+        assert_eq!(body["exceptionClass"], "DatabaseError");
+        assert_eq!(body["previous"][0]["message"], "unchanged cause");
     }
 
     #[test]

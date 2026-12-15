@@ -14,6 +14,7 @@ categories.workspace = true
 flareapp-core.workspace = true
 flareapp-otlp.workspace = true
 flareapp-tracing.workspace = true
+form_urlencoded.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

@@ -381,6 +381,15 @@ impl Report {
         &self.message
     }
 
+    /// Replaces the message, for example to remove sensitive data in
+    /// [`Config::before_send`](crate::Config::before_send).
+    ///
+    /// The messages of previous errors stay unchanged. Use
+    /// [`Report::set_previous`] to replace those too.
+    pub fn set_message<M: Into<String>>(&mut self, message: M) {
+        self.message = message.into();
+    }
+
     /// Returns `true` when your code handled the error, and `false` for a panic.
     pub fn handled(&self) -> bool {
         self.handled
