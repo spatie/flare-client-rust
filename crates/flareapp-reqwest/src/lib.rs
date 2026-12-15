@@ -15,7 +15,7 @@
 //!
 //! The URL on the span has no user name, password or sensitive query parameter
 //! values. See `flareapp_web::redact_url` and
-//! [`Config::censor_query_parameters`](flareapp_core::Config::censor_query_parameters).
+//! `flareapp_core::Config::censor_query_parameters`.
 //!
 //! With another HTTP client, add the header yourself with
 //! `flareapp_tracing::current_traceparent()`.
