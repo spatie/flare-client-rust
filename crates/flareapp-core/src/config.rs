@@ -89,6 +89,7 @@ pub struct Config {
     pub(crate) workspace_root: Option<String>,
     pub(crate) traces_sample_rate: f64,
     pub(crate) censor_client_ips: bool,
+    pub(crate) censor_query_parameters: Vec<String>,
     pub(crate) framework: Option<(String, Option<String>)>,
     /// Problems that the config found in the environment variables and in
     /// the `.env` file. [`Client::start`] prints these warnings when debug is on
@@ -161,6 +162,7 @@ impl Config {
             workspace_root: None,
             traces_sample_rate: 0.0,
             censor_client_ips: false,
+            censor_query_parameters: Vec::new(),
             framework: None,
             warnings: Vec::new(),
         }
@@ -426,6 +428,35 @@ impl Config {
         self
     }
 
+    /// Adds query parameter names whose values the web integrations redact.
+    /// Repeated calls add names, like the censoring methods of Flare's PHP client.
+    ///
+    /// Names match exactly after URL decoding, ignoring ASCII letter case.
+    /// The default names always stay redacted: `token`, `password`,
+    /// `password_confirmation`, `signature`, `code`, and the signed URL
+    /// credentials listed by `flareapp_web::redact_query`.
+    ///
+    /// Redaction replaces values with `REDACTED` in request attributes, request
+    /// entry points and outgoing reqwest spans. It does not change the actual
+    /// request. Arbitrary attributes and error messages need their own scrubbing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let config = flareapp_core::Config::new()
+    ///     .censor_query_parameters(["api_key", "access_token"]);
+    /// ```
+    pub fn censor_query_parameters<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.censor_query_parameters
+            .extend(names.into_iter().map(Into::into));
+
+        self
+    }
+
     /// Sets the transport that `make` creates, but only when no transport is set.
     ///
     /// `make` gets the request timeout from [`Config::timeout`]. The `flareapp`
@@ -520,6 +551,7 @@ impl fmt::Debug for Config {
             .field("workspace_root", &self.workspace_root)
             .field("traces_sample_rate", &self.traces_sample_rate)
             .field("censor_client_ips", &self.censor_client_ips)
+            .field("censor_query_parameters", &self.censor_query_parameters)
             .field("framework", &self.framework)
             .finish_non_exhaustive()
     }

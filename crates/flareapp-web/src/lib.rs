@@ -12,8 +12,8 @@
 //! like `X-Forwarded-For`.
 //!
 //! This crate also redacts URLs as OpenTelemetry asks: the user name, the
-//! password, and the values of signed URL parameters, like `X-Amz-Signature`. See
-//! [`redact_url`].
+//! password, and sensitive query parameter values. See [`redact_url`] and
+//! [`Config::censor_query_parameters`](flareapp_core::Config::censor_query_parameters).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -54,11 +54,14 @@ const CLIENT_IP_HEADERS: &[&str] = &[
     "fastly-client-ip",
 ];
 
-/// URL parameters whose values are redacted: the signatures and credentials of
-/// signed URLs, like the presigned URLs of S3. OpenTelemetry defines the names.
-/// The match ignores ASCII letter case, because Laravel for Rust signs URLs with
-/// a lowercase `signature` parameter.
+/// Query parameters whose values are always redacted. The signed URL names
+/// follow OpenTelemetry. Password fields follow the Flare PHP client. Tokens
+/// and authorization codes are also redacted, so callback URLs do not leak them.
 const REDACTED_QUERY_KEYS: &[&str] = &[
+    "token",
+    "password",
+    "password_confirmation",
+    "code",
     "X-Amz-Signature",
     "X-Amz-Credential",
     "X-Amz-Security-Token",
@@ -597,8 +600,9 @@ fn split_host_port(host: &str) -> (&str, Option<u16>) {
     (address, port)
 }
 
-/// Returns `url` with the user name, the password and the values of signed URL
-/// parameters replaced by `REDACTED`, as OpenTelemetry asks for `url.full`.
+/// Returns `url` with the user name, the password and sensitive query parameter
+/// values replaced by `REDACTED`, as OpenTelemetry asks for `url.full`.
+/// See [`redact_query`] for the parameter names and matching rules.
 ///
 /// # Examples
 ///
@@ -651,8 +655,19 @@ fn redact_user_info(start: &str) -> String {
     format!("{scheme}://{user_info}@{host}{path}")
 }
 
-/// Returns `query`, a query string without the `?`, with the values of signed URL
-/// parameters replaced by `REDACTED`. Parameter names ignore ASCII letter case.
+/// Returns `query`, a query string without the `?`, with sensitive values
+/// replaced by `REDACTED`.
+///
+/// The default parameter names are `token`, `password`, `password_confirmation`,
+/// `code`, `signature`, `sig`, `X-Amz-Signature`, `X-Amz-Credential`,
+/// `X-Amz-Security-Token`, `AWSAccessKeyId` and `X-Goog-Signature`. The active
+/// client's [`Config::censor_query_parameters`](flareapp_core::Config::censor_query_parameters)
+/// adds names to these defaults. Defaults also apply without an active client.
+///
+/// Names match exactly after URL decoding, ignoring ASCII letter case. Each
+/// occurrence is redacted, including empty values. Unmatched parameters and
+/// their encoding stay unchanged. Nested names like `user[token]` need an exact
+/// configured name. This function does not scrub secrets in paths or fragments.
 ///
 /// # Examples
 ///
@@ -661,16 +676,20 @@ fn redact_user_info(start: &str) -> String {
 /// assert_eq!(flareapp_web::redact_query("SIG=abc&page=2"), "SIG=REDACTED&page=2");
 /// ```
 pub fn redact_query(query: &str) -> String {
-    let has_signed_parameter = query
+    let client = flareapp_core::current();
+    let additional = client
+        .as_ref()
+        .map_or(&[][..], |client| client.censored_query_parameters());
+    if !query
         .split('&')
-        .any(|parameter| signed_key(parameter).is_some());
-    if !has_signed_parameter {
+        .any(|parameter| redacted_key(parameter, additional).is_some())
+    {
         return query.to_owned();
     }
 
     query
         .split('&')
-        .map(|parameter| match signed_key(parameter) {
+        .map(|parameter| match redacted_key(parameter, additional) {
             Some(key) => format!("{key}={REDACTED}"),
             None => parameter.to_owned(),
         })
@@ -680,12 +699,15 @@ pub fn redact_query(query: &str) -> String {
 
 /// Returns the name of a URL parameter, like `sig` in `sig=abc`, when the value
 /// of the parameter must be redacted.
-fn signed_key(parameter: &str) -> Option<&str> {
+fn redacted_key<'a>(parameter: &'a str, additional: &[String]) -> Option<&'a str> {
     let (key, _) = parameter.split_once('=')?;
+    let (decoded, _) = form_urlencoded::parse(key.as_bytes()).next()?;
 
     REDACTED_QUERY_KEYS
         .iter()
-        .any(|redacted| redacted.eq_ignore_ascii_case(key))
+        .copied()
+        .chain(additional.iter().map(String::as_str))
+        .any(|redacted| redacted.eq_ignore_ascii_case(&decoded))
         .then_some(key)
 }
 
@@ -841,6 +863,26 @@ mod tests {
         assert_eq!(
             redact_query("signature=abc&SIG=def&Sig=ghi&X-AMZ-signature=jkl"),
             "signature=REDACTED&SIG=REDACTED&Sig=REDACTED&X-AMZ-signature=REDACTED"
+        );
+    }
+
+    #[test]
+    fn sensitive_query_parameters_are_redacted_by_default() {
+        assert_eq!(
+            redact_query(
+                "token=first&password=secret&password_confirmation=secret&code=123&token=&TOKEN=last&signature=signed"
+            ),
+            "token=REDACTED&password=REDACTED&password_confirmation=REDACTED&code=REDACTED&token=REDACTED&TOKEN=REDACTED&signature=REDACTED"
+        );
+    }
+
+    #[test]
+    fn encoded_names_are_matched_without_reencoding_other_parameters() {
+        assert_eq!(
+            redact_url(
+                "/callback?%74oken=secret&pass%77ord=secret&%63ode=secret&X-Amz-%53ignature=signed&q=a%20b+c&token_type=bearer&flag&&empty=#top"
+            ),
+            "/callback?%74oken=REDACTED&pass%77ord=REDACTED&%63ode=REDACTED&X-Amz-%53ignature=REDACTED&q=a%20b+c&token_type=bearer&flag&&empty=#top"
         );
     }
 
@@ -1300,6 +1342,44 @@ mod tests {
             let attributes = report_attributes(&handle(details, 200));
 
             assert_eq!(attributes["url.query"], "sig=REDACTED&tab=orders");
+        }
+
+        #[test]
+        fn configured_query_parameters_are_redacted_in_reports_spans_and_entry_points() {
+            let transport = handle_configured(
+                |config| {
+                    config
+                        .censor_query_parameters(["api_key", "user[token]"])
+                        .censor_query_parameters(["access token"])
+                },
+                || {
+                    let mut request = details();
+                    request.set_url(
+                        "http".to_owned(),
+                        Some("shop.test".to_owned()),
+                        "/users/7?API_KEY=one&api_key=two&user%5Btoken%5D=three&access+token=four&token=five&tab=a%20b",
+                    );
+
+                    request
+                },
+                200,
+            );
+            let expected_query = "API_KEY=REDACTED&api_key=REDACTED&user%5Btoken%5D=REDACTED&access+token=REDACTED&token=REDACTED&tab=a%20b";
+            let expected_url = format!("http://shop.test/users/7?{expected_query}");
+            let attributes = report_attributes(&transport);
+            let span = request_span(&transport);
+
+            assert_eq!(attributes["url.query"], expected_query);
+            assert_eq!(attributes["url.full"], expected_url);
+            assert_eq!(attributes["flare.entry_point.value"], expected_url);
+            assert_eq!(
+                json_attribute(&span, "url.full"),
+                Some(&string_value(&expected_url))
+            );
+            assert_eq!(
+                json_attribute(&span, "flare.entry_point.value"),
+                Some(&string_value(&expected_url))
+            );
         }
 
         #[test]
