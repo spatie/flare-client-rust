@@ -79,7 +79,7 @@ pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
 
 /// Walks `path` and follows symlinks. Leaves out the intermediate folders of
 /// Cargo, see [`CARGO_INTERMEDIATE_FOLDERS`].
-fn walk(path: &Path) -> impl Iterator<Item = walkdir::Result<DirEntry>> {
+fn walk(path: &Path) -> impl Iterator<Item = Result<DirEntry, walkdir::Error>> {
     WalkDir::new(path)
         .follow_links(true)
         .sort_by_file_name()
