@@ -68,6 +68,7 @@ pub(crate) fn find(paths: &[PathBuf]) -> anyhow::Result<Found> {
         }
     }
 
+    unreadable.sort_by(|(left, _), (right, _)| left.cmp(right));
     let (usable, skipped) = split_by_debug_id(objects);
 
     Ok(Found {
