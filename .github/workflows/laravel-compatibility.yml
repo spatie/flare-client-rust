@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        laravel: ['0.1.0', 'latest']
+        laravel: ['0.1.0', '0.3.0', '0.4.0', 'latest']
     steps:
       - name: Free disk space
         run: |
