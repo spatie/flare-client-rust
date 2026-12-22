@@ -11,21 +11,30 @@ use crate::jobs::{ResizeImage, SyncInventory};
 pub async fn job() -> laravel::Result<String> {
     let id = ResizeImage { image: 1 }.dispatch().await?;
 
-    Ok(format!("Dispatched job {id}"))
+    match id {
+        Some(id) => Ok(format!("Dispatched job {id}")),
+        None => Ok("Skipped duplicate job".into()),
+    }
 }
 
 /// Dispatches a job that fails on each of its three attempts.
 pub async fn failing() -> laravel::Result<String> {
     let id = SyncInventory.dispatch().await?;
 
-    Ok(format!("Dispatched job {id}, which fails three times"))
+    match id {
+        Some(id) => Ok(format!("Dispatched job {id}, which fails three times")),
+        None => Ok("Skipped duplicate job".into()),
+    }
 }
 
 /// Dispatches a job that runs five seconds later.
 pub async fn delayed() -> laravel::Result<String> {
     let id = ResizeImage { image: 2 }.dispatch().delay(5.seconds()).await?;
 
-    Ok(format!("Dispatched job {id}, which runs in five seconds"))
+    match id {
+        Some(id) => Ok(format!("Dispatched job {id}, which runs in five seconds")),
+        None => Ok("Skipped duplicate job".into()),
+    }
 }
 
 /// Dispatches a chain of three jobs. The worker dispatches the next job when a job succeeds, so
