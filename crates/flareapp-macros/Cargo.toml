@@ -1,7 +1,7 @@
 [package]
 name = "flareapp-macros"
 description = "The #[flareapp::main] attribute for the Flare client."
-version = "0.3.5"
+version = "0.3.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
