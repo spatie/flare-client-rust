@@ -94,23 +94,35 @@ jobs:
               raise SystemExit("No new patch versions to publish")
           (temporary / "release-packages.txt").write_text("\n".join(selected) + "\n")
           PY
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+        id: auth
+      - name: Verify and publish independent macros
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          # The macros crate cannot accept the Laravel feature flags used below.
+          if grep -qx flareapp-macros "$RUNNER_TEMP/release-packages.txt"; then
+            cargo publish --locked --dry-run --package flareapp-macros
+            cargo publish --locked --package flareapp-macros
+            sed -i '/^flareapp-macros$/d' "$RUNNER_TEMP/release-packages.txt"
+          fi
       - name: Dry run in dependency order
         shell: bash
         run: |
           mapfile -t packages < "$RUNNER_TEMP/release-packages.txt"
+          if [ "${#packages[@]}" = 0 ]; then exit 0; fi
           features=()
           if printf '%s\n' "${packages[@]}" | grep -qx flareapp-laravel; then
             features+=(--features flareapp/laravel-sqlite,flareapp-laravel/database-sqlite)
           fi
           cargo publish --locked --dry-run "${features[@]}" "${packages[@]/#/--package=}"
-      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
-        id: auth
       - name: Publish in dependency order
         shell: bash
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           mapfile -t packages < "$RUNNER_TEMP/release-packages.txt"
+          if [ "${#packages[@]}" = 0 ]; then exit 0; fi
           features=()
           if printf '%s\n' "${packages[@]}" | grep -qx flareapp-laravel; then
             features+=(--features flareapp/laravel-sqlite,flareapp-laravel/database-sqlite)
